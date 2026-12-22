@@ -173,7 +173,7 @@ impl FromStr for Fraction {
         let d: i64 = d.parse().map_err(|_| err())?;
         // Musical fractions are small; the bound keeps all later arithmetic far from
         // i64 overflow, whatever a client sends.
-        if d <= 0 || d > MAX_PARSED || n.abs() > MAX_PARSED {
+        if !(1..=MAX_PARSED).contains(&d) || !(-MAX_PARSED..=MAX_PARSED).contains(&n) {
             return Err(err());
         }
         Ok(Fraction::new(n, d))
@@ -226,6 +226,9 @@ mod tests {
         assert!("x".parse::<Fraction>().is_err());
         assert!("1/3000000019".parse::<Fraction>().is_err());
         assert!("9223372036854775807/2".parse::<Fraction>().is_err());
+        assert!("-9223372036854775808".parse::<Fraction>().is_err());
+        assert!("-9223372036854775808/3".parse::<Fraction>().is_err());
+        assert!("1/-9223372036854775808".parse::<Fraction>().is_err());
         assert_eq!(Fraction::new(6, 8).to_string(), "3/4");
         assert_eq!(
             serde_json::to_string(&Fraction::new(1, 4)).unwrap(),
