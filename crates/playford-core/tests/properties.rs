@@ -15,6 +15,7 @@ enum Op {
         value: (usize, u8),
         pitches: Vec<(usize, i8, i8)>,
         overwrite: bool,
+        split: bool,
     },
     SetDuration {
         pick: usize,
@@ -103,9 +104,9 @@ fn pitch_strategy() -> impl Strategy<Value = (usize, i8, i8)> {
 fn op_strategy() -> impl Strategy<Value = Op> {
     prop_oneof![
         6 => (any::<usize>(), any::<usize>(), 1u8..=2, 0i64..32, any::<bool>(), value_strategy(),
-              prop::collection::vec(pitch_strategy(), 0..3), any::<bool>())
-            .prop_map(|(staff, measure, voice, step, triplet_grid, value, pitches, overwrite)|
-                Op::Write { staff, measure, voice, step, triplet_grid, value, pitches, overwrite }),
+              prop::collection::vec(pitch_strategy(), 0..3), any::<bool>(), any::<bool>())
+            .prop_map(|(staff, measure, voice, step, triplet_grid, value, pitches, overwrite, split)|
+                Op::Write { staff, measure, voice, step, triplet_grid, value, pitches, overwrite, split }),
         2 => (any::<usize>(), any::<usize>(), 0i64..16, 0usize..TUPLET_KINDS.len(), any::<bool>())
             .prop_map(|(staff, measure, step, kind, overwrite)|
                 Op::CreateTuplet { staff, measure, step, kind, overwrite }),
@@ -264,6 +265,7 @@ fn to_command(score: &Score, op: &Op) -> Option<Command> {
             value,
             pitches,
             overwrite,
+            split,
         } => {
             // Offsets on a 16th grid, or a triplet-eighth grid to land inside triplets.
             let offset = if *triplet_grid {
@@ -273,7 +275,7 @@ fn to_command(score: &Score, op: &Op) -> Option<Command> {
             };
             let at = position_json(score, *staff, *measure, *voice, offset)?;
             let ps: Vec<String> = pitches.iter().map(|p| pitch(*p).to_string()).collect();
-            json!({"command": "write_event", "at": at, "value": note_value(*value), "pitches": ps, "overwrite": overwrite})
+            json!({"command": "write_event", "at": at, "value": note_value(*value), "pitches": ps, "overwrite": overwrite, "split_at_barlines": split})
         }
         Op::CreateTuplet {
             staff,

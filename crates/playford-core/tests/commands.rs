@@ -337,22 +337,6 @@ fn time_signature_changes_refill_empty_bars() {
 }
 
 #[test]
-fn time_signature_changes_refuse_bars_with_notes() {
-    let mut doc = doc_with(&["Flute"], 2);
-    run(
-        &mut doc,
-        json!({"command": "write_event", "at": pos("Flute", 2, "1"), "value": q(), "pitches": ["C5"]}),
-    );
-    let err = try_run(
-        &mut doc,
-        json!({"command": "set_time_signature", "measure": {"number": 1}, "time": {"numerator": 6, "denominator": 8}}),
-    )
-    .unwrap_err();
-    assert_eq!(err.code, ErrorCode::Unsupported);
-    assert!(err.message.contains("bar 2"));
-}
-
-#[test]
 fn compound_meters_count_dotted_beats() {
     let mut doc = doc_with(&["Flute"], 1);
     run(

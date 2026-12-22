@@ -13,6 +13,7 @@ mod fraction;
 mod ids;
 mod model;
 mod pitch;
+mod rebar;
 mod resolve;
 mod validate;
 mod values;

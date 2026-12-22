@@ -147,7 +147,12 @@ fn parse_beat(s: &str) -> Option<Fraction> {
 
 /// Formats an offset from the start of a measure as a beat, e.g. "3" or "2 1/2".
 pub(crate) fn format_beat(score: &Score, measure_index: usize, offset: Fraction) -> String {
-    let beats = offset / score.time_signature_at(measure_index).beat_length() + Fraction::ONE;
+    format_beat_in(score.time_signature_at(measure_index), offset)
+}
+
+/// Formats an offset as a beat in the given meter.
+pub(crate) fn format_beat_in(time: crate::values::TimeSignature, offset: Fraction) -> String {
+    let beats = offset / time.beat_length() + Fraction::ONE;
     let whole = beats.floor();
     let rest = beats - Fraction::from_int(whole);
     if rest.is_zero() {

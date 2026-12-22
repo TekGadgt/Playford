@@ -515,12 +515,11 @@ pub(crate) fn place_block(
         .position(here)
         .hint(match NoteValue::from_length(left) {
             Some(v) => format!(
-                "use a {} or shorter, or split the note and tie it across the bar line",
+                "use a {} or shorter, or set split_at_barlines to tie it into the next bar",
                 v.describe()
             ),
-            None => {
-                "use a shorter value, or split the note and tie it across the bar line".to_string()
-            }
+            None => "use a shorter value, or set split_at_barlines to tie it into the next bar"
+                .to_string(),
         }));
     }
 

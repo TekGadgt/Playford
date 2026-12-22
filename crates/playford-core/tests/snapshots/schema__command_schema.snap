@@ -723,7 +723,7 @@ expression: command_schema()
       "type": "object"
     },
     {
-      "description": "Change the time signature from this measure until the next time signature change.\nThe affected bars must not contain notes yet (rebarring is not supported yet).",
+      "description": "Change the time signature from this measure until the next time signature change.\nMusic in regular bars is re-flowed into bars of the new length: notes that cross\na new bar line become tied notes. The range keeps its number of bars; bars are\nadded at its end only when the music needs more. Tuplets may not cross a new bar\nline. Pickup, irregular and free bars keep their length.",
       "properties": {
         "command": {
           "const": "set_time_signature",
@@ -807,6 +807,10 @@ expression: command_schema()
           },
           "type": "array"
         },
+        "split_at_barlines": {
+          "description": "If the event is too long for the bar, continue it into the following bars as\ntied notes (or split rests) instead of failing. Returns the extra IDs too.",
+          "type": "boolean"
+        },
         "value": {
           "$ref": "#/$defs/NoteValue"
         }
@@ -829,6 +833,10 @@ expression: command_schema()
           "$ref": "#/$defs/EventRef"
         },
         "overwrite": {
+          "type": "boolean"
+        },
+        "split_at_barlines": {
+          "description": "If the new value is too long for the bar, continue the event into the following\nbars as tied notes instead of failing. Returns the IDs of the added pieces.",
           "type": "boolean"
         },
         "value": {

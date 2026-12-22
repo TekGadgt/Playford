@@ -181,7 +181,10 @@ pub enum Command {
     /// after the removed range stay in force.
     RemoveMeasures { from: MeasureRef, count: u32 },
     /// Change the time signature from this measure until the next time signature change.
-    /// The affected bars must not contain notes yet (rebarring is not supported yet).
+    /// Music in regular bars is re-flowed into bars of the new length: notes that cross
+    /// a new bar line become tied notes. The range keeps its number of bars; bars are
+    /// added at its end only when the music needs more. Tuplets may not cross a new bar
+    /// line. Pickup, irregular and free bars keep their length.
     SetTimeSignature {
         measure: MeasureRef,
         time: TimeSignature,
@@ -210,6 +213,10 @@ pub enum Command {
         /// Replace notes in the way instead of failing.
         #[serde(default, skip_serializing_if = "is_false")]
         overwrite: bool,
+        /// If the event is too long for the bar, continue it into the following bars as
+        /// tied notes (or split rests) instead of failing. Returns the extra IDs too.
+        #[serde(default, skip_serializing_if = "is_false")]
+        split_at_barlines: bool,
     },
     /// Change an event's written value. Shortening leaves rests behind; lengthening
     /// consumes following rests, or fails if notes are in the way unless `overwrite` is set.
@@ -218,6 +225,10 @@ pub enum Command {
         value: NoteValue,
         #[serde(default, skip_serializing_if = "is_false")]
         overwrite: bool,
+        /// If the new value is too long for the bar, continue the event into the following
+        /// bars as tied notes instead of failing. Returns the IDs of the added pieces.
+        #[serde(default, skip_serializing_if = "is_false")]
+        split_at_barlines: bool,
     },
     /// Change a note's pitch. Ties that no longer connect equal pitches are removed.
     SetPitch { note: NoteRef, pitch: SpelledPitch },

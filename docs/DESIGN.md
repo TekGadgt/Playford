@@ -4,7 +4,7 @@ Playford is an open-source desktop notation editor (scorewriter) written in Rust
 
 The guiding rule: **the human editor and AI agents use the same core, through the same API.** Anything a person can do with the mouse, keyboard or voice, an AI can do through the same commands, and the reverse.
 
-Status: M1 in progress. Done: model, stable IDs, command enum and schema, validation, transactions, undo, previews, tuplets and rest normalization. Not yet supported: rebarring bars that contain notes, and nested tuplets. Last updated 2026-12-22.
+Status: M1 in progress. Done: model, stable IDs, command enum and schema, validation, transactions, undo, previews, tuplets, rest normalization and rebarring. Not yet supported: nested tuplets, and inserting or deleting time. Last updated 2026-12-22.
 
 ---
 
@@ -77,6 +77,12 @@ The rule is that **empty space in a bar is rests**. Entering a note replaces par
 Rests that Playford fills in are **filler**: after every edit they are regrouped by the meter's conventions. An empty bar gets one rest when a single value fits it; otherwise rests do not cross a beat, except a rest filling half the bar in meters with an even number of beats, four or more (4/4, 12/8); a whole beat gets one rest (dotted in compound meters); and within a beat each rest starts on a multiple of its own length. A pickup bar is counted from the end of a full bar. Rests a user or model writes on purpose are **explicit** and kept exactly as written; rests inside tuplets are left alone. A filler rest that comes out unchanged keeps its ID. A bar that holds only rests is a semantic fact; drawing it as a single bar rest (for example in 5/4) is the renderer's job.
 
 The validator checks every invariant after each transaction. Property tests run random command sequences and assert that the score never ends up invalid.
+
+### 3.6 Rebarring
+
+Changing the time signature re-flows the music in regular bars into bars of the new length. Each staff and voice is flattened into one timeline and cut at the new bar lines. A note that crosses a bar line becomes tied notes (the first piece keeps the event's and notes' IDs; the last takes over any tie the note already had); explicit rests are split; filler rests are remade. Tuplets move as whole blocks; a change that would make one cross a bar line is refused. The range keeps its measure IDs and its number of bars, adding bars at its end only when the music needs more; empty bars are never invented or deleted. Key changes move to the bar where their old position now falls, or the next bar if it falls mid-bar. Pickup, irregular and free bars keep their length.
+
+`write_event` and `set_duration` take a `split_at_barlines` option that uses the same splitting to continue a long note into the following bars as tied notes.
 
 ---
 
@@ -310,13 +316,13 @@ playford/
 
 **M1: Core.** Data model, IDs, command enum and validation, transactions and undo with snapshots, semantic diff, text-format parser and writer, verbal descriptions and navigation, and a CLI to load, run commands, print and save. Property tests check that the score always stays valid.
 
-Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests, tuplets (create, remove, and editing inside them; nested tuplets are not supported yet), and rest normalization (§3.5). Remaining M1 work, in rough order:
+Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests, tuplets (create, remove, and editing inside them; nested tuplets are not supported yet), rest normalization (§3.5), and rebarring (§3.6). Remaining M1 work, in rough order:
 
-1. **Rebarring:** changing the time signature of bars that contain notes, and inserting or removing time in the middle of music. Notes re-flow into the new bars, and notes that cross a bar line are split into tied notes. The same machinery lets `write_event` optionally split a long note across a bar line, and powers insert mode in fast entry (§4.5).
-2. **Semantic diff** between two scores, by ID.
-3. **Text format (PTF)** parser and writer in `playford-io`.
-4. **Verbal descriptions and navigation,** including the caret for fast entry.
-5. **CLI** to load, run commands, print and save.
+1. **Semantic diff** between two scores, by ID.
+2. **Text format (PTF)** parser and writer in `playford-io`.
+3. **Verbal descriptions and navigation,** including the caret for fast entry.
+4. **CLI** to load, run commands, print and save.
+5. **Insert and delete time:** add or remove time at a position in one voice or all staves, pushing later music along and re-flowing it with the rebarring engine. Needed for insert mode in fast entry (§4.5).
 
 **M2: Theory and AI.** The theory engine; MusicXML import and export and MIDI export; the provider trait with Anthropic and OpenAI adapters; the feature registry; harmonic analysis; harmonic generation; part and full-score generation; suggest a few measures; and the MCP server. All of it can be used from the CLI.
 

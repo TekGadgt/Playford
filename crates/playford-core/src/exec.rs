@@ -12,6 +12,7 @@ use crate::fraction::Fraction;
 use crate::ids::*;
 use crate::model::*;
 use crate::pitch::SpelledPitch;
+use crate::rebar;
 use crate::resolve::{self, describe_position};
 use crate::values::*;
 
@@ -73,15 +74,22 @@ pub(crate) fn execute(
             value,
             pitches,
             overwrite,
-        } => write_event(score, ids, at, *value, pitches, *overwrite)?,
+            split_at_barlines,
+        } => write_event(
+            score,
+            ids,
+            at,
+            *value,
+            pitches,
+            *overwrite,
+            *split_at_barlines,
+        )?,
         Command::SetDuration {
             event,
             value,
             overwrite,
-        } => {
-            set_duration(score, ids, event, *value, *overwrite)?;
-            Vec::new()
-        }
+            split_at_barlines,
+        } => set_duration(score, ids, event, *value, *overwrite, *split_at_barlines)?,
         Command::SetPitch { note, pitch } => {
             set_pitch(score, note, *pitch)?;
             Vec::new()
@@ -346,31 +354,17 @@ fn set_time_signature(
     while end < score.measure_count() && score.measure_data[&score.measures[end]].time.is_none() {
         end += 1;
     }
-    // Check every affected bar before changing anything.
-    let staves: Vec<StaffId> = score.staves().map(|s| s.id).collect();
+    // Check pickups, and gather runs of regular bars with their current lengths.
+    let mut runs: Vec<(usize, Vec<Fraction>)> = Vec::new();
+    let mut others = Vec::new();
     for i in start..end {
         let m = &score.measure_data[&score.measures[i]];
         match m.kind {
             MeasureKind::Regular => {
-                for sid in &staves {
-                    let sm = score.staff_measure(*sid, m.id);
-                    let has_notes = sm.is_some_and(|sm| {
-                        sm.voices
-                            .values()
-                            .flatten()
-                            .any(|e| !score.events[e].is_rest() || score.events[e].tuplet.is_some())
-                    });
-                    if has_notes {
-                        return Err(CommandError::new(
-                            ErrorCode::Unsupported,
-                            format!(
-                                "bar {} contains notes, and changing the meter of bars with notes is not supported yet",
-                                score.measure_number(i)
-                            ),
-                        )
-                        .at(m.id)
-                        .hint("set the time signature before writing notes, or clear those bars first"));
-                    }
+                let len = score.measure_length(i);
+                match runs.last_mut() {
+                    Some((first, lens)) if *first + lens.len() == i => lens.push(len),
+                    _ => runs.push((i, vec![len])),
                 }
             }
             MeasureKind::Pickup { length } => {
@@ -381,23 +375,21 @@ fn set_time_signature(
                     ))
                     .at(m.id));
                 }
+                others.push(i);
             }
-            MeasureKind::Irregular { .. } | MeasureKind::Free { .. } => {}
+            MeasureKind::Irregular { .. } | MeasureKind::Free { .. } => others.push(i),
         }
     }
+    let old_time = score.time_signature_at(start);
     score.measure_mut(mid).time = Some(time);
-    for i in start..end {
-        let m = score.measures[i];
-        if score.measure_data[&m].kind == MeasureKind::Regular {
-            let bar = time.bar_length();
-            for sid in &staves {
-                fill_with_rests(score, ids, *sid, m, bar)?;
-            }
-        } else {
-            // Same length, but rests are grouped by the new meter's beats.
-            let len = score.measure_length(i);
-            resize_measure(score, ids, i, len)?;
-        }
+    // Other bars keep their length, but their rests are grouped by the new meter.
+    for i in others {
+        let len = score.measure_length(i);
+        resize_measure(score, ids, i, len)?;
+    }
+    // Re-flow each run of regular bars, last first so earlier indexes stay valid.
+    for (first, lens) in runs.into_iter().rev() {
+        rebar::rebar_run(score, ids, first, &lens, old_time, time.bar_length())?;
     }
     Ok(())
 }
@@ -478,6 +470,7 @@ fn write_event(
     value: NoteValue,
     pitches: &[SpelledPitch],
     overwrite: bool,
+    split: bool,
 ) -> Result<Vec<AnyId>, CommandError> {
     check_value(value)?;
     check_pitches(pitches)?;
@@ -509,8 +502,75 @@ fn write_event(
         kind,
         explicit,
     };
-    // A voice other than 1 that does not exist yet in this bar is created full of rests.
-    place(score, ids, &at, ev, overwrite)?;
+    if split {
+        created.extend(place_split(score, ids, &at, ev, overwrite)?);
+    } else {
+        place(score, ids, &at, ev, overwrite)?;
+    }
+    Ok(created)
+}
+
+/// Places an event, continuing it into following bars as tied pieces if it is too long
+/// for its bar. Returns the IDs of the pieces added after the first.
+fn place_split(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    at: &resolve::Resolved,
+    event: Event,
+    overwrite: bool,
+) -> Result<Vec<AnyId>, CommandError> {
+    let len = event.value.length();
+    let in_tuplet =
+        resolve::event_covering(score, at).is_some_and(|(e, _)| score.events[&e].tuplet.is_some());
+    if in_tuplet || at.offset + len <= score.measure_length(at.measure_index) {
+        place(score, ids, at, event, overwrite)?;
+        return Ok(Vec::new());
+    }
+    // Cut the length at each bar line, then into values each bar can hold.
+    let mut segments: Vec<(usize, Fraction, Vec<NoteValue>)> = Vec::new();
+    let (mut mi, mut offset, mut rem) = (at.measure_index, at.offset, len);
+    while rem.is_positive() {
+        if mi >= score.measure_count() {
+            return Err(CommandError::new(
+                ErrorCode::CrossesBarline,
+                format!(
+                    "a {} runs past the last bar of the score",
+                    event.value.describe()
+                ),
+            )
+            .position(describe_position(score, at.measure_index, at.offset))
+            .hint("insert measures at the end first, or use a shorter value"));
+        }
+        let bar = score.measure_length(mi);
+        let seg = rem.min(bar - offset);
+        segments.push((mi, offset, rebar::note_pieces(offset, seg, bar)?));
+        rem -= seg;
+        mi += 1;
+        offset = Fraction::ZERO;
+    }
+    let values: Vec<NoteValue> = segments.iter().flat_map(|s| s.2.iter().copied()).collect();
+    let pieces = rebar::split_event(ids, &event, &values);
+    let mut created = Vec::new();
+    for p in pieces.iter().skip(1) {
+        created.push(AnyId::Event(p.id));
+        created.extend(p.notes().map(|n| AnyId::Note(n.id)));
+    }
+    let mut pieces = pieces.into_iter();
+    for (mi, start, vals) in segments {
+        let mut pos = start;
+        for v in vals {
+            let piece = pieces.next().expect("one piece per value");
+            let here = resolve::Resolved {
+                staff: at.staff,
+                measure: score.measure_id_at(mi).expect("checked above"),
+                measure_index: mi,
+                voice: at.voice,
+                offset: pos,
+            };
+            place(score, ids, &here, piece, overwrite)?;
+            pos += v.length();
+        }
+    }
     Ok(created)
 }
 
@@ -520,7 +580,8 @@ fn set_duration(
     event: &EventRef,
     value: NoteValue,
     overwrite: bool,
-) -> Result<(), CommandError> {
+    split: bool,
+) -> Result<Vec<AnyId>, CommandError> {
     check_value(value)?;
     let id = resolve::event(score, event)?;
     let ev = score.events[&id].clone();
@@ -532,7 +593,13 @@ fn set_duration(
         voice: loc.voice,
         offset: score.event_offset(id).expect("event is placed"),
     };
-    place(score, ids, &at, Event { value, ..ev }, overwrite)
+    let ev = Event { value, ..ev };
+    if split {
+        place_split(score, ids, &at, ev, overwrite)
+    } else {
+        place(score, ids, &at, ev, overwrite)?;
+        Ok(Vec::new())
+    }
 }
 
 fn modify_note(score: &mut Score, id: NoteId, f: impl FnOnce(&mut Note)) {
