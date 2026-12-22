@@ -4,6 +4,25 @@ expression: command_schema()
 ---
 {
   "$defs": {
+    "BarItem": {
+      "anyOf": [
+        {
+          "properties": {
+            "tuplet": {
+              "$ref": "#/$defs/TupletSpec"
+            }
+          },
+          "required": [
+            "tuplet"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/EventSpec"
+        }
+      ],
+      "description": "One item in a bar written by `replace_bars`."
+    },
     "BaseValue": {
       "description": "The undotted written value of a note or rest.",
       "enum": [
@@ -83,6 +102,40 @@ expression: command_schema()
         }
       ],
       "description": "An event (rest, note or chord)."
+    },
+    "EventSpec": {
+      "description": "One event written by `replace_bars`.",
+      "properties": {
+        "explicit": {
+          "description": "For a rest: keep it exactly as written. Other rests are regrouped by the meter.",
+          "type": "boolean"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EventId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keep this existing event's ID, editing it in place. It must be in the bars being\nreplaced, in the same staff and voice. Leave it out for a new event."
+        },
+        "notes": {
+          "description": "The notes; none for a rest, several for a chord.",
+          "items": {
+            "$ref": "#/$defs/NoteSpec"
+          },
+          "type": "array"
+        },
+        "value": {
+          "$ref": "#/$defs/NoteValue"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
     },
     "Fraction": {
       "description": "An exact fraction of a whole note, e.g. \"1/4\" for a quarter note or \"3/8\".",
@@ -328,6 +381,44 @@ expression: command_schema()
       ],
       "description": "One note."
     },
+    "NoteSpec": {
+      "description": "One note of an [`EventSpec`].",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NoteId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keep this existing note's ID. It must belong to the event being kept. If left\nout, a kept event's note of the same pitch keeps its ID."
+        },
+        "pitch": {
+          "$ref": "#/$defs/Pitch"
+        },
+        "tie": {
+          "description": "Tie to the same pitch in the next event of the voice (even past the last bar\nbeing replaced).",
+          "type": "boolean"
+        },
+        "tie_to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NoteId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The note the tie goes to, when it is not the one `tie` would pick (the same\nspelling first, then the same sounding pitch)."
+        }
+      },
+      "required": [
+        "pitch"
+      ],
+      "type": "object"
+    },
     "NoteValue": {
       "description": "A written note value: base value plus dots. Tuplets scale this (see the model).",
       "properties": {
@@ -566,6 +657,51 @@ expression: command_schema()
         }
       ],
       "description": "A tuplet, by ID or by one of its events."
+    },
+    "TupletSpec": {
+      "description": "A tuplet written by `replace_bars`.",
+      "properties": {
+        "actual": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "events": {
+          "description": "Written values must add up to `actual` units.",
+          "items": {
+            "$ref": "#/$defs/EventSpec"
+          },
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TupletId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keep this existing tuplet's ID. Leave out for a new tuplet."
+        },
+        "normal": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unit": {
+          "$ref": "#/$defs/NoteValue"
+        }
+      },
+      "required": [
+        "actual",
+        "normal",
+        "unit",
+        "events"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1041,6 +1177,52 @@ expression: command_schema()
         "staff",
         "measure",
         "voice"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Replace everything one voice of one staff holds in consecutive measures (how\na PTF chunk is applied). Each bar must add up to its length. Events, notes and\ntuplets given with IDs are edited in place; ones without IDs are new; events\nin these bars whose IDs are not given are removed. Rests are regrouped by the\nmeter unless marked explicit. Returns the IDs of new events, notes and tuplets.",
+      "properties": {
+        "bars": {
+          "description": "One entry per measure from `from` on. An empty list is a bar of rests;\nnull leaves the voice out of that bar (voices 2 to 4 only).",
+          "items": {
+            "items": {
+              "$ref": "#/$defs/BarItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "type": "array"
+        },
+        "command": {
+          "const": "replace_bars",
+          "type": "string"
+        },
+        "from": {
+          "$ref": "#/$defs/MeasureRef",
+          "description": "The first measure replaced."
+        },
+        "staff": {
+          "$ref": "#/$defs/StaffRef"
+        },
+        "voice": {
+          "description": "Voice 1 to 4. Defaults to 1.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "staff",
+        "from",
+        "bars"
       ],
       "type": "object"
     }

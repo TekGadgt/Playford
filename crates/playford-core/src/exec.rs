@@ -137,6 +137,12 @@ pub(crate) fn execute(
             remove_voice(score, staff, measure, *voice)?;
             Vec::new()
         }
+        Command::ReplaceBars {
+            staff,
+            voice,
+            from,
+            bars,
+        } => crate::replace::replace_bars(score, ids, staff, *voice, from, bars)?,
     };
     prune_ties(score);
     Ok(CommandOutput { created })

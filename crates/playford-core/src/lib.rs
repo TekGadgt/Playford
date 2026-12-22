@@ -16,14 +16,16 @@ mod ids;
 mod model;
 mod pitch;
 mod rebar;
+mod replace;
 mod resolve;
 mod validate;
 mod values;
 
 pub use build::ScoreBuilder;
 pub use command::{
-    Command, CommandOutput, EventRef, InsertPoint, MeasureRef, NoteRef, PartRef, Position,
-    StaffRef, Transaction, TupletRef, command_schema, transaction_schema,
+    BarItem, Command, CommandOutput, EventRef, EventSpec, InsertPoint, MeasureRef, NoteRef,
+    NoteSpec, PartRef, Position, StaffRef, Transaction, TupletRef, TupletSpec, command_schema,
+    transaction_schema,
 };
 pub use diff::{Change, EventInfo, MeasureInfo, NoteInfo, PartInfo, ScoreDiff, diff, diff_schema};
 pub use document::{Applied, Document, Preview, PreviewId};

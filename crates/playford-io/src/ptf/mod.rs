@@ -4,8 +4,11 @@
 //! - [`parse`] turns text into an [`ast::Ast`] (syntax only).
 //! - [`load`] parses and builds a [`Document`], checking bar lengths, ties and IDs.
 //! - [`write`] turns a score back into text; [`save`] writes a whole document losslessly.
+//! - [`chunk`] checks some bars of some staves against a score and turns them into a
+//!   transaction; [`preview_chunk`] opens that as a preview.
 
 pub mod ast;
+mod chunk;
 mod lex;
 mod load;
 mod parse;
@@ -13,6 +16,7 @@ mod write;
 
 use std::fmt;
 
+pub use chunk::{Chunk, chunk, preview_chunk};
 pub use load::{load, load_ast};
 pub use parse::parse;
 pub use write::{IdMode, WriteOptions, save, write};

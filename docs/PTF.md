@@ -1,6 +1,6 @@
 # PTF: Playford Text Format (draft 2)
 
-Status: **agreed design**; implementation in progress in `playford-io`. See DESIGN §5 for the requirements.
+Status: **agreed design**, implemented in `playford-io` (whole documents and chunks; clef changes and slurs to come). See DESIGN §5 for the requirements.
 
 PTF with full IDs is Playford's native file format (`.ptf`).
 
@@ -80,7 +80,11 @@ Key names map to signatures: `key D major` is 2 sharps, `key c minor` is 3 flats
 ## How documents are used
 
 - **Whole scores:** parse into a new `Score`, or write one out (with or without IDs).
-- **Chunks:** a model receives some parts and bars (with IDs, plus computed facts) and returns PTF for some parts and bars. Applying a chunk replaces the content of those staves, voices and bars. It runs as a transaction of ordinary commands, as a preview, so it is validated, undoable and diffable like any other edit. Events that keep their `@e` IDs are edited in place; events without IDs are new; events in the replaced range whose IDs are missing are removed.
+- **Chunks:** a model receives some parts and bars (written with edit IDs, plus computed facts) and returns PTF for some parts and bars. `ptf::chunk` checks the chunk against the score and turns it into one transaction: a `replace_bars` command per music line (plus `set_metadata` if the title or composer changed). It runs like any other edit, usually as a preview, so it is validated, undoable and diffable.
+    - Each music line replaces those bars of that staff and voice. Events and tuplets that keep their `@` IDs are edited in place, and a kept event's notes keep their IDs by pitch; events without IDs are new; events in the replaced bars whose IDs are missing are removed. IDs cannot move to another staff or voice.
+    - A chunk cannot add bars or parts, or change time signatures, keys or bar kinds: its global cells and echoes must agree with the score, and measure IDs must match their bars (a mismatch usually means the chunk is out of date). Those changes are made with their own commands.
+    - Ties may reach past the chunk into the next bar, and ties into the chunk survive when their target keeps its ID and pitch.
+    - Errors from running the transaction point at the line of the chunk they came from.
 - **Errors** carry line and column plus the musical position, in the same structured form as command errors, so they can go back to a model in a repair loop.
 
 ## Decided

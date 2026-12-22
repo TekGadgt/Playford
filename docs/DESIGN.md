@@ -327,13 +327,12 @@ playford/
 
 **M1: Core.** Data model, IDs, command enum and validation, transactions and undo with snapshots, semantic diff, text-format parser and writer, verbal descriptions and navigation, and a CLI to load, run commands, print and save. Property tests check that the score always stays valid.
 
-Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests, tuplets (create, remove, and editing inside them; nested tuplets are not supported yet), rest normalization (§3.5), rebarring (§3.6), the semantic diff (§4.4), and PTF (`docs/PTF.md`): parsing, loading and writing whole documents with or without IDs, and saving and loading the native file format losslessly. Remaining M1 work, in rough order:
+Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests, tuplets (create, remove, and editing inside them; nested tuplets are not supported yet), rest normalization (§3.5), rebarring (§3.6), the semantic diff (§4.4), and PTF (`docs/PTF.md`): parsing, loading and writing whole documents with or without IDs, and saving and loading the native file format losslessly, and applying chunks to an existing score as a transaction of `replace_bars` commands. Remaining M1 work, in rough order:
 
-1. **Applying PTF chunks:** replace some bars of some staves and voices in an existing score, as one transaction run as a preview, with echoes checked against the score.
-2. **Verbal descriptions and navigation,** including the caret for fast entry.
-3. **CLI** to load, run commands, print and save.
-4. **Clef changes** anywhere in a staff, including mid-bar (a bassoon moving into tenor clef), written inline in PTF; and **slurs**, the first spanner kind (§3.7).
-5. **Insert and delete time:** add or remove time at a position in one voice or all staves, pushing later music along and re-flowing it with the rebarring engine. Needed for insert mode in fast entry (§4.5).
+1. **Verbal descriptions and navigation,** including the caret for fast entry.
+2. **CLI** to load, run commands, print and save.
+3. **Clef changes** anywhere in a staff, including mid-bar (a bassoon moving into tenor clef), written inline in PTF; and **slurs**, the first spanner kind (§3.7).
+4. **Insert and delete time:** add or remove time at a position in one voice or all staves, pushing later music along and re-flowing it with the rebarring engine. Needed for insert mode in fast entry (§4.5).
 
 **M2: Theory and AI.** The theory engine; MusicXML import and export and MIDI export; the provider trait with Anthropic and OpenAI adapters; the feature registry; harmonic analysis; harmonic generation; part and full-score generation; suggest a few measures; and the MCP server. All of it can be used from the CLI.
 

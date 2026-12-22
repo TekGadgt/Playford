@@ -140,6 +140,61 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// One event written by `replace_bars`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventSpec {
+    /// Keep this existing event's ID, editing it in place. It must be in the bars being
+    /// replaced, in the same staff and voice. Leave it out for a new event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<EventId>,
+    pub value: NoteValue,
+    /// The notes; none for a rest, several for a chord.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<NoteSpec>,
+    /// For a rest: keep it exactly as written. Other rests are regrouped by the meter.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub explicit: bool,
+}
+
+/// One note of an [`EventSpec`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoteSpec {
+    pub pitch: SpelledPitch,
+    /// Keep this existing note's ID. It must belong to the event being kept. If left
+    /// out, a kept event's note of the same pitch keeps its ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<NoteId>,
+    /// Tie to the same pitch in the next event of the voice (even past the last bar
+    /// being replaced).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tie: bool,
+    /// The note the tie goes to, when it is not the one `tie` would pick (the same
+    /// spelling first, then the same sounding pitch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tie_to: Option<NoteId>,
+}
+
+/// A tuplet written by `replace_bars`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TupletSpec {
+    /// Keep this existing tuplet's ID. Leave out for a new tuplet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<TupletId>,
+    pub actual: u8,
+    pub normal: u8,
+    pub unit: NoteValue,
+    /// Written values must add up to `actual` units.
+    pub events: Vec<EventSpec>,
+}
+
+/// One item in a bar written by `replace_bars`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum BarItem {
+    Tuplet { tuplet: TupletSpec },
+    Event(EventSpec),
+}
+
 /// Every change to a score.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "command", rename_all = "snake_case")]
@@ -269,6 +324,22 @@ pub enum Command {
         measure: MeasureRef,
         voice: u8,
     },
+    /// Replace everything one voice of one staff holds in consecutive measures (how
+    /// a PTF chunk is applied). Each bar must add up to its length. Events, notes and
+    /// tuplets given with IDs are edited in place; ones without IDs are new; events
+    /// in these bars whose IDs are not given are removed. Rests are regrouped by the
+    /// meter unless marked explicit. Returns the IDs of new events, notes and tuplets.
+    ReplaceBars {
+        staff: StaffRef,
+        /// Voice 1 to 4. Defaults to 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice: Option<u8>,
+        /// The first measure replaced.
+        from: MeasureRef,
+        /// One entry per measure from `from` on. An empty list is a bar of rests;
+        /// null leaves the voice out of that bar (voices 2 to 4 only).
+        bars: Vec<Option<Vec<BarItem>>>,
+    },
 }
 
 impl Command {
@@ -294,6 +365,7 @@ impl Command {
             Command::CreateTuplet { .. } => "create_tuplet",
             Command::RemoveTuplet { .. } => "remove_tuplet",
             Command::RemoveVoice { .. } => "remove_voice",
+            Command::ReplaceBars { .. } => "replace_bars",
         }
     }
 }
