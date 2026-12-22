@@ -170,6 +170,7 @@ fn slur_marks(score: &Score, opts: &WriteOptions) -> HashMap<(EventId, Option<No
         )
     };
     let mut slots: HashMap<(EventId, Option<NoteId>), Vec<Mark>> = HashMap::new();
+    let mut order = HashMap::new();
     let mut named: HashSet<SlurId> = HashSet::new();
     let mut bare: Vec<SlurId> = Vec::new();
     for slur in score.slurs() {
@@ -195,6 +196,7 @@ fn slur_marks(score: &Score, opts: &WriteOptions) -> HashMap<(EventId, Option<No
         } else {
             named.insert(slur.id);
         }
+        order.insert(slur.id, (place(slur.start, t0), place(slur.end, t1)));
         for (end, open) in ends {
             if shown(end.event) {
                 slots.entry((end.event, end.note)).or_default().push(Mark {
@@ -262,6 +264,16 @@ fn slur_marks(score: &Score, opts: &WriteOptions) -> HashMap<(EventId, Option<No
             named.insert(id);
         }
     }
+    // Without IDs, a named slur's label only pairs its marks: number them in score
+    // order, so the text does not depend on IDs.
+    let mut labels: HashMap<SlurId, u64> = HashMap::new();
+    if opts.ids == IdMode::None {
+        let mut ordered: Vec<SlurId> = named.iter().copied().collect();
+        ordered.sort_by_key(|id| order[id]);
+        for (k, id) in ordered.into_iter().enumerate() {
+            labels.insert(id, k as u64 + 1);
+        }
+    }
     slots
         .into_iter()
         .map(|(slot, marks)| {
@@ -269,7 +281,8 @@ fn slur_marks(score: &Score, opts: &WriteOptions) -> HashMap<(EventId, Option<No
             for m in marks {
                 text.push(if m.open { '(' } else { ')' });
                 if named.contains(&m.slur) {
-                    let _ = write!(text, "sp{}", m.slur.raw());
+                    let label = labels.get(&m.slur).copied().unwrap_or(m.slur.raw());
+                    let _ = write!(text, "sp{label}");
                 }
             }
             (slot, text)

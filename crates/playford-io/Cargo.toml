@@ -9,6 +9,7 @@ publish.workspace = true
 imbl.workspace = true
 playford-core.workspace = true
 playford-theory.workspace = true
+roxmltree.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

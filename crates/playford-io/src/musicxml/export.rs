@@ -733,7 +733,7 @@ fn flags(value: NoteValue) -> u8 {
 }
 
 /// The written pitch of a concert pitch: written = concert + the transposition.
-fn written_pitch(p: SpelledPitch, t: Transposition) -> SpelledPitch {
+pub(super) fn written_pitch(p: SpelledPitch, t: Transposition) -> SpelledPitch {
     if t == Transposition::default() {
         return p;
     }
@@ -753,7 +753,7 @@ fn written_pitch(p: SpelledPitch, t: Transposition) -> SpelledPitch {
 /// step twelve back, so an interval of `d` steps and `c` semitones moves `7c - 12d`
 /// fifths (a major second, 1 and 2, is two sharps). Keys beyond seven sharps or flats
 /// are written as they come; respelling them is left to the reader for now.
-fn written_key(k: KeySignature, t: Transposition) -> KeySignature {
+pub(super) fn written_key(k: KeySignature, t: Transposition) -> KeySignature {
     let shift = 7 * t.chromatic as i32 - 12 * t.diatonic as i32;
     KeySignature {
         fifths: (k.fifths as i32 + shift).clamp(-14, 14) as i8,

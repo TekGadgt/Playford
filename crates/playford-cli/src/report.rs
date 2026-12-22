@@ -314,3 +314,36 @@ pub fn diff_text(before: &Score, after: &Score, d: &ScoreDiff) -> String {
     }
     diff_lines(before, after, d).join("\n")
 }
+
+/// What an import could not keep, by kind, most frequent first. Without `all`, each
+/// kind lists its first few places. Empty if nothing was lost.
+pub fn losses(losses: &[playford_io::musicxml::Loss], all: bool) -> String {
+    const PLACES: usize = 3;
+    let groups = playford_io::musicxml::summarize(losses);
+    if groups.is_empty() {
+        return String::new();
+    }
+    let mut out = format!("not kept ({}):", losses.len());
+    for g in groups {
+        let mut line = format!("\n  {} {}", g.count, safe(&g.what));
+        if !g.details.is_empty() {
+            let shown: Vec<String> = g.details.iter().take(6).map(|d| safe(d)).collect();
+            let more = if g.details.len() > 6 { ", ..." } else { "" };
+            line += &format!(" ({}{more})", shown.join(", "));
+        }
+        let n = if all {
+            g.places.len()
+        } else {
+            PLACES.min(g.places.len())
+        };
+        let places: Vec<String> = g.places.iter().take(n).map(|p| safe(p)).collect();
+        if !places.is_empty() && !places.iter().all(String::is_empty) {
+            line += &format!(": {}", places.join("; "));
+            if g.places.len() > n {
+                line += &format!("; and {} more", g.places.len() - n);
+            }
+        }
+        out += &line;
+    }
+    out
+}

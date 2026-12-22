@@ -338,3 +338,50 @@ fn export_writes_musicxml_next_to_the_score() {
     assert!(out.contains("wrote other.xml"), "{out}");
     assert!(d.join("other.xml").exists());
 }
+
+#[test]
+fn import_reads_musicxml_and_lists_what_it_cannot_keep() {
+    let d = dir();
+    new_song(&d);
+    ok(&["export", "song.ptf", "-o", "song.musicxml"], &d);
+    // A clean round trip: nothing lost, and --strict is happy.
+    let out = ok(
+        &["import", "song.musicxml", "-o", "back.ptf", "--strict"],
+        &d,
+    );
+    assert!(out.contains("imported song.musicxml: 2 part(s)"), "{out}");
+    assert!(!out.contains("not kept"), "{out}");
+    ok(&["check", "back.ptf"], &d);
+    // It will not replace a file without --force.
+    let err = fails(&["import", "song.musicxml", "-o", "back.ptf"], &d);
+    assert!(err.contains("already exists"), "{err}");
+
+    // Add a dynamic: listed, with where it is; --strict refuses.
+    let xml = std::fs::read_to_string(d.join("song.musicxml")).unwrap();
+    let damaged = xml.replacen(
+        "<note>",
+        "<direction><direction-type><dynamics><ff/></dynamics></direction-type></direction>\n<note>",
+        1,
+    );
+    std::fs::write(d.join("loud.musicxml"), damaged).unwrap();
+    let out = ok(&["import", "loud.musicxml"], &d);
+    assert!(
+        out.contains("not kept (1):\n  1 dynamics (ff): Flute, bar 1 (line"),
+        "{out}"
+    );
+    assert!(d.join("loud.ptf").exists());
+    let err = fails(
+        &["import", "loud.musicxml", "-o", "strict.ptf", "--strict"],
+        &d,
+    );
+    assert!(
+        err.contains("not imported (--strict)") && err.contains("dynamics"),
+        "{err}"
+    );
+    assert!(!d.join("strict.ptf").exists());
+
+    // Compressed files are refused clearly.
+    std::fs::write(d.join("x.mxl"), b"PK\x03\x04rest").unwrap();
+    let err = fails(&["import", "x.mxl"], &d);
+    assert!(err.contains("compressed MusicXML"), "{err}");
+}

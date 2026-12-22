@@ -96,6 +96,25 @@ enum Cmd {
         #[arg(short, long)]
         output: Option<String>,
     },
+    /// Read a MusicXML file (.musicxml or .xml) into a new score. What cannot be kept
+    /// (dynamics, lyrics, grace notes and so on, for now) is listed; layout is not.
+    Import {
+        /// The MusicXML file.
+        path: String,
+        /// The score to write (- for standard output). The default is the file's
+        /// name with a .ptf extension.
+        #[arg(short, long)]
+        output: Option<String>,
+        /// Write nothing, and fail, if anything would be lost.
+        #[arg(long)]
+        strict: bool,
+        /// List every place something was lost, not only the first few of each kind.
+        #[arg(long)]
+        all: bool,
+        /// Replace the output file if it exists.
+        #[arg(long)]
+        force: bool,
+    },
     /// Edit a score interactively, with undo and previews. Also reads a script of
     /// shell commands from standard input. Type `help` inside for the commands.
     Shell { path: String },
@@ -346,6 +365,64 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             let out = files::export(&doc, &path, output.as_deref())?;
             if out != "-" {
                 println!("wrote {out}");
+            }
+            Ok(())
+        }
+        Cmd::Import {
+            path,
+            output,
+            strict,
+            all,
+            force,
+        } => {
+            let out = output.unwrap_or_else(|| {
+                std::path::Path::new(&path)
+                    .with_extension("ptf")
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            if out != "-" && !force && std::path::Path::new(&out).exists() {
+                return Err(Failure(format!(
+                    "{} already exists (use --force to replace it, or -o to choose another file)",
+                    report::safe(&out)
+                )));
+            }
+            let bytes = std::fs::read(&path)
+                .map_err(|e| Failure(format!("{}: {e}", report::safe(&path))))?;
+            let imported = playford_io::musicxml::import_bytes(&bytes).map_err(|e| {
+                Failure(format!(
+                    "{}: {}",
+                    report::safe(&path),
+                    report::safe(&e.to_string())
+                ))
+            })?;
+            let losses = report::losses(&imported.losses, all);
+            if strict && !imported.losses.is_empty() {
+                return Err(Failure(format!(
+                    "{}: not imported (--strict): {} thing(s) would be lost\n{losses}",
+                    report::safe(&path),
+                    imported.losses.len()
+                )));
+            }
+            let s = imported.document.score();
+            let summary = format!(
+                "imported {}: {} part(s), {} bar(s), {} event(s)",
+                report::safe(&path),
+                s.part_count(),
+                s.measure_count(),
+                s.event_count()
+            );
+            let note = if losses.is_empty() {
+                summary
+            } else {
+                format!("{summary}\n{losses}")
+            };
+            if out == "-" {
+                print!("{}", ptf::save(&imported.document));
+                eprintln!("{note}");
+            } else {
+                files::save(&imported.document, &out)?;
+                println!("{note}\nwrote {}", report::safe(&out));
             }
             Ok(())
         }

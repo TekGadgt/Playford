@@ -41,6 +41,19 @@ pub use diff::{
 pub use document::{Applied, Document, Preview, PreviewId};
 #[doc(hidden)]
 pub use edit::unnormalized_voices;
+
+/// The filler rests Playford puts in the gap `[from, to)` of a bar of `len` in `time`,
+/// grouped by the meter (DESIGN §3.5), or `None` if no rests fill it. `phase` shifts
+/// metric positions: a pickup bar is counted from the end of a full bar.
+pub fn filler_rests(
+    time: TimeSignature,
+    len: Fraction,
+    phase: Fraction,
+    from: Fraction,
+    to: Fraction,
+) -> Option<Vec<NoteValue>> {
+    edit::metric_rests(time, len, phase, from, to).ok()
+}
 pub use error::{CommandError, ErrorCode};
 pub use fraction::{Fraction, ParseFractionError};
 pub use ids::{AnyId, EventId, IdAllocator, MeasureId, NoteId, PartId, SlurId, StaffId, TupletId};
