@@ -108,7 +108,7 @@ impl SpelledPitch {
 
     /// Checks the alteration and that the pitch is in the MIDI range.
     pub fn check(self) -> Result<(), String> {
-        if self.alter.abs() > MAX_ALTER {
+        if self.alter.unsigned_abs() > MAX_ALTER.unsigned_abs() {
             return Err(format!(
                 "{self}: alterations beyond double sharp or flat are not supported"
             ));
@@ -243,6 +243,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_input() {
+        assert!(SpelledPitch::new(Step::C, i8::MIN, 4).check().is_err());
         for s in ["H4", "C", "C###4", "G#9", "Cb-1", ""] {
             assert!(s.parse::<SpelledPitch>().is_err(), "{s} should fail");
         }
