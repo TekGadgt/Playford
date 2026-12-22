@@ -1,0 +1,226 @@
+//! Turning results into text for people: errors with their place, and diffs as short
+//! readable lines.
+
+use std::fmt::Write as _;
+
+use playford_core::{
+    Change, CommandError, EventInfo, KeySignature, MeasureInfo, MeasureKind, Mode, NoteValue,
+    PartId, Score, ScoreDiff, TimeSignature,
+};
+use playford_io::ptf::PtfError;
+
+/// One PTF error as `path:line:column: bar N: message`, with the hint on its own line.
+pub fn ptf_error(path: &str, e: &PtfError) -> String {
+    let mut s = String::from(path);
+    if let Some(l) = e.line {
+        let _ = write!(s, ":{l}");
+        if let Some(c) = e.column {
+            let _ = write!(s, ":{c}");
+        }
+    }
+    s.push_str(": ");
+    if let Some(b) = e.bar {
+        let _ = write!(s, "bar {b}: ");
+    }
+    s.push_str(&e.message);
+    if let Some(h) = &e.hint {
+        let _ = write!(s, "\n  hint: {h}");
+    }
+    s
+}
+
+pub fn command_error(e: &CommandError) -> String {
+    let mut s = String::new();
+    if let Some(i) = e.command_index {
+        let _ = write!(s, "command {}: ", i + 1);
+    }
+    s.push_str(&e.message);
+    if let Some(p) = &e.position {
+        let _ = write!(s, " ({p})");
+    }
+    if let Some(h) = &e.hint {
+        let _ = write!(s, "\n  hint: {h}");
+    }
+    s
+}
+
+fn value(v: NoteValue) -> String {
+    v.describe()
+}
+
+fn event(e: &EventInfo) -> String {
+    let tied = e.notes.iter().any(|n| n.tie_to.is_some());
+    let what = match e.notes.as_slice() {
+        [] => "rest".to_string(),
+        [n] => n.pitch.to_string(),
+        ns => format!(
+            "chord {}",
+            ns.iter()
+                .map(|n| n.pitch.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+    };
+    let mut s = format!("{what} {}", value(e.value));
+    if e.tuplet.is_some() {
+        s.push_str(" (in a tuplet)");
+    }
+    if tied {
+        s.push_str(", tied");
+    }
+    s
+}
+
+/// "Violin, bar 2, beat 1", with the staff and voice when they are not the only ones.
+fn place(score: &Score, e: &EventInfo) -> String {
+    let mut s = part_name(score, e.part);
+    if let Some(p) = score.part(e.part)
+        && p.staves.len() > 1
+        && let Some(i) = p.staves.index_of(&e.staff)
+    {
+        let _ = write!(s, " staff {}", i + 1);
+    }
+    if e.voice != 1 {
+        let _ = write!(s, " voice {}", e.voice);
+    }
+    format!("{s}, {}", e.position)
+}
+
+fn part_name(score: &Score, id: PartId) -> String {
+    score
+        .part(id)
+        .map_or_else(|| id.to_string(), |p| p.name.clone())
+}
+
+fn time(t: TimeSignature) -> String {
+    format!("{}/{}", t.numerator, t.denominator)
+}
+
+fn key(k: KeySignature) -> String {
+    let count = match k.fifths {
+        0 => "no sharps or flats".to_string(),
+        1 => "1 sharp".to_string(),
+        -1 => "1 flat".to_string(),
+        n if n > 0 => format!("{n} sharps"),
+        n => format!("{} flats", -n),
+    };
+    match k.mode {
+        Some(Mode::Major) => format!("{count}, major"),
+        Some(Mode::Minor) => format!("{count}, minor"),
+        None => count,
+    }
+}
+
+fn kind(k: MeasureKind) -> String {
+    match k {
+        MeasureKind::Regular => "regular".into(),
+        MeasureKind::Pickup { length } => format!("pickup of {length}"),
+        MeasureKind::Irregular { length } => format!("irregular, {length} long"),
+        MeasureKind::Free { length } => format!("free, {length} long"),
+    }
+}
+
+fn measure_changes(b: &MeasureInfo, a: &MeasureInfo) -> Vec<String> {
+    let mut out = Vec::new();
+    if b.time != a.time {
+        out.push(format!(
+            "time {} → {}",
+            b.time.map_or("unchanged".into(), time),
+            a.time.map_or("none".into(), time)
+        ));
+    }
+    if b.key != a.key {
+        out.push(format!(
+            "key {} → {}",
+            b.key.map_or("unchanged".into(), key),
+            a.key.map_or("none".into(), key)
+        ));
+    }
+    if b.kind != a.kind {
+        out.push(format!("{} → {}", kind(b.kind), kind(a.kind)));
+    }
+    out
+}
+
+/// One line per change.
+pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
+    d.changes
+        .iter()
+        .map(|c| match c {
+            Change::Metadata {
+                field,
+                before,
+                after,
+            } => format!(
+                "{field}: {} → {}",
+                before
+                    .as_deref()
+                    .map_or("none".into(), |s| format!("{s:?}")),
+                after.as_deref().map_or("none".into(), |s| format!("{s:?}"))
+            ),
+            Change::PartAdded { after: p, .. } => format!("added part {:?}", p.name),
+            Change::PartRemoved { before: p, .. } => format!("removed part {:?}", p.name),
+            Change::PartChanged {
+                before: b,
+                after: a,
+                ..
+            } => {
+                if b.name != a.name {
+                    format!("part {:?} renamed to {:?}", b.name, a.name)
+                } else {
+                    format!("part {:?} changed", a.name)
+                }
+            }
+            Change::MeasureAdded { after: m, .. } => format!("added bar {}", m.number),
+            Change::MeasureRemoved { before: m, .. } => format!("removed bar {}", m.number),
+            Change::MeasureChanged {
+                before: b,
+                after: a,
+                ..
+            } => format!("bar {}: {}", a.number, measure_changes(b, a).join(", ")),
+            Change::TupletAdded {
+                actual,
+                normal,
+                unit,
+                ..
+            } => format!("added a {actual}:{normal} tuplet of {}s", value(*unit)),
+            Change::TupletRemoved {
+                actual,
+                normal,
+                unit,
+                ..
+            } => format!("removed a {actual}:{normal} tuplet of {}s", value(*unit)),
+            Change::EventAdded { after: e, .. } => {
+                format!("{}: added {}", place(after, e), event(e))
+            }
+            Change::EventRemoved { before: e, .. } => {
+                format!("{}: removed {}", place(before, e), event(e))
+            }
+            Change::EventChanged {
+                before: b,
+                after: a,
+                ..
+            } => {
+                if a.moved_from(b) {
+                    format!(
+                        "{}: {} → {}: {}",
+                        place(before, b),
+                        event(b),
+                        place(after, a),
+                        event(a)
+                    )
+                } else {
+                    format!("{}: {} → {}", place(after, a), event(b), event(a))
+                }
+            }
+        })
+        .collect()
+}
+
+/// A diff for printing: the lines, or "no changes".
+pub fn diff_text(before: &Score, after: &Score, d: &ScoreDiff) -> String {
+    if d.is_empty() {
+        return "no changes".into();
+    }
+    diff_lines(before, after, d).join("\n")
+}

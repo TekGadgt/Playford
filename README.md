@@ -22,6 +22,20 @@ Each crate may depend only on crates above it in this table.
 cargo test --workspace
 ```
 
+## Using the command-line tool
+
+Scores are PTF files ([docs/PTF.md](docs/PTF.md)); commands are JSON, the same commands AI models use (`playford schema` prints them).
+
+```sh
+cargo run -p playford-cli -- new song.ptf --part Flute --part "Piano:treble,bass" --bars 8 --time 3/4 --key "G major"
+cargo run -p playford-cli -- show song.ptf --bars 1-4 --part Flute
+cargo run -p playford-cli -- run song.ptf commands.json      # a transaction, a command, or a list
+cargo run -p playford-cli -- apply song.ptf chunk.ptf --dry-run
+cargo run -p playford-cli -- check song.ptf
+```
+
+Commands that change a score print what changed and save in place, or to `-o FILE`; `--dry-run` only prints, and `--json` prints the semantic diff as JSON.
+
 ## License
 
 Not chosen yet.

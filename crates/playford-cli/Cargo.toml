@@ -6,10 +6,15 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+clap.workspace = true
+serde_json.workspace = true
 playford-core.workspace = true
 playford-theory.workspace = true
 playford-io.workspace = true
 playford-ai.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

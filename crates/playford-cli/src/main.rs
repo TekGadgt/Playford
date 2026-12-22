@@ -1,6 +1,352 @@
-//! Playford command-line tool. Loading, running commands, printing and saving
-//! arrive later in milestone 1, once the text format exists.
+//! The Playford command-line tool. Scores are PTF files (docs/PTF.md); commands are
+//! JSON (the same commands models use). Commands that change a score save it in place,
+//! or to `--output`.
 
-fn main() {
-    println!("playford {}", env!("CARGO_PKG_VERSION"));
+mod files;
+mod report;
+
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use playford_core::{
+    Document, PartId, Score, command_schema, diff, diff_schema, transaction_schema,
+};
+use playford_io::ptf::{self, IdMode, WriteOptions};
+
+use files::Failure;
+
+#[derive(Parser)]
+#[command(
+    name = "playford",
+    version,
+    about = "Playford: a notation editor built around a validated command API"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create a new score.
+    New {
+        /// The file to create.
+        path: String,
+        /// A part, as "Name" or "Name:clef,clef" (clefs: treble, bass, alto, tenor,
+        /// treble8vb, percussion). Repeat for more parts.
+        #[arg(long = "part", value_name = "PART")]
+        parts: Vec<String>,
+        /// Number of bars.
+        #[arg(long, default_value_t = 4)]
+        bars: u32,
+        /// Time signature, such as 3/4.
+        #[arg(long, default_value = "4/4")]
+        time: String,
+        /// Key, such as "G major", "e minor", "2#" or "3b".
+        #[arg(long, default_value = "C major")]
+        key: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        composer: Option<String>,
+        /// Replace the file if it exists.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Print a score, or some of it, as PTF.
+    Show {
+        path: String,
+        /// Bars to print, as bar numbers: 5 or 5-12.
+        #[arg(long)]
+        bars: Option<String>,
+        /// Parts to print, by name. Repeat for more.
+        #[arg(long = "part", value_name = "NAME")]
+        parts: Vec<String>,
+        /// Which IDs to write.
+        #[arg(long, value_enum, default_value_t = Ids::None)]
+        ids: Ids,
+        /// Bars per line.
+        #[arg(long, default_value_t = 8)]
+        bars_per_line: usize,
+    },
+    /// Run commands from a JSON file (or - for standard input): a transaction, one
+    /// command, or a list of commands. They succeed or fail together.
+    Run {
+        path: String,
+        commands: String,
+        #[command(flatten)]
+        out: Output,
+    },
+    /// Apply a PTF chunk (some bars of some parts) to a score.
+    Apply {
+        path: String,
+        /// The chunk file, or - for standard input.
+        chunk: String,
+        #[command(flatten)]
+        out: Output,
+    },
+    /// Check that a score loads and is valid.
+    Check { path: String },
+    /// Print a JSON Schema.
+    Schema {
+        #[arg(value_enum, default_value_t = SchemaKind::Commands)]
+        kind: SchemaKind,
+    },
+}
+
+#[derive(clap::Args)]
+struct Output {
+    /// Save to this file instead of changing the original.
+    #[arg(short, long)]
+    output: Option<String>,
+    /// Show what would change without saving.
+    #[arg(long)]
+    dry_run: bool,
+    /// Print the changes as JSON (the semantic diff) instead of text.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Ids {
+    /// No IDs.
+    None,
+    /// The IDs needed to edit the score.
+    Edit,
+    /// Every ID.
+    Full,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SchemaKind {
+    Commands,
+    Transaction,
+    Diff,
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse().command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure(msg)) => {
+            eprintln!("{msg}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn quote(s: &str) -> String {
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+    )
+}
+
+/// A new score, written as PTF and loaded, so it is checked like any file.
+fn new_score(
+    parts: &[String],
+    bars: u32,
+    time: &str,
+    key: &str,
+    title: Option<&str>,
+    composer: Option<&str>,
+) -> Result<Document, Failure> {
+    let mut text = String::from("ptf 1\n");
+    if let Some(t) = title {
+        text += &format!("title {}\n", quote(t));
+    }
+    if let Some(c) = composer {
+        text += &format!("composer {}\n", quote(c));
+    }
+    for (i, p) in parts.iter().enumerate() {
+        let (name, clefs) = match p.rsplit_once(':') {
+            Some((n, c)) => (n, c.split(',').map(str::trim).collect::<Vec<_>>().join(" ")),
+            None => (p.as_str(), "treble".to_string()),
+        };
+        text += &format!("part p{} {} clefs {clefs}\n", i + 1, quote(name.trim()));
+    }
+    if bars == 0 {
+        return Err(Failure("--bars must be at least 1".into()));
+    }
+    text += &format!("global 1: | time {time} key {key} |\n");
+    if bars > 1 {
+        text += &format!("global {bars}: | |\n");
+    }
+    ptf::load(&text).map_err(|errs| {
+        Failure(
+            errs.iter()
+                .map(|e| format!("cannot create the score: {}", e.message))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })
+}
+
+fn bar_range(score: &Score, spec: &str) -> Result<std::ops::Range<usize>, Failure> {
+    let bad = || {
+        Failure(format!(
+            "--bars {spec:?}: write a bar number or a range such as 5-12"
+        ))
+    };
+    let (a, b) = match spec.split_once('-') {
+        Some((a, b)) => (
+            a.trim().parse().map_err(|_| bad())?,
+            b.trim().parse().map_err(|_| bad())?,
+        ),
+        None => {
+            let n: i64 = spec.trim().parse().map_err(|_| bad())?;
+            (n, n)
+        }
+    };
+    let index = |n: i64| {
+        score
+            .measure_index_for_number(n)
+            .ok_or_else(|| Failure(format!("bar {n} does not exist")))
+    };
+    let (a, b) = (index(a)?, index(b)?);
+    if b < a {
+        return Err(bad());
+    }
+    Ok(a..b + 1)
+}
+
+fn part_ids(score: &Score, names: &[String]) -> Result<Option<Vec<PartId>>, Failure> {
+    if names.is_empty() {
+        return Ok(None);
+    }
+    names
+        .iter()
+        .map(|n| {
+            score
+                .parts()
+                .find(|p| p.name.eq_ignore_ascii_case(n.trim()))
+                .map(|p| p.id)
+                .ok_or_else(|| Failure(format!("no part is named {n:?}")))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// Prints what changed, then saves unless this is a dry run.
+fn finish(path: &str, before: &Score, doc: &Document, out: &Output) -> Result<(), Failure> {
+    let d = diff(before, doc.score());
+    if out.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&d).expect("diff serializes")
+        );
+    } else {
+        println!("{}", report::diff_text(before, doc.score(), &d));
+    }
+    if out.dry_run {
+        return Ok(());
+    }
+    files::save(doc, out.output.as_deref().unwrap_or(path))
+}
+
+fn run(cmd: Cmd) -> Result<(), Failure> {
+    match cmd {
+        Cmd::New {
+            path,
+            parts,
+            bars,
+            time,
+            key,
+            title,
+            composer,
+            force,
+        } => {
+            if !force && std::path::Path::new(&path).exists() {
+                return Err(Failure(format!(
+                    "{path} already exists (use --force to replace it)"
+                )));
+            }
+            let doc = new_score(
+                &parts,
+                bars,
+                &time,
+                &key,
+                title.as_deref(),
+                composer.as_deref(),
+            )?;
+            files::save(&doc, &path)
+        }
+        Cmd::Show {
+            path,
+            bars,
+            parts,
+            ids,
+            bars_per_line,
+        } => {
+            let doc = files::load(&path)?;
+            let score = doc.score();
+            let opts = WriteOptions {
+                ids: match ids {
+                    Ids::None => IdMode::None,
+                    Ids::Edit => IdMode::Edit,
+                    Ids::Full => IdMode::Full,
+                },
+                bars_per_line,
+                parts: part_ids(score, &parts)?,
+                measures: bars.map(|b| bar_range(score, &b)).transpose()?,
+            };
+            print!("{}", ptf::write(score, &opts));
+            Ok(())
+        }
+        Cmd::Run {
+            path,
+            commands,
+            out,
+        } => {
+            let mut doc = files::load(&path)?;
+            let text = files::read_text(&commands)?;
+            let tx = files::parse_transaction(&text, &commands)?;
+            let before = doc.score().clone();
+            doc.apply(&tx)
+                .map_err(|e| Failure(report::command_error(&e)))?;
+            finish(&path, &before, &doc, &out)
+        }
+        Cmd::Apply { path, chunk, out } => {
+            let mut doc = files::load(&path)?;
+            let text = files::read_text(&chunk)?;
+            let ch = ptf::chunk(doc.score(), &text).map_err(|errs| {
+                Failure(
+                    errs.iter()
+                        .map(|e| report::ptf_error(&chunk, e))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                )
+            })?;
+            let before = doc.score().clone();
+            doc.apply(&ch.transaction)
+                .map_err(|e| Failure(report::ptf_error(&chunk, &ch.locate(&e))))?;
+            finish(&path, &before, &doc, &out)
+        }
+        Cmd::Check { path } => {
+            let doc = files::load(&path)?;
+            let s = doc.score();
+            let staves = s.staves().count();
+            println!(
+                "{path}: ok: {} part(s), {} staff(s), {} bar(s), {} event(s)",
+                s.part_count(),
+                staves,
+                s.measure_count(),
+                s.event_count()
+            );
+            Ok(())
+        }
+        Cmd::Schema { kind } => {
+            let schema = match kind {
+                SchemaKind::Commands => command_schema(),
+                SchemaKind::Transaction => transaction_schema(),
+                SchemaKind::Diff => diff_schema(),
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&schema).expect("schema serializes")
+            );
+            Ok(())
+        }
+    }
 }

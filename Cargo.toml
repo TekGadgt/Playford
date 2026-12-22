@@ -14,6 +14,7 @@ playford-theory = { path = "crates/playford-theory" }
 playford-io = { path = "crates/playford-io" }
 playford-ai = { path = "crates/playford-ai" }
 
+clap = { version = "4.5", features = ["derive"] }
 imbl = "7.1"
 num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
 num-traits = "0.2"
