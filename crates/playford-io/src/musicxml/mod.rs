@@ -60,6 +60,9 @@ pub fn import_bytes(bytes: &[u8]) -> Result<Imported, ImportError> {
         message: message.into(),
         line: None,
     };
+    if bytes.len() > import::MAX_INPUT {
+        return Err(refuse("the file is larger than 64 MiB"));
+    }
     if bytes.starts_with(b"PK\x03\x04") {
         return Err(refuse(
             "this is compressed MusicXML (.mxl), which Playford cannot read yet; unzip it and import the .musicxml file inside",

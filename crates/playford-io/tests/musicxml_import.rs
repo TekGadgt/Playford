@@ -628,19 +628,34 @@ fn unreadable_files_are_refused() {
             .unwrap_or_else(|| panic!("{text} imported"));
         assert!(e.message.contains(want), "{text}: {e}");
     }
-    // External entities are never read.
-    let text = "<?xml version=\"1.0\"?>\n<!DOCTYPE score-partwise [<!ENTITY secret SYSTEM \"file:///etc/passwd\">]>\n<score-partwise><work><work-title>&secret;</work-title></work></score-partwise>";
-    match musicxml::import(text) {
-        Ok(i) => assert!(
-            i.document
-                .score()
-                .metadata()
-                .title
-                .as_deref()
-                .is_none_or(|t| !t.contains("root"))
-        ),
-        Err(e) => assert!(!e.message.contains("root:"), "{e}"),
+    // Entity declarations are refused before parsing: neither external files nor
+    // entities that expand to far more text than the file holds are read.
+    let external = "<?xml version=\"1.0\"?>\n<!DOCTYPE score-partwise [<!ENTITY secret SYSTEM \"file:///etc/passwd\">]>\n<score-partwise><work><work-title>&secret;</work-title></work></score-partwise>";
+    let mut laughs =
+        String::from("<?xml version=\"1.0\"?>\n<!DOCTYPE score-partwise [<!ENTITY a \"");
+    laughs += &"x".repeat(100_000);
+    laughs += "\">]>\n<score-partwise><part-list><score-part id=\"P1\"><part-name>";
+    laughs += &"&a;".repeat(100_000);
+    laughs += "</part-name></score-part></part-list></score-partwise>";
+    for text in [external, &laughs] {
+        let e = musicxml::import(text).err().expect("refused");
+        assert!(e.message.contains("declares XML entities"), "{e}");
+        assert_eq!(e.line, Some(2));
     }
+    // A plain MusicXML DOCTYPE is fine.
+    let plain_doctype = xml(&[("Flute", &measure(&(ATTRS.to_string() + &n("C5", 16, ""))))]).replacen(
+        "<score-partwise",
+        "<!DOCTYPE score-partwise PUBLIC \"-//Recordare//DTD MusicXML 4.0 Partwise//EN\" \"http://www.musicxml.org/dtds/partwise.dtd\">\n<score-partwise",
+        1,
+    );
+    import(&plain_doctype);
+}
+
+#[test]
+fn scores_with_too_many_bars_are_refused_early() {
+    let too_many_bars = xml(&[("Flute", &"<measure/>\n".repeat(MAX_MEASURES + 1))]);
+    let e = musicxml::import(&too_many_bars).err().expect("refused");
+    assert!(e.message.contains("bars"), "{e}");
 }
 
 #[test]

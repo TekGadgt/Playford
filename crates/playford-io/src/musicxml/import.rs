@@ -20,9 +20,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use imbl::Vector;
 use playford_core::{
     BaseValue, Clef, DEFAULT_KEY, DEFAULT_TIME, Event, EventId, EventKind, EventLoc, Fraction,
-    IdAllocator, KeySignature, MAX_TEXT_LEN, MAX_VOICES, Measure, MeasureId, MeasureKind, Metadata,
-    Mode, Note, NoteId, NoteValue, Part, ScoreBuilder, Slur, SlurEnd, SpelledPitch, Staff, StaffId,
-    Step, TimeSignature, Transposition, Tuplet, TupletId, filler_rests,
+    IdAllocator, KeySignature, MAX_EVENTS, MAX_MEASURES, MAX_STAFF_MEASURES, MAX_TEXT_LEN,
+    MAX_VOICES, Measure, MeasureId, MeasureKind, Metadata, Mode, Note, NoteId, NoteValue, Part,
+    ScoreBuilder, Slur, SlurEnd, SpelledPitch, Staff, StaffId, Step, TimeSignature, Transposition,
+    Tuplet, TupletId, filler_rests,
 };
 use roxmltree::Node;
 
@@ -37,10 +38,38 @@ const MAX_WHOLES: i64 = 64;
 const MAX_STAVES: usize = 4;
 /// Most XML nodes read.
 const MAX_NODES: u32 = 20_000_000;
+/// Largest file read, in bytes.
+pub(super) const MAX_INPUT: usize = 64 * 1024 * 1024;
+
+fn too_big(message: String) -> ImportError {
+    ImportError {
+        message,
+        line: None,
+    }
+}
 
 /// Reads a MusicXML document. Problems that make the whole file unreadable are errors;
 /// everything else that cannot be kept is listed in [`Imported::losses`].
 pub fn import(text: &str) -> Result<Imported, ImportError> {
+    import_limited(text, MAX_EVENTS)
+}
+
+/// [`import`] with a given limit on notes, chords and rests, so tests can reach it.
+fn import_limited(text: &str, max_events: usize) -> Result<Imported, ImportError> {
+    if text.len() > MAX_INPUT {
+        return Err(too_big(format!(
+            "the file is larger than {} MiB",
+            MAX_INPUT / (1024 * 1024)
+        )));
+    }
+    // MusicXML never declares entities. Declared ones could expand to far more text
+    // than the file holds, so a file declaring any is refused before parsing.
+    if let Some(at) = text.find("<!ENTITY") {
+        return Err(ImportError {
+            message: "the file declares XML entities, which MusicXML does not use; Playford does not read them".into(),
+            line: Some(text[..at].lines().count().max(1) as u32),
+        });
+    }
     let opts = roxmltree::ParsingOptions {
         allow_dtd: true,
         nodes_limit: MAX_NODES,
@@ -73,6 +102,8 @@ pub fn import(text: &str) -> Result<Imported, ImportError> {
         xml: &xml,
         tpq: ticks_per_quarter(root)?,
         losses: Vec::new(),
+        events: 0,
+        max_events,
     };
     r.score(root)
 }
@@ -123,6 +154,9 @@ struct Reader<'x, 'i> {
     /// Ticks per quarter note.
     tpq: i64,
     losses: Vec<RawLoss>,
+    /// Events made so far, kept under the model's limit as they are made.
+    events: usize,
+    max_events: usize,
 }
 
 /// Where a loss is: a part and measure index, and the node.
@@ -386,6 +420,18 @@ impl Reader<'_, '_> {
                 message: "the score has no measures".into(),
                 line: None,
             });
+        }
+        // The model's limits, checked before any bar is filled.
+        if count > MAX_MEASURES {
+            return Err(too_big(format!(
+                "the score has {count} bars; Playford holds at most {MAX_MEASURES}"
+            )));
+        }
+        let staves: usize = parts.iter().map(|p| p.staves).sum();
+        if staves.saturating_mul(count) > MAX_STAFF_MEASURES {
+            return Err(too_big(format!(
+                "the score has {staves} staves of {count} bars; Playford holds at most {MAX_STAFF_MEASURES} staff-bars"
+            )));
         }
         self.build(meta, parts, count)
     }
@@ -1052,7 +1098,7 @@ impl Reader<'_, '_> {
         }
 
         for (pi, p) in parts.iter().enumerate() {
-            self.part_music(pi, p, &shapes, &staff_ids[pi], &mut ids, &mut builder);
+            self.part_music(pi, p, &shapes, &staff_ids[pi], &mut ids, &mut builder)?;
         }
 
         let losses = self.finish_losses(&parts, &shapes);
@@ -1262,7 +1308,7 @@ impl Reader<'_, '_> {
         staves: &[StaffId],
         ids: &mut IdAllocator,
         builder: &mut ScoreBuilder,
-    ) {
+    ) -> Result<(), ImportError> {
         let xml_t = p.transpose.unwrap_or_default();
         let voice_of = self.voices(pi, p);
 
@@ -1286,6 +1332,15 @@ impl Reader<'_, '_> {
                 line: evs.first().map_or(0, |e| e.line),
             };
             let made = self.bar(evs, &shapes[m], xml_t, at, ids, &mut tuplets);
+            // One bar of one voice holds at most a few thousand events (its length
+            // in 128ths), so counting after each bar keeps memory bounded.
+            self.events += made.len();
+            if self.events > self.max_events {
+                return Err(too_big(format!(
+                    "the score has more than {} notes, chords and rests; Playford holds at most that many",
+                    self.max_events
+                )));
+            }
             voices.insert((staff, voice, m), made);
         }
 
@@ -1407,6 +1462,7 @@ impl Reader<'_, '_> {
                 end,
             });
         }
+        Ok(())
     }
 
     /// Maps each (staff, MusicXML voice) of a part to a voice 1 to 4 of that staff.
@@ -2059,4 +2115,25 @@ fn dynamics_text(n: Node) -> Option<String> {
         })
         .collect();
     (!names.is_empty()).then(|| names.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The event limit is checked bar by bar, before the score is built.
+    #[test]
+    fn the_event_limit_stops_the_import_early() {
+        let bar = "<measure><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note><note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration></note></measure>";
+        let text = format!(
+            "<score-partwise><part-list><score-part id=\"P1\"><part-name>Flute</part-name></score-part></part-list><part id=\"P1\"><measure><attributes><divisions>1</divisions><time><beats>2</beats><beat-type>4</beat-type></time></attributes></measure>{}</part></score-partwise>",
+            bar.repeat(60)
+        );
+        assert!(import_limited(&text, 200).is_ok());
+        let e = import_limited(&text, 100).err().expect("refused");
+        assert!(
+            e.message.contains("more than 100 notes, chords and rests"),
+            "{e}"
+        );
+    }
 }
