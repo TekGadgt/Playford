@@ -184,3 +184,40 @@ fn check_bar_totals(xml: &str) {
         }
     }
 }
+
+#[test]
+fn slurs_are_numbered_and_sit_on_their_notes() {
+    // An outer slur over the bar, an inner one inside it, and one on the chord's top note.
+    let doc = ptf::load(
+        "ptf 1\npart fl \"Flute\"\nfl 1-2: | C5:4( D5:4( E5:4) F5:4) | <C5 E5(>:2 <D5 F5)>:2 |\n",
+    )
+    .unwrap();
+    let xml = musicxml::export(doc.score()).unwrap();
+    let slurs: Vec<&str> = xml
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("<slur "))
+        .collect();
+    assert_eq!(
+        slurs,
+        [
+            "type=\"start\" number=\"1\"/>",
+            "type=\"start\" number=\"2\"/>",
+            "type=\"stop\" number=\"2\"/>",
+            "type=\"stop\" number=\"1\"/>",
+            "type=\"start\" number=\"1\"/>",
+            "type=\"stop\" number=\"1\"/>",
+        ]
+    );
+    // The chord slur is on E5 and F5, the second note of each chord.
+    let bar2 = xml.split("<measure number=\"2\">").nth(1).unwrap();
+    let notes: Vec<&str> = bar2.split("<note>").skip(1).collect();
+    assert!(
+        !notes[0].contains("<slur") && notes[1].contains("<slur"),
+        "{bar2}"
+    );
+    assert!(
+        !notes[2].contains("<slur") && notes[3].contains("<slur"),
+        "{bar2}"
+    );
+    check_bar_totals(&xml);
+}

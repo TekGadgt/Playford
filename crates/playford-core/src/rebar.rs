@@ -215,7 +215,12 @@ pub(crate) fn rebar_run(
                     }
                     let values: Vec<NoteValue> =
                         segments.iter().flat_map(|s| s.2.iter().copied()).collect();
-                    let mut pieces = split_event(ids, &score.events[&id], &values).into_iter();
+                    let original = score.events[&id].clone();
+                    let pieces = split_event(ids, &original, &values);
+                    if let Some(last) = pieces.last() {
+                        crate::slur::end_on_last_piece(score, &original, last);
+                    }
+                    let mut pieces = pieces.into_iter();
                     for (bar, start, vals) in segments {
                         let mut pos = start;
                         for v_len in vals.iter().map(|v| v.length()) {

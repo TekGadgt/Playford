@@ -1,11 +1,11 @@
 //! Score to PTF text.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use playford_core::{
-    Clef, Document, Event, EventKind, Fraction, MeasureKind, Note, NoteId, Part, PartId, Score,
-    StaffId, TimeSignature,
+    Clef, Document, Event, EventId, EventKind, Fraction, MeasureKind, Note, NoteId, Part, PartId,
+    Score, SlurEnd, SlurId, StaffId, TimeSignature,
 };
 
 use super::parse::{RESERVED, clef_name, key_text, value_text};
@@ -118,6 +118,163 @@ struct W<'a> {
     score: &'a Score,
     ids: IdMode,
     out: String,
+    /// Slur marks to write after each event (`None`) or chord note, in order.
+    slurs: HashMap<(EventId, Option<NoteId>), String>,
+}
+
+/// One slur end as it will be written.
+#[derive(Clone, Copy)]
+struct Mark {
+    slur: SlurId,
+    open: bool,
+    /// Where the slur's other end is written (time, note slot, then staff and voice):
+    /// closes go inner-first, opens outer-first. No two slurs share both ends, so this
+    /// orders an event's marks without looking at IDs, which change on reloading.
+    other: ((usize, Fraction), usize, usize, u8),
+}
+
+/// The slur marks to write. A slur is written when both its ends are in the written
+/// range, or, when IDs are written, when one is (a chunk names the other by ID).
+/// With IDs, every mark carries its slur's ID. Without, a mark carries one only when
+/// bracket pairing within a staff and voice would not join the right ends.
+fn slur_marks(score: &Score, opts: &WriteOptions) -> HashMap<(EventId, Option<NoteId>), String> {
+    let shown = |e: EventId| -> bool {
+        let (Some(loc), Some((index, _))) = (score.event_loc(e), score.event_time(e)) else {
+            return false;
+        };
+        let part = score.staff(loc.staff).map(|s| s.part);
+        opts.measures.as_ref().is_none_or(|r| r.contains(&index))
+            && opts
+                .parts
+                .as_ref()
+                .is_none_or(|only| part.is_some_and(|p| only.contains(&p)))
+    };
+    // Marks on an event come in note order, then the event's own.
+    let slot_index = |e: EventId, n: Option<NoteId>| -> usize {
+        n.and_then(|n| {
+            score
+                .event(e)
+                .and_then(|ev| ev.notes().position(|m| m.id == n))
+        })
+        .unwrap_or(usize::MAX)
+    };
+    let staff_order: HashMap<StaffId, usize> =
+        score.staves().enumerate().map(|(i, s)| (s.id, i)).collect();
+    let place = |e: SlurEnd, t: (usize, Fraction)| {
+        let loc = score.event_loc(e.event).expect("event exists");
+        (
+            t,
+            slot_index(e.event, e.note),
+            staff_order[&loc.staff],
+            loc.voice,
+        )
+    };
+    let mut slots: HashMap<(EventId, Option<NoteId>), Vec<Mark>> = HashMap::new();
+    let mut named: HashSet<SlurId> = HashSet::new();
+    let mut bare: Vec<SlurId> = Vec::new();
+    for slur in score.slurs() {
+        let ends = [(slur.start, true), (slur.end, false)];
+        let (Some(t0), Some(t1)) = (
+            score.event_time(slur.start.event),
+            score.event_time(slur.end.event),
+        ) else {
+            continue;
+        };
+        let both = shown(slur.start.event) && shown(slur.end.event);
+        if !both && opts.ids == IdMode::None {
+            continue;
+        }
+        let (l0, l1) = (
+            score.event_loc(slur.start.event),
+            score.event_loc(slur.end.event),
+        );
+        if opts.ids == IdMode::None
+            && l0.map(|l| (l.staff, l.voice)) == l1.map(|l| (l.staff, l.voice))
+        {
+            bare.push(slur.id);
+        } else {
+            named.insert(slur.id);
+        }
+        for (end, open) in ends {
+            if shown(end.event) {
+                slots.entry((end.event, end.note)).or_default().push(Mark {
+                    slur: slur.id,
+                    open,
+                    other: if open {
+                        place(slur.end, t1)
+                    } else {
+                        place(slur.start, t0)
+                    },
+                });
+            }
+        }
+    }
+    for marks in slots.values_mut() {
+        marks.sort_by(|a, b| {
+            // Closes before opens; closes inner-first (latest start first); opens
+            // outer-first (latest end first).
+            b.open
+                .cmp(&a.open)
+                .reverse()
+                .then(b.other.cmp(&a.other))
+                .then(a.slur.cmp(&b.slur))
+        });
+    }
+    // Find the bare slurs that bracket pairing would join wrongly, and name them,
+    // until pairing joins every bare slur right.
+    let mut bare: HashSet<SlurId> = bare.into_iter().collect();
+    loop {
+        let mut stacks: HashMap<(StaffId, u8), Vec<SlurId>> = HashMap::new();
+        let mut wrong: HashSet<SlurId> = HashSet::new();
+        let mut order: Vec<(EventId, Option<NoteId>)> = slots.keys().copied().collect();
+        order.sort_by_key(|(e, n)| (score.event_time(*e), slot_index(*e, *n)));
+        for slot in &order {
+            let loc = score.event_loc(slot.0).expect("event exists");
+            let stack = stacks.entry((loc.staff, loc.voice)).or_default();
+            for m in &slots[slot] {
+                if !bare.contains(&m.slur) {
+                    continue;
+                }
+                if m.open {
+                    stack.push(m.slur);
+                } else {
+                    match stack.pop() {
+                        Some(top) if top == m.slur => {}
+                        Some(top) => {
+                            wrong.insert(top);
+                            wrong.insert(m.slur);
+                        }
+                        None => {
+                            wrong.insert(m.slur);
+                        }
+                    }
+                }
+            }
+        }
+        for stack in stacks.values() {
+            wrong.extend(stack.iter().copied());
+        }
+        if wrong.is_empty() {
+            break;
+        }
+        for id in wrong {
+            bare.remove(&id);
+            named.insert(id);
+        }
+    }
+    slots
+        .into_iter()
+        .map(|(slot, marks)| {
+            let mut text = String::new();
+            for m in marks {
+                text.push(if m.open { '(' } else { ')' });
+                if named.contains(&m.slur) {
+                    let _ = write!(text, "sp{}", m.slur.raw());
+                }
+            }
+            (slot, text)
+        })
+        .collect()
 }
 
 impl W<'_> {
@@ -200,6 +357,9 @@ impl W<'_> {
                     if !all_plain {
                         self.tie_mark(marks[i]);
                     }
+                    if let Some(m) = self.slurs.get(&(ev.id, Some(n.id))) {
+                        self.out.push_str(m);
+                    }
                     self.id("n", n.id.raw(), IdMode::Edit);
                 }
                 self.out.push('>');
@@ -208,6 +368,9 @@ impl W<'_> {
         self.out.push(':');
         self.out.push_str(&value_text(ev.value));
         self.tie_mark(event_mark);
+        if let Some(m) = self.slurs.get(&(ev.id, None)) {
+            self.out.push_str(m);
+        }
         // Rests inside tuplets are never regrouped, so they keep their IDs like notes.
         let filler = ev.is_rest() && !ev.explicit && ev.tuplet.is_none();
         let min = if filler { IdMode::Full } else { IdMode::Edit };
@@ -328,6 +491,7 @@ fn write_with_next(score: &Score, opts: &WriteOptions, next_id: Option<u64>) -> 
         score,
         ids: opts.ids,
         out: String::new(),
+        slurs: slur_marks(score, opts),
     };
     w.out.push_str("ptf 1\n");
     let meta = score.metadata();

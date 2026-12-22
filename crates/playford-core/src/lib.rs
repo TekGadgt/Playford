@@ -19,6 +19,7 @@ mod pitch;
 mod rebar;
 mod replace;
 mod resolve;
+mod slur;
 mod validate;
 mod values;
 
@@ -30,22 +31,23 @@ pub fn beat_text(time: TimeSignature, offset: Fraction) -> String {
 }
 pub use command::{
     BarItem, ClefChangeSpec, Command, CommandOutput, EventRef, EventSpec, InsertPoint, MeasureRef,
-    NoteRef, NoteSpec, PartRef, Position, StaffRef, Transaction, TupletRef, TupletSpec,
-    command_schema, transaction_schema,
+    NoteRef, NoteSpec, PartRef, Position, SlurRegion, SlurSpec, StaffRef, Transaction, TupletRef,
+    TupletSpec, command_schema, transaction_schema,
 };
 pub use diff::{
-    Change, ClefInfo, EventInfo, MeasureInfo, NoteInfo, PartInfo, ScoreDiff, diff, diff_schema,
+    Change, ClefInfo, EventInfo, MeasureInfo, NoteInfo, PartInfo, ScoreDiff, SlurEndInfo, SlurInfo,
+    diff, diff_schema,
 };
 pub use document::{Applied, Document, Preview, PreviewId};
 #[doc(hidden)]
 pub use edit::unnormalized_voices;
 pub use error::{CommandError, ErrorCode};
 pub use fraction::{Fraction, ParseFractionError};
-pub use ids::{AnyId, EventId, IdAllocator, MeasureId, NoteId, PartId, StaffId, TupletId};
+pub use ids::{AnyId, EventId, IdAllocator, MeasureId, NoteId, PartId, SlurId, StaffId, TupletId};
 pub use model::{
     DEFAULT_KEY, DEFAULT_TIME, Event, EventKind, EventLoc, MAX_EVENTS, MAX_MEASURES, MAX_PARTS,
-    MAX_STAFF_MEASURES, MAX_TEXT_LEN, MAX_VOICES, Measure, Metadata, Note, Part, Score, Staff,
-    StaffMeasure, Tuplet, text_problem,
+    MAX_STAFF_MEASURES, MAX_TEXT_LEN, MAX_VOICES, Measure, Metadata, Note, Part, Score, Slur,
+    SlurEnd, Staff, StaffMeasure, Tuplet, text_problem,
 };
 pub use pitch::{ParsePitchError, SpelledPitch, Step};
 pub use validate::{Violation, validate};

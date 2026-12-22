@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use playford_core::{
     Change, Clef, ClefInfo, CommandError, EventInfo, KeySignature, MeasureInfo, MeasureKind, Mode,
-    NoteValue, PartId, Score, ScoreDiff, TimeSignature,
+    NoteValue, PartId, Score, ScoreDiff, SlurInfo, TimeSignature,
 };
 use playford_io::ptf::PtfError;
 
@@ -124,6 +124,14 @@ fn clef(c: Clef) -> &'static str {
         Clef::Treble8vb => "treble 8vb",
         Clef::Percussion => "percussion",
     }
+}
+
+/// "Piano, bar 1, beat 1 to bar 2, beat 3".
+fn slur_place(s: &Score, info: &SlurInfo) -> String {
+    let name = s
+        .part(info.part)
+        .map_or_else(|| "?".to_string(), |p| safe(&p.name));
+    format!("{name}, {} to {}", info.start.position, info.end.position)
 }
 
 /// "Bassoon, bar 3, beat 2" (with the staff number for parts with several).
@@ -274,6 +282,17 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
             Change::ClefRemoved { at, clef: c } => {
                 format!("{}: removed {} clef", clef_place(before, at), clef(*c))
             }
+            Change::SlurAdded { after: info, .. } => {
+                format!("{}: added slur", slur_place(after, info))
+            }
+            Change::SlurRemoved { before: info, .. } => {
+                format!("{}: removed slur", slur_place(before, info))
+            }
+            Change::SlurChanged {
+                before: b,
+                after: a,
+                ..
+            } => format!("slur {} → {}", slur_place(before, b), slur_place(after, a)),
             Change::ClefChanged {
                 at,
                 before: b,

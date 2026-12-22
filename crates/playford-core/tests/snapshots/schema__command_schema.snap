@@ -545,6 +545,102 @@ expression: command_schema()
       ],
       "type": "object"
     },
+    "SlurId": {
+      "description": "A slur (DESIGN §3.7).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "SlurRegion": {
+      "description": "Bars of one staff and voice whose slur ends `replace_slurs` replaces.",
+      "properties": {
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "$ref": "#/$defs/MeasureRef"
+        },
+        "staff": {
+          "$ref": "#/$defs/StaffRef"
+        },
+        "voice": {
+          "description": "Voice 1 to 4. Defaults to 1.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "staff",
+        "from",
+        "count"
+      ],
+      "type": "object"
+    },
+    "SlurSpec": {
+      "description": "A slur written by `replace_slurs`. With an ID it is an existing slur, and an end\nleft out stays where it is; without one it is new and needs both ends.",
+      "properties": {
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EventRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from_pitch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pitch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Narrows the start to the note of this pitch."
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SlurId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EventRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to_pitch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pitch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Narrows the end to the note of this pitch."
+        }
+      },
+      "type": "object"
+    },
     "StaffId": {
       "description": "One staff of a part.",
       "format": "uint64",
@@ -1238,6 +1334,90 @@ expression: command_schema()
       "required": [
         "command",
         "at"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Add a slur from one note or chord to a later one in the same part (they may be\nin different voices or staves). A note reference, or a pitch, narrows that end to\none note of a chord, as for a slur over a melody's top notes. Returns the slur ID.",
+      "properties": {
+        "command": {
+          "const": "add_slur",
+          "type": "string"
+        },
+        "from": {
+          "$ref": "#/$defs/EventRef"
+        },
+        "from_pitch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pitch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to": {
+          "$ref": "#/$defs/EventRef"
+        },
+        "to_pitch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pitch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "command": {
+          "const": "remove_slur",
+          "type": "string"
+        },
+        "slur": {
+          "$ref": "#/$defs/SlurId"
+        }
+      },
+      "required": [
+        "command",
+        "slur"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Replace every slur with an end in these bars of these staves and voices (how a\nPTF chunk is applied, after its `replace_bars`). An end whose event an earlier\ncommand in the transaction removed counts as in these bars. Returns the IDs of\nnew slurs.",
+      "properties": {
+        "command": {
+          "const": "replace_slurs",
+          "type": "string"
+        },
+        "regions": {
+          "items": {
+            "$ref": "#/$defs/SlurRegion"
+          },
+          "type": "array"
+        },
+        "slurs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SlurSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "regions"
       ],
       "type": "object"
     },

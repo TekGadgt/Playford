@@ -20,6 +20,8 @@ pub(crate) enum Tok {
     RBrace,
     Tilde,
     At,
+    LParen,
+    RParen,
 }
 
 impl Tok {
@@ -37,6 +39,8 @@ impl Tok {
             Tok::RBrace => "\"}\"".into(),
             Tok::Tilde => "\"~\"".into(),
             Tok::At => "\"@\"".into(),
+            Tok::LParen => "\"(\"".into(),
+            Tok::RParen => "\")\"".into(),
         }
     }
 }
@@ -71,6 +75,8 @@ pub(crate) fn lex_line(text: &str, line: usize) -> Result<Vec<Token>, PtfError> 
             '}' => Some(Tok::RBrace),
             '~' => Some(Tok::Tilde),
             '@' => Some(Tok::At),
+            '(' => Some(Tok::LParen),
+            ')' => Some(Tok::RParen),
             _ => None,
         };
         if let Some(tok) = single {

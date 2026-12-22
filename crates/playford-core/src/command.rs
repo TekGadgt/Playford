@@ -174,6 +174,35 @@ pub struct NoteSpec {
     pub tie_to: Option<NoteId>,
 }
 
+/// Bars of one staff and voice whose slur ends `replace_slurs` replaces.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SlurRegion {
+    pub staff: StaffRef,
+    /// Voice 1 to 4. Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<u8>,
+    pub from: MeasureRef,
+    pub count: u32,
+}
+
+/// A slur written by `replace_slurs`. With an ID it is an existing slur, and an end
+/// left out stays where it is; without one it is new and needs both ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SlurSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<SlurId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<EventRef>,
+    /// Narrows the start to the note of this pitch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_pitch: Option<SpelledPitch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<EventRef>,
+    /// Narrows the end to the note of this pitch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_pitch: Option<SpelledPitch>,
+}
+
 /// A clef change written by `replace_clefs`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ClefChangeSpec {
@@ -233,7 +262,9 @@ pub enum Command {
         before: Option<PartRef>,
     },
     /// Remove a part and everything in it.
-    RemovePart { part: PartRef },
+    RemovePart {
+        part: PartRef,
+    },
     /// Insert empty measures (full of rests). Returns the new measure IDs. A score with
     /// no measures starts in 4/4, C major.
     InsertMeasures {
@@ -244,7 +275,10 @@ pub enum Command {
     },
     /// Remove measures and their content. Time and key signatures that were in force
     /// after the removed range stay in force.
-    RemoveMeasures { from: MeasureRef, count: u32 },
+    RemoveMeasures {
+        from: MeasureRef,
+        count: u32,
+    },
     /// Change the time signature from this measure until the next time signature change.
     /// Music in regular bars is re-flowed into bars of the new length: notes that cross
     /// a new bar line become tied notes. The range keeps its number of bars; bars are
@@ -296,7 +330,10 @@ pub enum Command {
         split_at_barlines: bool,
     },
     /// Change a note's pitch. Ties that no longer connect equal pitches are removed.
-    SetPitch { note: NoteRef, pitch: SpelledPitch },
+    SetPitch {
+        note: NoteRef,
+        pitch: SpelledPitch,
+    },
     /// Add a pitch to an event. A rest becomes a note; a note becomes a chord. The
     /// event keeps its ID. Returns the new note ID.
     AddNote {
@@ -305,14 +342,22 @@ pub enum Command {
     },
     /// Remove one note. Removing the last note turns the event into a rest, which is
     /// regrouped with neighbouring rests by the meter.
-    RemoveNote { note: NoteRef },
+    RemoveNote {
+        note: NoteRef,
+    },
     /// Turn an event into a rest. The rest is regrouped with neighbouring rests by the
     /// meter, so the event keeps its ID only if the rest it leaves is unchanged.
-    DeleteEvent { event: EventRef },
+    DeleteEvent {
+        event: EventRef,
+    },
     /// Tie a note to the note of the same pitch in the next event of its voice.
-    Tie { note: NoteRef },
+    Tie {
+        note: NoteRef,
+    },
     /// Remove the tie starting at a note.
-    Untie { note: NoteRef },
+    Untie {
+        note: NoteRef,
+    },
     /// Create a tuplet of rests: `actual` units in the time of `normal` units (a triplet
     /// of eighths is actual 3, normal 2, unit eighth). It replaces the rests where it
     /// goes. Write into it with write_event at positions inside it. Returns the tuplet
@@ -327,7 +372,9 @@ pub enum Command {
         overwrite: bool,
     },
     /// Remove a tuplet and everything in it, leaving rests.
-    RemoveTuplet { tuplet: TupletRef },
+    RemoveTuplet {
+        tuplet: TupletRef,
+    },
     /// Remove voice 2, 3 or 4 from one staff in one measure.
     RemoveVoice {
         staff: StaffRef,
@@ -339,9 +386,37 @@ pub enum Command {
     /// applies to every voice of the staff from there on. A note or rest must start at
     /// the position in some voice (the position's voice is not used). Setting the clef
     /// already in force changes nothing.
-    SetClef { at: Position, clef: Clef },
+    SetClef {
+        at: Position,
+        clef: Clef,
+    },
     /// Remove the clef change at a position on one staff.
-    RemoveClef { at: Position },
+    RemoveClef {
+        at: Position,
+    },
+    /// Add a slur from one note or chord to a later one in the same part (they may be
+    /// in different voices or staves). A note reference, or a pitch, narrows that end to
+    /// one note of a chord, as for a slur over a melody's top notes. Returns the slur ID.
+    AddSlur {
+        from: EventRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_pitch: Option<SpelledPitch>,
+        to: EventRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_pitch: Option<SpelledPitch>,
+    },
+    RemoveSlur {
+        slur: SlurId,
+    },
+    /// Replace every slur with an end in these bars of these staves and voices (how a
+    /// PTF chunk is applied, after its `replace_bars`). An end whose event an earlier
+    /// command in the transaction removed counts as in these bars. Returns the IDs of
+    /// new slurs.
+    ReplaceSlurs {
+        regions: Vec<SlurRegion>,
+        #[serde(default)]
+        slurs: Vec<SlurSpec>,
+    },
     /// Replace every clef change on one staff in `count` measures from `from` with
     /// these (how a PTF chunk is applied). Each must be where a note or rest starts.
     /// One at the very start of the score sets the staff's own clef; ones that restate
@@ -398,6 +473,9 @@ impl Command {
             Command::SetClef { .. } => "set_clef",
             Command::RemoveClef { .. } => "remove_clef",
             Command::ReplaceClefs { .. } => "replace_clefs",
+            Command::AddSlur { .. } => "add_slur",
+            Command::RemoveSlur { .. } => "remove_slur",
+            Command::ReplaceSlurs { .. } => "replace_slurs",
         }
     }
 }

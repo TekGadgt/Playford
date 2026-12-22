@@ -178,6 +178,24 @@ impl Tuplet {
     }
 }
 
+/// One end of a slur: an event, optionally narrowed to one of its notes (a slur over
+/// the top notes of a run of chords). Never narrowed on an event with one note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SlurEnd {
+    pub event: EventId,
+    pub note: Option<NoteId>,
+}
+
+/// A slur (DESIGN §3.7). It covers everything on its staves from the start to the end;
+/// what lies between is derived, not stored. Both ends are notes or chords of the same
+/// part, the start strictly before the end; they may be in different voices or staves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slur {
+    pub id: SlurId,
+    pub start: SlurEnd,
+    pub end: SlurEnd,
+}
+
 /// Where an event lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EventLoc {
@@ -202,6 +220,7 @@ pub struct Score {
     /// force just before it, and is never at the very start of the score (that is the
     /// staff's own clef). See `crate::clef`.
     pub(crate) clef_changes: HashMap<StaffId, HashMap<MeasureId, OrdMap<Fraction, Clef>>>,
+    pub(crate) slurs: HashMap<SlurId, Slur>,
     // Indexes. Derived from the tables above; the validator checks they agree.
     pub(crate) event_loc: HashMap<EventId, EventLoc>,
     pub(crate) note_owner: HashMap<NoteId, EventId>,
@@ -472,6 +491,22 @@ impl Score {
         opening
     }
 
+    /// Every slur, in no particular order.
+    pub fn slurs(&self) -> impl Iterator<Item = &Slur> {
+        self.slurs.values()
+    }
+
+    pub fn slur(&self, id: SlurId) -> Option<&Slur> {
+        self.slurs.get(&id)
+    }
+
+    /// Where an event starts in the score: its measure index and offset. Used to order
+    /// slur ends across voices and staves.
+    pub fn event_time(&self, id: EventId) -> Option<(usize, Fraction)> {
+        let loc = self.event_loc(id)?;
+        Some((self.measure_index(loc.measure)?, self.event_offset(id)?))
+    }
+
     /// The largest raw ID used anywhere in the score, or 0 if it is empty.
     pub fn max_id(&self) -> u64 {
         let parts = self.part_data.keys().map(|i| i.0);
@@ -480,12 +515,14 @@ impl Score {
         let events = self.events.keys().map(|i| i.0);
         let notes = self.note_owner.keys().map(|i| i.0);
         let tuplets = self.tuplets.keys().map(|i| i.0);
+        let slurs = self.slurs.keys().map(|i| i.0);
         parts
             .chain(staves)
             .chain(measures)
             .chain(events)
             .chain(notes)
             .chain(tuplets)
+            .chain(slurs)
             .max()
             .unwrap_or(0)
     }

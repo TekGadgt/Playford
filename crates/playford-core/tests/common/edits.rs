@@ -94,6 +94,17 @@ pub enum Op {
     RemoveClef {
         pick: usize,
     },
+    /// A slur from a picked note or chord to a later one in the same part, often a
+    /// near one. `narrow` bit 0 narrows the start to a chord note, bit 1 the end.
+    AddSlur {
+        from: usize,
+        to: usize,
+        near: bool,
+        narrow: u8,
+    },
+    RemoveSlur {
+        pick: usize,
+    },
     Undo,
     Redo,
 }
@@ -139,6 +150,9 @@ pub fn op_strategy() -> impl Strategy<Value = Op> {
         1 => (any::<usize>(), any::<usize>(), 1u8..=2).prop_map(|(staff, measure, voice)| Op::RemoveVoice { staff, measure, voice }),
         2 => (any::<usize>(), 0usize..5).prop_map(|(pick, clef)| Op::SetClef { pick, clef }),
         1 => any::<usize>().prop_map(|pick| Op::RemoveClef { pick }),
+        5 => (any::<usize>(), any::<usize>(), any::<bool>(), 0u8..4)
+            .prop_map(|(from, to, near, narrow)| Op::AddSlur { from, to, near, narrow }),
+        1 => any::<usize>().prop_map(|pick| Op::RemoveSlur { pick }),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
     ]
@@ -409,6 +423,45 @@ fn to_command(score: &Score, op: &Op) -> Option<Command> {
             let (st, mi, o) = pick(&changes, *p)?;
             let at = position_at(score, st, mi, 1, o)?;
             json!({"command": "remove_clef", "at": at["position"]})
+        }
+        Op::AddSlur {
+            from,
+            to,
+            near,
+            narrow,
+        } => {
+            let pitched: Vec<EventId> = events
+                .iter()
+                .copied()
+                .filter(|e| !score.event(*e).unwrap().is_rest())
+                .collect();
+            let a = pick(&pitched, *from)?;
+            let part = |e: EventId| score.staff(score.event_loc(e).unwrap().staff).unwrap().part;
+            let mut later: Vec<EventId> = pitched
+                .iter()
+                .copied()
+                .filter(|e| part(*e) == part(a) && score.event_time(*e) > score.event_time(a))
+                .collect();
+            later.sort_by_key(|e| (score.event_time(*e), *e));
+            if *near {
+                later.truncate(4);
+            }
+            let b = pick(&later, *to)?;
+            let end = |e: EventId, bit: u8| {
+                let ev = score.event(e).unwrap();
+                let notes: Vec<NoteId> = ev.notes().map(|n| n.id).collect();
+                if narrow & bit != 0 && notes.len() > 1 {
+                    json!({"note": notes[from.wrapping_add(*to) % notes.len()]})
+                } else {
+                    json!({"event": e})
+                }
+            };
+            json!({"command": "add_slur", "from": end(a, 1), "to": end(b, 2)})
+        }
+        Op::RemoveSlur { pick: p } => {
+            let mut slurs: Vec<SlurId> = score.slurs().map(|s| s.id).collect();
+            slurs.sort();
+            json!({"command": "remove_slur", "slur": pick(&slurs, *p)?})
         }
         Op::Tie { .. } | Op::Undo | Op::Redo => return None,
     };

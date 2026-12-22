@@ -268,3 +268,62 @@ fn chunks_add_move_and_remove_clef_changes() {
     apply(&mut doc, "part bsn \"Bassoon\"\nbsn 2: | E3:1 |\n");
     assert!(changes(&doc).is_empty());
 }
+
+#[test]
+fn chunks_add_keep_and_remove_slurs() {
+    let mut doc = ptf::load(
+        "ptf 1\npart pno \"Piano\" clefs treble bass\npno.1 1-3: | C5:2( D5:2 | E5:2 F5:2) | G5:1 |\npno.2 1-3: | C3:1 | C3:1 | C3:1 |\n",
+    )
+    .unwrap();
+    let apply = |doc: &mut Document, text: &str| {
+        let c = ptf::chunk(doc.score(), text).unwrap_or_else(|e| panic!("{e:?}"));
+        doc.apply(&c.transaction)
+            .unwrap_or_else(|e| panic!("{:?}", c.locate(&e)));
+    };
+    let first = doc.score().slurs().next().unwrap().id;
+    // Rewriting bar 2 with the slur's end named by ID keeps the slur, moved to F5's
+    // replacement in bar 2.
+    apply(
+        &mut doc,
+        &format!("part pno \"Piano\"\npno.1 2: | E5:4 E5:4 F5:2){first} |\n"),
+    );
+    let s = doc.score();
+    assert_eq!(s.slurs().count(), 1);
+    let sl = s.slur(first).unwrap();
+    assert_eq!(s.event_time(sl.end.event), Some((1, Fraction::new(1, 2))));
+    // Bare brackets add a new slur inside the chunk; a cross-staff slur pairs by an ID
+    // the score does not have.
+    apply(
+        &mut doc,
+        "part pno \"Piano\"\npno.1 3: | G5:2(sp900( A5:2) |\npno.2 3: | C3:2 D3:2)sp900 |\n",
+    );
+    assert_eq!(
+        doc.score().slurs().count(),
+        3,
+        "{}",
+        ptf::write(doc.score(), &WriteOptions::default())
+    );
+    assert!(doc.score().slur(SlurId(900)).is_none());
+    // Rewriting bar 2 without the end removes the first slur.
+    apply(&mut doc, "part pno \"Piano\"\npno.1 2: | E5:1 |\n");
+    assert!(doc.score().slur(first).is_none());
+    assert_eq!(doc.score().slurs().count(), 2);
+}
+
+#[test]
+fn chunk_slur_mistakes_are_reported() {
+    let doc = ptf::load("ptf 1\npart fl \"Flute\"\nfl 1-2: | C5:1 | D5:1 |\n").unwrap();
+    for (text, want) in [
+        ("part fl \"Flute\"\nfl 1: | C5:1( |", "never ended"),
+        ("part fl \"Flute\"\nfl 2: | D5:1) |", "never started"),
+        ("part fl \"Flute\"\nfl 2: | D5:1)sp77 |", "no slur sp77"),
+    ] {
+        let e = chunk_errors(&doc, text);
+        let all = e
+            .iter()
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all.contains(want), "{text}\nwanted {want:?} in:\n{all}");
+    }
+}

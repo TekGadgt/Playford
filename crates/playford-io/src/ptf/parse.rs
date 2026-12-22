@@ -767,13 +767,46 @@ impl Parser<'_> {
         Ok((true, target))
     }
 
+    /// Slur marks: `(` and `)`, each optionally followed by the slur's ID (`(sp5`).
+    fn slurs(&mut self) -> R<Vec<SlurMark>> {
+        let mut out = Vec::new();
+        loop {
+            let span = self.span();
+            let open = match self.peek() {
+                Some(Tok::LParen) => true,
+                Some(Tok::RParen) => false,
+                _ => return Ok(out),
+            };
+            self.i += 1;
+            let id = match self.peek_word() {
+                Some(w) if w.starts_with("sp") && w.len() > 2 => {
+                    let ws = self.span();
+                    let n = w[2..]
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|v| (1..=MAX_ID).contains(v))
+                        .ok_or_else(|| {
+                            PtfError::at(ws.line, ws.col, format!("{w:?} is not a slur ID"))
+                        })?;
+                    self.i += 1;
+                    self.max_id = self.max_id.max(n);
+                    Some(n)
+                }
+                _ => None,
+            };
+            out.push(SlurMark { open, id, span });
+        }
+    }
+
     fn note(&mut self, bar: i64) -> R<NoteAst> {
         let (w, s) = self.word("a pitch")?;
         let pitch = parse_pitch(&w, s, bar)?;
         let (tie, tie_to) = self.tie()?;
+        let slurs = self.slurs()?;
         let id = self.id("n", false)?.map(|x| x.1);
         Ok(NoteAst {
             pitch,
+            slurs,
             tie,
             tie_to,
             id,
@@ -812,6 +845,7 @@ impl Parser<'_> {
                 let (w, s) = self.word("a pitch")?;
                 EventBody::Note(NoteAst {
                     pitch: parse_pitch(&w, s, bar)?,
+                    slurs: Vec::new(),
                     tie: false,
                     tie_to: None,
                     id: None,
@@ -852,6 +886,7 @@ impl Parser<'_> {
             )
             .bar(bar));
         }
+        let slurs = self.slurs()?;
         let mut id = None;
         let is_note = matches!(body, EventBody::Note(_));
         let mut body = body;
@@ -864,11 +899,20 @@ impl Parser<'_> {
         if tie && matches!(body, EventBody::Rest { .. }) {
             return Err(PtfError::at(at.line, at.col, "a rest cannot be tied").bar(bar));
         }
+        if let (Some(m), EventBody::Rest { .. }) = (slurs.first(), &body) {
+            return Err(PtfError::at(
+                m.span.line,
+                m.span.col,
+                "a slur cannot start or end on a rest",
+            )
+            .bar(bar));
+        }
         Ok(EventAst {
             body,
             value,
             tie,
             tie_to,
+            slurs,
             id,
             span,
         })

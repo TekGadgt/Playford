@@ -123,6 +123,8 @@ pub struct EventAst {
     pub tie: bool,
     /// For a single note, an explicit tie target: `C4:2~n22`.
     pub tie_to: Option<u64>,
+    /// Slur ends on the whole event, in the order written.
+    pub slurs: Vec<SlurMark>,
     pub id: Option<u64>,
     pub span: Span,
 }
@@ -140,10 +142,20 @@ pub enum EventBody {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoteAst {
     pub pitch: SpelledPitch,
+    /// Slur ends on this note of a chord.
+    pub slurs: Vec<SlurMark>,
     pub tie: bool,
     /// An explicit tie target (`F#4~n22`), written only when the target is not the one
     /// the plain `~` rule would pick.
     pub tie_to: Option<u64>,
+    pub id: Option<u64>,
+    pub span: Span,
+}
+
+/// `(` or `)`: a slur starting or ending here, with the slur's ID if written (`(sp5`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlurMark {
+    pub open: bool,
     pub id: Option<u64>,
     pub span: Span,
 }

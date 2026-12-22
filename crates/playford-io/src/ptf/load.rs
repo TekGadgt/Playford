@@ -7,7 +7,8 @@ use imbl::Vector;
 use playford_core::{
     AnyId, BaseValue, Clef, DEFAULT_KEY, DEFAULT_TIME, Document, Event, EventId, EventKind,
     EventLoc, Fraction, IdAllocator, KeySignature, Measure, MeasureId, MeasureKind, Metadata, Note,
-    NoteId, NoteValue, Part, PartId, ScoreBuilder, Staff, StaffId, TimeSignature, Tuplet, TupletId,
+    NoteId, NoteValue, Part, PartId, ScoreBuilder, Slur, SlurEnd, SlurId, Staff, StaffId,
+    TimeSignature, Tuplet, TupletId,
 };
 
 use super::ast::*;
@@ -73,8 +74,24 @@ impl Source {
     }
 }
 
+/// A slur mark on an event or a chord's note.
+struct SlurReq {
+    staff: StaffId,
+    voice: u8,
+    measure: usize,
+    /// Position of the event in its bar, then of the mark in the text.
+    pos: usize,
+    order: usize,
+    end: SlurEnd,
+    open: bool,
+    id: Option<u64>,
+    span: Span,
+    bar: i64,
+}
+
 struct Loader {
     errors: Vec<PtfError>,
+    slurs: Vec<SlurReq>,
     fresh: IdAllocator,
     /// Set when the document's IDs are so large that new IDs could pass the largest ID
     /// PTF reads: every ID is then renumbered from 1, consistently.
@@ -118,6 +135,7 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
     let renumber = start > MAX_LOADED_ID;
     let mut l = Loader {
         errors: Vec::new(),
+        slurs: Vec::new(),
         fresh: IdAllocator::starting_at(if renumber { 1 } else { start }),
         renumber: renumber.then(HashMap::new),
     };
@@ -600,6 +618,11 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
     }
 
     let clef_changes = resolve_clefs(&mut l, clef_marks, &opening_clefs, &lengths);
+    let slurs = if l.errors.is_empty() {
+        pair_slurs(&mut l)
+    } else {
+        Vec::new()
+    };
 
     if !l.errors.is_empty() {
         return Err(l.errors);
@@ -648,11 +671,22 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
     for (staff, mi, offset, clef) in clef_changes {
         builder.add_clef_change(staff, measure_ids[mi], offset, clef);
     }
+    let mut slur_at = HashMap::new();
+    for (s, span, bar) in slurs {
+        slur_at.insert(s.id, (span, bar));
+        builder.add_slur(s);
+    }
     builder.finish(l.fresh.peek()).map_err(|problems| {
         problems
             .into_iter()
             .take(MAX_ERRORS)
             .map(|v| {
+                // A slur's problem is reported where the slur starts.
+                if let Some(AnyId::Slur(id)) = v.location.first()
+                    && let Some((span, bar)) = slur_at.get(id)
+                {
+                    return PtfError::at(span.line, span.col, v.message).bar(*bar);
+                }
                 let ids: Vec<String> = v.location.iter().map(describe_id).collect();
                 let mut e = PtfError::general(v.message);
                 if !ids.is_empty() {
@@ -664,6 +698,122 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn slur_mark(
+    l: &mut Loader,
+    key3: (StaffId, u8, usize),
+    measure: usize,
+    pos: usize,
+    event: EventId,
+    note: Option<NoteId>,
+    m: &SlurMark,
+    bar: i64,
+) {
+    let order = l.slurs.len();
+    l.slurs.push(SlurReq {
+        staff: key3.0,
+        voice: key3.1,
+        measure,
+        pos,
+        order,
+        end: SlurEnd { event, note },
+        open: m.open,
+        id: m.id,
+        span: m.span,
+        bar,
+    });
+}
+
+/// Pairs slur marks into slurs. Marks with an ID pair by ID; the others pair like
+/// brackets within each staff and voice, in score order.
+fn pair_slurs(l: &mut Loader) -> Vec<(Slur, Span, i64)> {
+    let mut reqs = std::mem::take(&mut l.slurs);
+    reqs.sort_by_key(|r| (r.staff, r.voice, r.measure, r.pos, r.order));
+    let mut out = Vec::new();
+    let mut by_id: HashMap<u64, (Vec<&SlurReq>, Vec<&SlurReq>)> = HashMap::new();
+    let mut stacks: HashMap<(StaffId, u8), Vec<&SlurReq>> = HashMap::new();
+    let mut pairs: Vec<(Option<u64>, &SlurReq, &SlurReq)> = Vec::new();
+    for r in &reqs {
+        if let Some(id) = r.id {
+            let e = by_id.entry(id).or_default();
+            if r.open {
+                e.0.push(r)
+            } else {
+                e.1.push(r)
+            }
+            continue;
+        }
+        let stack = stacks.entry((r.staff, r.voice)).or_default();
+        if r.open {
+            stack.push(r);
+        } else if let Some(open) = stack.pop() {
+            pairs.push((None, open, r));
+        } else {
+            l.err(
+                PtfError::at(r.span.line, r.span.col, "this \")\" ends a slur that was never started")
+                    .hint("a slur starts with ( after a note and ends with ) after a later note in the same staff and voice; give both ends the slur's ID (sp12) to join other voices or staves")
+                    .bar(r.bar),
+            );
+        }
+    }
+    for stack in stacks.values() {
+        for r in stack {
+            l.err(
+                PtfError::at(r.span.line, r.span.col, "this slur is never ended")
+                    .hint("end it with ) after a later note in the same staff and voice")
+                    .bar(r.bar),
+            );
+        }
+    }
+    let mut ids: Vec<u64> = by_id.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        let (opens, closes) = &by_id[&id];
+        match (opens.as_slice(), closes.as_slice()) {
+            ([a], [b]) => pairs.push((Some(id), a, b)),
+            _ => {
+                let r = opens.first().or(closes.first()).expect("one mark at least");
+                l.err(
+                    PtfError::at(
+                        r.span.line,
+                        r.span.col,
+                        format!(
+                            "slur sp{id} needs one ( and one ), but has {} and {}",
+                            opens.len(),
+                            closes.len()
+                        ),
+                    )
+                    .bar(r.bar),
+                );
+            }
+        }
+    }
+    for (id, a, b) in pairs {
+        if a.end.event == b.end.event {
+            l.err(
+                PtfError::at(
+                    a.span.line,
+                    a.span.col,
+                    "a slur must reach a later note or chord",
+                )
+                .bar(a.bar),
+            );
+            continue;
+        }
+        let sid = l.id(id, SlurId, IdAllocator::slur);
+        out.push((
+            Slur {
+                id: sid,
+                start: a.end,
+                end: b.end,
+            },
+            a.span,
+            a.bar,
+        ));
+    }
+    out
+}
+
 fn describe_id(id: &AnyId) -> String {
     match id {
         AnyId::Part(i) => i.to_string(),
@@ -672,6 +822,7 @@ fn describe_id(id: &AnyId) -> String {
         AnyId::Event(i) => i.to_string(),
         AnyId::Note(i) => i.to_string(),
         AnyId::Tuplet(i) => i.to_string(),
+        AnyId::Slur(i) => i.to_string(),
     }
 }
 
@@ -866,9 +1017,20 @@ fn make_event(
                 }
                 notes.push_back(note);
             }
+            // A one-note chord is a single note: its slurs belong to the event.
+            let narrow = ns.len() > 1;
+            for (n, ast) in notes.iter().zip(ns) {
+                for m in &ast.slurs {
+                    let note = narrow.then_some(n.id);
+                    slur_mark(l, key3, measure, pos, id, note, m, bar);
+                }
+            }
             (EventKind::Pitched { notes }, false)
         }
     };
+    for m in &e.slurs {
+        slur_mark(l, key3, measure, pos, id, None, m, bar);
+    }
     Event {
         id,
         value: e.value,

@@ -494,3 +494,64 @@ fn documents_at_the_id_limit_are_renumbered_and_reload() {
     assert!(again.next_id() < 100);
     assert_eq!(plain(again.score()), plain(doc.score()));
 }
+
+#[test]
+fn slurs_load_from_brackets_and_ids() {
+    let doc = load(
+        r#"ptf 1
+part fl "Flute"
+part pno "Piano" clefs treble bass
+fl 1-2:    | C5:4( D5:4 E5:4) F5:4( | G5:1) |
+pno.1 1-2: | <C4 E4 G4(>:2 <D4 F4 A4)>:2 | C5:4(sp9 D5:4 r:2 |
+pno.2 1-2: | C3:1 | E3:4 F3:4)sp9 r:2 |
+"#,
+    );
+    let s = doc.score();
+    assert_eq!(s.slurs().count(), 4);
+    let mut lengths: Vec<_> = s
+        .slurs()
+        .map(|sl| {
+            let (a, b) = (
+                s.event_time(sl.start.event).unwrap(),
+                s.event_time(sl.end.event).unwrap(),
+            );
+            (a, b, sl.start.note.is_some(), sl.end.note.is_some())
+        })
+        .collect();
+    lengths.sort();
+    // The chord slur is narrowed to G4 and A4; the others are whole events.
+    assert!(lengths.iter().any(|x| x.2 && x.3));
+    assert_eq!(lengths.iter().filter(|x| !x.2 && !x.3).count(), 3);
+    // The cross-staff slur keeps its ID.
+    assert!(s.slur(SlurId(9)).is_some());
+}
+
+#[test]
+fn slur_mistakes_are_reported() {
+    for (text, want) in [
+        ("part a \"A\"\na 1: | C4:2 D4:2) |", "never started"),
+        ("part a \"A\"\na 1: | C4:2( D4:2 |", "never ended"),
+        (
+            "part a \"A\"\na 1: | C4:2(sp3 D4:2(sp3 |",
+            "one ( and one )",
+        ),
+        ("part a \"A\"\na 1: | r:2( D4:2) |", "rest"),
+        ("part a \"A\"\na 1: | C4:2()D4:2 |", "later note"),
+        (
+            "part a \"A\"\npart b \"B\"\na 1: | C4:2(sp4 r:2 |\nb 1: | r:2 D4:2)sp4 |",
+            "part",
+        ),
+        (
+            "part a \"A\" clefs treble bass\na.1 1: | r:2 C4:2(sp4 |\na.2 1: | C3:2)sp4 r:2 |",
+            "before",
+        ),
+    ] {
+        let e = errors(text);
+        let all = e
+            .iter()
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all.contains(want), "{text}\nwanted {want:?} in:\n{all}");
+    }
+}

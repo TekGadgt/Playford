@@ -375,6 +375,71 @@ expression: diff_schema()
             "after"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/SlurInfo"
+            },
+            "change": {
+              "const": "slur_added",
+              "type": "string"
+            },
+            "slur": {
+              "$ref": "#/$defs/SlurId"
+            }
+          },
+          "required": [
+            "change",
+            "slur",
+            "after"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "before": {
+              "$ref": "#/$defs/SlurInfo"
+            },
+            "change": {
+              "const": "slur_removed",
+              "type": "string"
+            },
+            "slur": {
+              "$ref": "#/$defs/SlurId"
+            }
+          },
+          "required": [
+            "change",
+            "slur",
+            "before"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One or both ends are now on other events or notes.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/SlurInfo"
+            },
+            "before": {
+              "$ref": "#/$defs/SlurInfo"
+            },
+            "change": {
+              "const": "slur_changed",
+              "type": "string"
+            },
+            "slur": {
+              "$ref": "#/$defs/SlurId"
+            }
+          },
+          "required": [
+            "change",
+            "slur",
+            "before",
+            "after"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -738,6 +803,59 @@ expression: diff_schema()
       "description": "A spelled concert pitch: letter, optional # / ## / b / bb, and octave, where middle C is C4. Examples: \"C4\", \"F#5\", \"Bb3\".",
       "pattern": "^[A-G](##|#|bb|b)?-?[0-9]$",
       "type": "string"
+    },
+    "SlurEndInfo": {
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/EventId"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NoteId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The note the end is narrowed to, if any."
+        },
+        "position": {
+          "description": "Readable position, e.g. \"bar 3, beat 2\". Not compared.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "position"
+      ],
+      "type": "object"
+    },
+    "SlurId": {
+      "description": "A slur (DESIGN §3.7).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "SlurInfo": {
+      "description": "A slur as it is in one score.",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/SlurEndInfo"
+        },
+        "part": {
+          "$ref": "#/$defs/PartId"
+        },
+        "start": {
+          "$ref": "#/$defs/SlurEndInfo"
+        }
+      },
+      "required": [
+        "part",
+        "start",
+        "end"
+      ],
+      "type": "object"
     },
     "StaffId": {
       "description": "One staff of a part.",

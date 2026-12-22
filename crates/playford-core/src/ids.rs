@@ -65,6 +65,10 @@ id_type!(
     /// A tuplet group.
     TupletId, "t"
 );
+id_type!(
+    /// A slur (DESIGN §3.7).
+    SlurId, "sp"
+);
 
 /// An ID of any kind, used where a result or a location can refer to anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -76,6 +80,7 @@ pub enum AnyId {
     Event(EventId),
     Note(NoteId),
     Tuplet(TupletId),
+    Slur(SlurId),
 }
 
 impl AnyId {
@@ -87,6 +92,7 @@ impl AnyId {
             AnyId::Event(i) => i.0,
             AnyId::Note(i) => i.0,
             AnyId::Tuplet(i) => i.0,
+            AnyId::Slur(i) => i.0,
         }
     }
 }
@@ -137,6 +143,10 @@ impl IdAllocator {
     }
     pub fn tuplet(&mut self) -> TupletId {
         TupletId(self.take())
+    }
+
+    pub fn slur(&mut self) -> SlurId {
+        SlurId(self.take())
     }
 }
 

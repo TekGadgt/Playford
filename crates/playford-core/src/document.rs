@@ -126,6 +126,7 @@ impl Document {
         // and set them again (as a PTF chunk does), and settling in between would drop
         // later changes that only looked redundant for a moment.
         crate::clef::settle(&mut work);
+        crate::slur::settle(&mut work, base);
         if work.event_count() > crate::model::MAX_EVENTS {
             let mut e = crate::edit::too_many_events();
             e.command_index = tx.commands.len().checked_sub(1);

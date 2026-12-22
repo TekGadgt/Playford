@@ -156,6 +156,19 @@ pub(crate) fn execute(
             crate::clef::remove_clef(score, at)?;
             Vec::new()
         }
+        Command::AddSlur {
+            from,
+            from_pitch,
+            to,
+            to_pitch,
+        } => crate::slur::add_slur(score, ids, from, *from_pitch, to, *to_pitch)?,
+        Command::RemoveSlur { slur } => {
+            crate::slur::remove_slur(score, *slur)?;
+            Vec::new()
+        }
+        Command::ReplaceSlurs { regions, slurs } => {
+            crate::slur::replace_slurs(score, ids, regions, slurs)?
+        }
         Command::ReplaceClefs {
             staff,
             from,
@@ -616,6 +629,9 @@ fn place_split(
     }
     let values: Vec<NoteValue> = segments.iter().flat_map(|s| s.2.iter().copied()).collect();
     let pieces = rebar::split_event(ids, &event, &values);
+    if let Some(last) = pieces.last() {
+        crate::slur::end_on_last_piece(score, &event, last);
+    }
     let mut created = Vec::new();
     for p in pieces.iter().skip(1) {
         created.push(AnyId::Event(p.id));

@@ -5,15 +5,18 @@
 //! into one transaction: a `replace_bars` command per music line, plus `set_metadata`
 //! if the title or composer changed. A chunk states every clef change in the bars its
 //! voice-1 lines cover: those bars' clef changes are cleared before the music is
-//! replaced and set from the chunk after (two `replace_clefs` commands per run). The transaction runs like any other edit, usually
-//! as a preview, so it is validated, undoable and diffable.
+//! replaced and set from the chunk after (two `replace_clefs` commands per run). It
+//! also states every slur with an end in its music lines (one `replace_slurs` after
+//! the music). The transaction runs like any other edit, usually as a preview, so it
+//! is validated, undoable and diffable.
 
 use std::collections::{BTreeSet, HashMap};
 
 use playford_core::{
-    BarItem, Clef, ClefChangeSpec, Command, CommandError, Document, EventId, EventSpec, Fraction,
-    KeySignature, MeasureKind, MeasureRef, NoteId, NoteSpec, NoteValue, PartId, PreviewId, Score,
-    StaffId, StaffRef, Transaction, TupletId, TupletSpec,
+    BarItem, Clef, ClefChangeSpec, Command, CommandError, Document, EventId, EventRef, EventSpec,
+    Fraction, KeySignature, MeasureKind, MeasureRef, NoteId, NoteSpec, NoteValue, PartId, PartRef,
+    Position, PreviewId, Score, SlurId, SlurRegion, SlurSpec, SpelledPitch, StaffId, StaffRef,
+    Transaction, TupletId, TupletSpec,
 };
 
 use super::ast::*;
@@ -29,6 +32,29 @@ struct Mark {
     bar: i64,
 }
 use super::{MAX_ERRORS, PtfError};
+
+/// The music line being read: its part, staff (and its number in the part) and voice.
+#[derive(Clone, Copy)]
+struct LineAt {
+    part: PartId,
+    staff: StaffId,
+    staff_no: u8,
+    voice: u8,
+}
+
+/// A slur mark written in a chunk.
+struct SlurAt {
+    line: LineAt,
+    index: usize,
+    offset: Fraction,
+    order: usize,
+    /// The chord note it is on, if it narrows the end.
+    pitch: Option<SpelledPitch>,
+    open: bool,
+    id: Option<u64>,
+    span: Span,
+    bar: i64,
+}
 
 /// A chunk as a transaction, with the line each command came from.
 #[derive(Clone, Debug)]
@@ -61,6 +87,8 @@ pub fn chunk(score: &Score, text: &str) -> Result<Chunk, Vec<PtfError>> {
     let mut c = Checker {
         score,
         errors: Vec::new(),
+        line: None,
+        slurs: Vec::new(),
     };
     let out = c.build(&ast);
     if c.errors.is_empty() {
@@ -80,6 +108,8 @@ pub fn preview_chunk(doc: &mut Document, text: &str) -> Result<PreviewId, Vec<Pt
 struct Checker<'a> {
     score: &'a Score,
     errors: Vec<PtfError>,
+    line: Option<LineAt>,
+    slurs: Vec<SlurAt>,
 }
 
 fn same_key(a: KeySignature, b: KeySignature) -> bool {
@@ -238,6 +268,7 @@ impl Checker<'_> {
         // Bars of each staff whose voice-1 line the chunk has, and the first such line.
         let mut voice_one: HashMap<StaffId, (BTreeSet<usize>, usize)> = HashMap::new();
         let clear_at = commands.len();
+        let mut regions: Vec<(LineAt, usize, usize, usize)> = Vec::new();
         for line in &ast.lines {
             let Some(&pid) = parts.get(line.alias.as_str()) else {
                 if !ast.parts.iter().any(|p| p.alias == line.alias) {
@@ -267,6 +298,13 @@ impl Checker<'_> {
                 continue;
             };
             let before = self.errors.len();
+            let at = LineAt {
+                part: pid,
+                staff,
+                staff_no: line.staff as u8,
+                voice: line.voice,
+            };
+            self.line = Some(at);
             let mut bars = Vec::new();
             let mut first_index = None;
             for (k, bar) in line.bars.iter().enumerate() {
@@ -309,6 +347,7 @@ impl Checker<'_> {
             if self.errors.len() == before
                 && let Some(i) = first_index
             {
+                regions.push((at, i, bars.len(), line.span.line));
                 commands.push(Command::ReplaceBars {
                     staff: StaffRef::Id { id: staff },
                     voice: Some(line.voice),
@@ -321,6 +360,9 @@ impl Checker<'_> {
             }
         }
         self.clefs(marks, voice_one, clear_at, &mut commands, &mut lines);
+        if self.errors.is_empty() {
+            self.slurs(&regions, &mut commands, &mut lines);
+        }
         let bars: Vec<i64> = ast
             .lines
             .iter()
@@ -458,6 +500,209 @@ impl Checker<'_> {
         }
     }
 
+    /// Records the slur marks on one event of the current line.
+    fn slur_marks(&mut self, e: &EventAst, index: usize, offset: Fraction, bar: i64) {
+        let line = self.line.expect("set for each music line");
+        let push = |pitch: Option<SpelledPitch>, m: &SlurMark, slurs: &mut Vec<SlurAt>| {
+            slurs.push(SlurAt {
+                line,
+                index,
+                offset,
+                order: slurs.len(),
+                pitch,
+                open: m.open,
+                id: m.id,
+                span: m.span,
+                bar,
+            })
+        };
+        if let EventBody::Chord(ns) = &e.body {
+            for n in ns {
+                for m in &n.slurs {
+                    // A one-note chord is a single note: no narrowing.
+                    push((ns.len() > 1).then_some(n.pitch), m, &mut self.slurs);
+                }
+            }
+        }
+        for m in &e.slurs {
+            push(None, m, &mut self.slurs);
+        }
+    }
+
+    /// Pairs the chunk's slur marks (by ID, else like brackets within a staff and
+    /// voice) and adds one `replace_slurs` for the chunk's music lines. A slur ID the
+    /// score has names that slur, whose other end may be outside the chunk; an ID it
+    /// does not have only pairs the two ends of a new slur.
+    fn slurs(
+        &mut self,
+        regions: &[(LineAt, usize, usize, usize)],
+        commands: &mut Vec<Command>,
+        lines: &mut Vec<usize>,
+    ) {
+        let score = self.score;
+        let mut marks = std::mem::take(&mut self.slurs);
+        let touches = score.slurs().any(|sl| {
+            [sl.start.event, sl.end.event].iter().any(|e| {
+                let (Some(loc), Some((index, _))) = (score.event_loc(*e), score.event_time(*e))
+                else {
+                    return false;
+                };
+                regions.iter().any(|(at, first, count, _)| {
+                    at.staff == loc.staff
+                        && at.voice == loc.voice
+                        && (*first..first + count).contains(&index)
+                })
+            })
+        });
+        if marks.is_empty() && !touches {
+            return;
+        }
+        marks.sort_by_key(|m| (m.line.staff, m.line.voice, m.index, m.offset, m.order));
+        let end = |m: &SlurAt| {
+            let time = score.time_signature_at(m.index);
+            (
+                Some(EventRef::Position {
+                    position: Position {
+                        part: PartRef::Id { id: m.line.part },
+                        staff: Some(m.line.staff_no),
+                        voice: Some(m.line.voice),
+                        measure: score.measure_number(m.index),
+                        beat: Some(playford_core::beat_text(time, m.offset)),
+                    },
+                }),
+                m.pitch,
+            )
+        };
+        let mut specs = Vec::new();
+        let mut stacks: HashMap<(StaffId, u8), Vec<&SlurAt>> = HashMap::new();
+        let mut by_id: HashMap<u64, (Vec<&SlurAt>, Vec<&SlurAt>)> = HashMap::new();
+        for m in &marks {
+            if let Some(id) = m.id {
+                let e = by_id.entry(id).or_default();
+                if m.open {
+                    e.0.push(m)
+                } else {
+                    e.1.push(m)
+                }
+                continue;
+            }
+            let stack = stacks.entry((m.line.staff, m.line.voice)).or_default();
+            if m.open {
+                stack.push(m);
+            } else if let Some(open) = stack.pop() {
+                let (from, from_pitch) = end(open);
+                let (to, to_pitch) = end(m);
+                specs.push(SlurSpec {
+                    id: None,
+                    from,
+                    from_pitch,
+                    to,
+                    to_pitch,
+                });
+            } else {
+                self.err(
+                    PtfError::at(
+                        m.span.line,
+                        m.span.col,
+                        "this \")\" ends a slur that was never started",
+                    )
+                    .hint("a slur that starts outside the chunk is named by its ID, as in )sp12")
+                    .bar(m.bar),
+                );
+            }
+        }
+        for stack in stacks.values() {
+            for m in stack {
+                self.err(
+                    PtfError::at(m.span.line, m.span.col, "this slur is never ended")
+                        .hint("a slur that ends outside the chunk is named by its ID, as in (sp12")
+                        .bar(m.bar),
+                );
+            }
+        }
+        let mut ids: Vec<u64> = by_id.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let (opens, closes) = &by_id[&id];
+            let known = score.slur(SlurId(id)).is_some();
+            match (opens.as_slice(), closes.as_slice()) {
+                ([a], [b]) => {
+                    let (from, from_pitch) = end(a);
+                    let (to, to_pitch) = end(b);
+                    let id = known.then_some(SlurId(id));
+                    specs.push(SlurSpec {
+                        id,
+                        from,
+                        from_pitch,
+                        to,
+                        to_pitch,
+                    });
+                }
+                ([a], []) | ([], [a]) if known => {
+                    let (r, pitch) = end(a);
+                    let (from, from_pitch, to, to_pitch) = if a.open {
+                        (r, pitch, None, None)
+                    } else {
+                        (None, None, r, pitch)
+                    };
+                    specs.push(SlurSpec {
+                        id: Some(SlurId(id)),
+                        from,
+                        from_pitch,
+                        to,
+                        to_pitch,
+                    });
+                }
+                ([a], []) | ([], [a]) => self.err(
+                    PtfError::at(
+                        a.span.line,
+                        a.span.col,
+                        format!(
+                            "the score has no slur sp{id}, and this chunk has only one end of it"
+                        ),
+                    )
+                    .hint("mark both ends of a new slur; the chunk may be out of date")
+                    .bar(a.bar),
+                ),
+                _ => {
+                    let a = opens.first().or(closes.first()).expect("one mark at least");
+                    self.err(
+                        PtfError::at(
+                            a.span.line,
+                            a.span.col,
+                            format!(
+                                "slur sp{id} needs one ( and one ), but has {} and {}",
+                                opens.len(),
+                                closes.len()
+                            ),
+                        )
+                        .bar(a.bar),
+                    );
+                }
+            }
+        }
+        let line = marks
+            .first()
+            .map(|m| m.span.line)
+            .or(regions.first().map(|r| r.3))
+            .unwrap_or(1);
+        commands.push(Command::ReplaceSlurs {
+            regions: regions
+                .iter()
+                .map(|(at, first, count, _)| SlurRegion {
+                    staff: StaffRef::Id { id: at.staff },
+                    voice: Some(at.voice),
+                    from: MeasureRef::Id {
+                        id: score.measure_id_at(*first).expect("index"),
+                    },
+                    count: *count as u32,
+                })
+                .collect(),
+            slurs: specs,
+        });
+        lines.push(line);
+    }
+
     fn echoes(&mut self, bar: &Bar, number: i64, i: usize) {
         let score = self.score;
         for echo in &bar.echoes {
@@ -542,12 +787,18 @@ impl Checker<'_> {
                 for item in items {
                     match item {
                         Item::Event(e) => {
+                            self.slur_marks(e, i, total, number);
                             total += e.value.length();
                             out.push(BarItem::Event(event_spec(e)));
                         }
                         Item::Tuplet(t) => {
                             let ratio =
                                 Fraction::new(i64::from(t.normal), i64::from(t.actual.max(1)));
+                            let mut at = total;
+                            for e in &t.events {
+                                self.slur_marks(e, i, at, number);
+                                at += e.value.length() * ratio;
+                            }
                             for (k, c, s) in &t.clefs {
                                 let written = t.events[..*k]
                                     .iter()

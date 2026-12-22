@@ -171,6 +171,38 @@ pub enum Change {
         before: Clef,
         after: Clef,
     },
+    SlurAdded {
+        slur: SlurId,
+        after: SlurInfo,
+    },
+    SlurRemoved {
+        slur: SlurId,
+        before: SlurInfo,
+    },
+    /// One or both ends are now on other events or notes.
+    SlurChanged {
+        slur: SlurId,
+        before: SlurInfo,
+        after: SlurInfo,
+    },
+}
+
+/// A slur as it is in one score.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SlurInfo {
+    pub part: PartId,
+    pub start: SlurEndInfo,
+    pub end: SlurEndInfo,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SlurEndInfo {
+    pub event: EventId,
+    /// The note the end is narrowed to, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<NoteId>,
+    /// Readable position, e.g. "bar 3, beat 2". Not compared.
+    pub position: String,
 }
 
 /// Where a clef change is.
@@ -345,6 +377,8 @@ fn order_key(
             clef_at(after, info)
         }
         Change::ClefRemoved { at: info, .. } => clef_at(before, info),
+        Change::SlurAdded { slur, .. } | Change::SlurChanged { slur, .. } => slur_at(after, *slur),
+        Change::SlurRemoved { slur, .. } => slur_at(before, *slur),
     }
 }
 
@@ -359,6 +393,40 @@ fn clef_at(s: &Score, info: &ClefInfo) -> (u8, usize, Fraction, usize, u8, u64) 
         0,
         info.staff.raw(),
     )
+}
+
+fn slur_at(s: &Score, id: SlurId) -> (u8, usize, Fraction, usize, u8, u64) {
+    let start = s.slur(id).map(|x| x.start.event);
+    let (bar, offset) = start
+        .and_then(|e| s.event_time(e))
+        .unwrap_or((usize::MAX, Fraction::ZERO));
+    let staff = start
+        .and_then(|e| s.event_loc(e))
+        .and_then(|l| s.staves().position(|x| x.id == l.staff))
+        .unwrap_or(usize::MAX);
+    (3, bar, offset, staff, 0, id.raw())
+}
+
+fn slur_info(s: &Score, slur: &Slur) -> SlurInfo {
+    let end = |e: SlurEnd| {
+        let position = s
+            .event_time(e.event)
+            .map(|(i, o)| describe_position(s, i, o))
+            .unwrap_or_default();
+        SlurEndInfo {
+            event: e.event,
+            note: e.note,
+            position,
+        }
+    };
+    SlurInfo {
+        part: s
+            .event_loc(slur.start.event)
+            .and_then(|l| s.staff(l.staff))
+            .map_or(PartId(0), |st| st.part),
+        start: end(slur.start),
+        end: end(slur.end),
+    }
 }
 
 fn clef_info(s: &Score, staff: StaffId, measure: MeasureId, offset: Fraction) -> ClefInfo {
@@ -553,6 +621,34 @@ pub fn diff(before: &Score, after: &Score) -> ScoreDiff {
         }
     }
 
+    // Slurs: compared by their ends.
+    for (id, b) in &before.slurs {
+        match after.slurs.get(id) {
+            None => changes.push(Change::SlurRemoved {
+                slur: *id,
+                before: slur_info(before, b),
+            }),
+            Some(a) => {
+                // Ends moving with their events show as event changes, not here.
+                if a != b {
+                    changes.push(Change::SlurChanged {
+                        slur: *id,
+                        before: slur_info(before, b),
+                        after: slur_info(after, a),
+                    });
+                }
+            }
+        }
+    }
+    for (id, a) in &after.slurs {
+        if !before.slurs.contains_key(id) {
+            changes.push(Change::SlurAdded {
+                slur: *id,
+                after: slur_info(after, a),
+            });
+        }
+    }
+
     let mut keyed: Vec<_> = changes
         .into_iter()
         .map(|c| (order_key(&c, before, after), c))
@@ -584,6 +680,9 @@ impl ScoreDiff {
                 Change::ClefAdded { .. } => "clefs_added",
                 Change::ClefRemoved { .. } => "clefs_removed",
                 Change::ClefChanged { .. } => "clefs_changed",
+                Change::SlurAdded { .. } => "slurs_added",
+                Change::SlurRemoved { .. } => "slurs_removed",
+                Change::SlurChanged { .. } => "slurs_changed",
             };
             *m.entry(k).or_insert(0) += 1;
         }

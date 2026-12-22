@@ -115,4 +115,4 @@ macro_rules! into_any {
         }
     )*};
 }
-into_any!(PartId => Part, StaffId => Staff, MeasureId => Measure, EventId => Event, NoteId => Note, TupletId => Tuplet);
+into_any!(PartId => Part, StaffId => Staff, MeasureId => Measure, EventId => Event, NoteId => Note, TupletId => Tuplet, SlurId => Slur);

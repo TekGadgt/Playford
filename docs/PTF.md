@@ -1,6 +1,6 @@
 # PTF: Playford Text Format (draft 2)
 
-Status: **agreed design**, implemented in `playford-io` (whole documents, chunks and clef changes; slurs to come). See DESIGN §5 for the requirements.
+Status: **agreed design**, implemented in `playford-io` (whole documents, chunks, clef changes and slurs). See DESIGN §5 for the requirements.
 
 PTF with full IDs is Playford's native file format (`.ptf`).
 
@@ -41,8 +41,12 @@ pno.2 0-3: | r:4 | G3:2. | R | R |
     - Events: `D5:4@e41`. Chords also name each note: `<G4@n43 B4@n44>:2@e42`. A single note writes only its event ID (DESIGN §5); on input, it keeps the note ID the event already has.
     - Measures: an `@m7` in the global cell. Parts: `part vln "Violin" @p1`. Tuplets: `[3:2/8@t9 ...]`.
     - A **full-ID mode** (for saving files) also writes single notes' IDs (`D5:4@e41n45`) and staff IDs (`clefs treble@s2 bass@s3`), plus a `next-id` header so IDs are never reused after loading.
-11. **Voices other than 1 may be absent** from a bar. In a line for voice 2 or higher, an empty bar (`| |`) means the voice is not used there; `R` means it is used and rests for the whole bar. Voice 1 is always present.
-12. **Native files** are PTF with full IDs. Loading one checks the whole score with the validator; filler rests are regrouped the way Playford groups them, so hand-written files need not get rest grouping exactly right.
+11. **Slurs** (DESIGN §3.7): `(` after an event's value starts a slur there and `)` ends one: `C5:4( D5:8 E5:8 F5:4)`. After a note inside a chord, the mark puts that end on that note alone, as for a slur over a melody's top notes: `<C4 E4 G4(>:4 <D4 F4 A4>:4 <E4 G4 C5)>:2`. Marks go after any tie and before any ID: `B4:2~( B4:8)@e12`.
+    - Without IDs, marks pair like brackets within one staff and voice, in order; an event's marks are read in note order, then the event's own. Slurs may nest and overlap: `C5:4( D5:4( E5:4) F5:4)`.
+    - A mark may carry its slur's ID, `(sp5` and `)sp5`; marks with an ID pair with each other and not by bracket order. This is how a slur reaches another voice or staff of the same part (from the right hand into the left), and how overlapping slurs that brackets cannot express are written. Playford writes IDs on every mark when it writes IDs, and otherwise only on slurs that bracket pairing would get wrong.
+    - A slur goes from an earlier note or chord to a later one in the same part; a rest cannot carry a mark, and no two slurs join the same ends.
+12. **Voices other than 1 may be absent** from a bar. In a line for voice 2 or higher, an empty bar (`| |`) means the voice is not used there; `R` means it is used and rests for the whole bar. Voice 1 is always present.
+13. **Native files** are PTF with full IDs. Loading one checks the whole score with the validator; filler rests are regrouped the way Playford groups them, so hand-written files need not get rest grouping exactly right.
 
 ## Grammar
 
@@ -65,10 +69,11 @@ echo       = "{" ("time" INT "/" INT | "key" key) "}" | clef
 clef       = "{" "clef" CLEF "}"
 item       = event | tuplet
 tuplet     = "[" INT ":" INT "/" VALUE "."* id? (event | clef)+ "]"
-event      = (pitch | chord | "r" | "r!") ":" VALUE "."* tie? id?
-chord      = "<" (pitch tie? id?)+ ">"
+event      = (pitch | chord | "r" | "r!") ":" VALUE "."* tie? slur* id?
+chord      = "<" (pitch tie? slur* id?)+ ">"
 pitch      = LETTER ACCIDENTAL? OCTAVE    ; C4 = middle C; # ## b bb
 tie        = "~" ("n" INT)?               ; optional explicit target note
+slur       = ("(" | ")") ("sp" INT)?      ; slur start or end, optionally with its ID
 VALUE      = "breve" | "1" | "2" | "4" | "8" | "16" | "32" | "64" | "128"
 CLEF       = "treble" | "bass" | "alto" | "tenor" | "treble8vb" | "percussion"
 id         = "@" ("p" | "m" | "e" | "n" | "t") INT ("n" INT)?
@@ -82,8 +87,9 @@ Key names map to signatures: `key D major` is 2 sharps, `key c minor` is 3 flats
 - **Whole scores:** parse into a new `Score`, or write one out (with or without IDs).
 - **Chunks:** a model receives some parts and bars (written with edit IDs, plus computed facts) and returns PTF for some parts and bars. `ptf::chunk` checks the chunk against the score and turns it into one transaction: a `replace_bars` command per music line (plus `set_metadata` if the title or composer changed). It runs like any other edit, usually as a preview, so it is validated, undoable and diffable.
     - Each music line replaces those bars of that staff and voice. Events and tuplets that keep their `@` IDs are edited in place, and a kept event's notes keep their IDs by pitch; events without IDs are new; events in the replaced bars whose IDs are missing are removed. IDs cannot move to another staff or voice yet.
-    - A chunk cannot add bars or parts, or change time signatures, keys or bar kinds: its global cells and echoes must agree with the score, and measure IDs must match their bars (a mismatch usually means the chunk is out of date). Those changes are made with their own commands. Lifting these limits is planned (DESIGN §10, M1 item 5).
+    - A chunk cannot add bars or parts, or change time signatures, keys or bar kinds: its global cells and echoes must agree with the score, and measure IDs must match their bars (a mismatch usually means the chunk is out of date). Those changes are made with their own commands. Lifting these limits is planned (DESIGN §10, M1 item 4).
     - A chunk states every clef change in the bars where it has a staff's voice-1 line: those bars' clef changes are replaced by the chunk's (two `replace_clefs` commands, one clearing the bars before the music is replaced and one setting the chunk's clefs after). A chunk's first bar restates the clef in force when it is not the staff's opening clef, so the reader knows it; that restatement changes nothing.
+    - Slur marks pair within the chunk as in a document, and the chunk states every slur with an end in its music lines (one `replace_slurs` command after the music). A mark whose ID the score has names that slur, so its other end may lie outside the chunk; an ID the score does not have only pairs two marks into a new slur. A slur with an end in the chunk's lines that the chunk does not mark is removed. Chunks written with edit IDs mark each such slur's ends with its ID.
     - Ties may reach past the chunk into the next bar, and ties into the chunk survive when their target keeps its ID and pitch.
     - Errors from running the transaction point at the line of the chunk they came from.
 - **Errors** carry line and column plus the musical position, in the same structured form as command errors, so they can go back to a model in a repair loop.

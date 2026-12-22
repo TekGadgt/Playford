@@ -171,6 +171,13 @@ impl ScoreBuilder {
         }
     }
 
+    /// Adds a slur. The validator checks its ends.
+    pub fn add_slur(&mut self, slur: crate::model::Slur) {
+        if self.claim(AnyId::Slur(slur.id), slur.id.0) {
+            self.score.slurs.insert(slur.id, slur);
+        }
+    }
+
     /// Adds a clef change on a staff (after its opening clef). The validator checks
     /// that an event starts there and that it changes the clef.
     pub fn add_clef_change(

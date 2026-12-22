@@ -44,6 +44,7 @@ pub fn validate(score: &Score) -> Vec<Violation> {
     check_ties(&mut c);
     check_tuplets(&mut c);
     check_clefs(&mut c);
+    check_slurs(&mut c);
     c.out
 }
 
@@ -506,6 +507,65 @@ fn check_clefs(c: &mut Checker) {
                 );
             }
             current = clef;
+        }
+    }
+}
+
+fn check_slurs(c: &mut Checker) {
+    let s = c.score;
+    let mut ends: HashMap<(SlurEnd, SlurEnd), SlurId> = HashMap::new();
+    let mut sorted: Vec<&Slur> = s.slurs.values().collect();
+    sorted.sort_by_key(|sl| sl.id);
+    for slur in sorted {
+        if let Some(other) = ends.insert((slur.start, slur.end), slur.id) {
+            c.fail(
+                format!("slur {} joins the same notes as slur {other}", slur.id),
+                [AnyId::Slur(slur.id)],
+            );
+        }
+    }
+    for (id, slur) in &s.slurs {
+        let at = [AnyId::Slur(*id)];
+        if slur.id != *id {
+            c.fail(format!("slur {id} is stored under the wrong ID"), at);
+        }
+        let mut parts = Vec::new();
+        for (which, e) in [("start", slur.start), ("end", slur.end)] {
+            let Some(ev) = s.events.get(&e.event) else {
+                c.fail(
+                    format!("slur {id}'s {which} is {}, which does not exist", e.event),
+                    at,
+                );
+                continue;
+            };
+            if ev.is_rest() {
+                c.fail(format!("slur {id}'s {which} is a rest"), at);
+            }
+            if let Some(n) = e.note {
+                if !ev.notes().any(|m| m.id == n) {
+                    c.fail(
+                        format!("slur {id}'s {which} names {n}, which is not in {}", e.event),
+                        at,
+                    );
+                }
+                if ev.note_count() < 2 {
+                    c.fail(
+                        format!("slur {id}'s {which} names a note of a single-note event"),
+                        at,
+                    );
+                }
+            }
+            parts.push(
+                s.event_loc(e.event)
+                    .and_then(|l| s.staff(l.staff))
+                    .map(|st| st.part),
+            );
+        }
+        if parts.len() == 2 && parts[0] != parts[1] {
+            c.fail(format!("slur {id} joins two parts"), at);
+        }
+        if s.event_time(slur.start.event) >= s.event_time(slur.end.event) {
+            c.fail(format!("slur {id} does not start before it ends"), at);
         }
     }
 }

@@ -44,6 +44,7 @@ pub fn export(score: &Score) -> Result<String, ExportError> {
         divisions,
         out: String::new(),
         depth: 0,
+        slurs: slur_numbers(score),
     };
     w.document();
     Ok(w.out)
@@ -104,6 +105,53 @@ struct Writer<'a> {
     divisions: i64,
     out: String,
     depth: usize,
+    /// Slur marks on each event (`None`: its first note) or chord note.
+    slurs: SlurMarks,
+}
+
+/// For each event (`None`) or chord note: its slur marks, as `start` or `stop` and a number.
+type SlurMarks = HashMap<(EventId, Option<NoteId>), Vec<(&'static str, u8)>>;
+
+/// MusicXML slurs are matched by number (1 to 16), so slurs of a part that overlap in
+/// time get different numbers. A slur ending where another starts overlaps it. Slurs
+/// past 16 at once are left out.
+fn slur_numbers(score: &Score) -> SlurMarks {
+    let mut by_part: HashMap<playford_core::PartId, Vec<_>> = HashMap::new();
+    for sl in score.slurs() {
+        let (Some(a), Some(b), Some(loc)) = (
+            score.event_time(sl.start.event),
+            score.event_time(sl.end.event),
+            score.event_loc(sl.start.event),
+        ) else {
+            continue;
+        };
+        let part = score.staff(loc.staff).expect("staff exists").part;
+        by_part.entry(part).or_default().push((a, b, sl.id, *sl));
+    }
+    let mut out = SlurMarks::new();
+    for slurs in by_part.values_mut() {
+        slurs.sort_by_key(|(a, b, id, _)| (*a, *b, *id));
+        // The end time each number is busy until.
+        let mut busy: Vec<Option<(usize, Fraction)>> = vec![None; 16];
+        for (a, b, _, sl) in slurs.iter() {
+            let Some(k) = busy.iter().position(|end| end.is_none_or(|e| e < *a)) else {
+                continue;
+            };
+            busy[k] = Some(*b);
+            let number = k as u8 + 1;
+            out.entry((sl.start.event, sl.start.note))
+                .or_default()
+                .push(("start", number));
+            out.entry((sl.end.event, sl.end.note))
+                .or_default()
+                .push(("stop", number));
+        }
+    }
+    // Stops before starts on the same note.
+    for marks in out.values_mut() {
+        marks.sort_by_key(|(kind, n)| (*kind == "start", *n));
+    }
+    out
 }
 
 /// One `<note>` element's worth of decisions made before writing it.
@@ -614,13 +662,24 @@ impl Writer<'_> {
                 }
             }
             let tuplet_mark = mark.tuplet.filter(|_| i == 0);
-            if tie_stop || tie_start || tuplet_mark.is_some() {
+            let mut slurs: Vec<(&str, u8)> = Vec::new();
+            if let Some(n) = note {
+                if i == 0 {
+                    slurs.extend(self.slurs.get(&(ev.id, None)).into_iter().flatten());
+                }
+                slurs.extend(self.slurs.get(&(ev.id, Some(n.id))).into_iter().flatten());
+                slurs.sort_by_key(|(kind, n)| (*kind == "start", *n));
+            }
+            if tie_stop || tie_start || tuplet_mark.is_some() || !slurs.is_empty() {
                 self.open("notations");
                 if tie_stop {
                     self.line("<tied type=\"stop\"/>");
                 }
                 if tie_start {
                     self.line("<tied type=\"start\"/>");
+                }
+                for (kind, number) in slurs {
+                    self.line(&format!("<slur type=\"{kind}\" number=\"{number}\"/>"));
                 }
                 match (tuplet_mark, &tuplet) {
                     (Some("start"), Some(t)) => {
