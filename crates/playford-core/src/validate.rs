@@ -48,6 +48,24 @@ pub fn validate(score: &Score) -> Vec<Violation> {
 
 fn check_parts(c: &mut Checker) {
     let s = c.score;
+    for (what, v) in [
+        ("title", &s.metadata.title),
+        ("composer", &s.metadata.composer),
+    ] {
+        if let Some(problem) = v.as_deref().and_then(|v| text_problem(what, v)) {
+            c.fail(problem, []);
+        }
+    }
+    for p in s.part_data.values() {
+        for (what, v) in [
+            ("part name", Some(p.name.as_str())),
+            ("instrument name", p.instrument.as_deref()),
+        ] {
+            if let Some(problem) = v.and_then(|v| text_problem(what, v)) {
+                c.fail(problem, [AnyId::Part(p.id)]);
+            }
+        }
+    }
     let mut seen = HashSet::new();
     let mut names = HashSet::new();
     let mut staff_seen = HashSet::new();

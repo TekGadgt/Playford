@@ -32,6 +32,7 @@ cargo run -p playford-cli -- show song.ptf --bars 1-4 --part Flute
 cargo run -p playford-cli -- run song.ptf commands.json      # a transaction, a command, or a list
 cargo run -p playford-cli -- apply song.ptf chunk.ptf --dry-run
 cargo run -p playford-cli -- check song.ptf
+cargo run -p playford-cli -- shell song.ptf                  # interactive: undo, previews, save; `help` inside
 ```
 
 Commands that change a score print what changed and save in place, or to `-o FILE`; `--dry-run` only prints, and `--json` prints the semantic diff as JSON.

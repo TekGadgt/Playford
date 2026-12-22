@@ -281,6 +281,8 @@ fn structural_mistakes_are_reported() {
         ("part a \"A\"\na 1: | H4:1 |", "not a pitch"),
         ("part a \"A\"\na 1: | C4:1 ", "not closed"),
         ("ptf 2", "not supported"),
+        ("part a \"A\tB\"", "control character"),
+        ("title \"a\\nb\"", "unknown escape"),
     ];
     for (text, want) in cases {
         let errs = errors(text);

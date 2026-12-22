@@ -89,7 +89,25 @@ fn place(score: &Score, e: &EventInfo) -> String {
 fn part_name(score: &Score, id: PartId) -> String {
     score
         .part(id)
-        .map_or_else(|| id.to_string(), |p| p.name.clone())
+        .map_or_else(|| id.to_string(), |p| safe(&p.name))
+}
+
+/// Text from a score, with any control characters escaped so it cannot rewrite the
+/// terminal. Core already refuses them; this is a second line of defence.
+pub fn safe(s: &str) -> String {
+    if s.chars().any(char::is_control) {
+        s.chars()
+            .flat_map(|c| {
+                if c.is_control() {
+                    c.escape_default().collect::<Vec<_>>()
+                } else {
+                    vec![c]
+                }
+            })
+            .collect()
+    } else {
+        s.to_string()
+    }
 }
 
 fn time(t: TimeSignature) -> String {

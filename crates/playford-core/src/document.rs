@@ -182,6 +182,16 @@ impl Document {
         self.redo.last().map(|s| s.label.as_str())
     }
 
+    /// Labels of the steps `undo` can reverse, oldest first.
+    pub fn undo_labels(&self) -> impl Iterator<Item = &str> {
+        self.undo.iter().map(|s| s.label.as_str())
+    }
+
+    /// Labels of the steps `redo` can repeat, the next one first.
+    pub fn redo_labels(&self) -> impl Iterator<Item = &str> {
+        self.redo.iter().rev().map(|s| s.label.as_str())
+    }
+
     /// Reverses the last step and returns its label.
     pub fn undo(&mut self) -> Result<String, CommandError> {
         let step = self.undo.pop().ok_or_else(|| {

@@ -31,6 +31,26 @@ pub const MAX_STAFF_MEASURES: usize = 1_000_000;
 /// but it bounds memory: every path that fills bars with rests checks it.
 pub const MAX_EVENTS: usize = 2_000_000;
 
+/// Longest title, composer, part name or instrument name, in characters.
+pub const MAX_TEXT_LEN: usize = 1024;
+
+/// Why a title, composer, part name or instrument name is not allowed, if it is not:
+/// control characters (which could rewrite a terminal or break a file) and very long
+/// text are refused.
+pub fn text_problem(what: &str, s: &str) -> Option<String> {
+    if s.chars().any(char::is_control) {
+        return Some(format!(
+            "the {what} contains a control character (such as a newline or tab)"
+        ));
+    }
+    if s.chars().count() > MAX_TEXT_LEN {
+        return Some(format!(
+            "the {what} is longer than {MAX_TEXT_LEN} characters"
+        ));
+    }
+    None
+}
+
 /// Most parts a score may have.
 pub const MAX_PARTS: usize = 256;
 

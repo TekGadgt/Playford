@@ -4,6 +4,7 @@
 
 mod files;
 mod report;
+mod shell;
 
 use std::process::ExitCode;
 
@@ -87,6 +88,9 @@ enum Cmd {
     },
     /// Check that a score loads and is valid.
     Check { path: String },
+    /// Edit a score interactively, with undo and previews. Also reads a script of
+    /// shell commands from standard input. Type `help` inside for the commands.
+    Shell { path: String },
     /// Print a JSON Schema.
     Schema {
         #[arg(value_enum, default_value_t = SchemaKind::Commands)]
@@ -125,7 +129,18 @@ enum SchemaKind {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse().command) {
+    let command = Cli::parse().command;
+    if let Cmd::Shell { path } = &command {
+        return match shell::Session::open(path).map(shell::Session::run_stdin) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(Failure(msg)) => {
+                eprintln!("{msg}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure(msg)) => {
             eprintln!("{msg}");
@@ -135,12 +150,7 @@ fn main() -> ExitCode {
 }
 
 fn quote(s: &str) -> String {
-    format!(
-        "\"{}\"",
-        s.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-    )
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// A new score, written as PTF and loaded, so it is checked like any file.
@@ -183,7 +193,7 @@ fn new_score(
     })
 }
 
-fn bar_range(score: &Score, spec: &str) -> Result<std::ops::Range<usize>, Failure> {
+pub(crate) fn bar_range(score: &Score, spec: &str) -> Result<std::ops::Range<usize>, Failure> {
     let bad = || {
         Failure(format!(
             "--bars {spec:?}: write a bar number or a range such as 5-12"
@@ -211,7 +221,7 @@ fn bar_range(score: &Score, spec: &str) -> Result<std::ops::Range<usize>, Failur
     Ok(a..b + 1)
 }
 
-fn part_ids(score: &Score, names: &[String]) -> Result<Option<Vec<PartId>>, Failure> {
+pub(crate) fn part_ids(score: &Score, names: &[String]) -> Result<Option<Vec<PartId>>, Failure> {
     if names.is_empty() {
         return Ok(None);
     }
@@ -336,6 +346,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             );
             Ok(())
         }
+        Cmd::Shell { .. } => unreachable!("handled in main"),
         Cmd::Schema { kind } => {
             let schema = match kind {
                 SchemaKind::Commands => command_schema(),

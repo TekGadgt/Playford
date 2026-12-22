@@ -544,3 +544,22 @@ fn a_note_ends_at_most_one_tie() {
     assert_eq!(err.code, ErrorCode::NotFound);
     assert!(err.hint.unwrap().contains("only one tie"));
 }
+
+#[test]
+fn names_cannot_hold_control_characters() {
+    let mut doc = doc_with(&[], 0);
+    let err = try_run(
+        &mut doc,
+        json!({"command": "add_part", "name": "Evil\u{1b}[2J"}),
+    )
+    .unwrap_err();
+    assert!(err.message.contains("control character"));
+    let err = try_run(
+        &mut doc,
+        json!({"command": "set_metadata", "title": "a\nb"}),
+    )
+    .unwrap_err();
+    assert!(err.message.contains("control character"));
+    let long = "x".repeat(MAX_TEXT_LEN + 1);
+    assert!(try_run(&mut doc, json!({"command": "add_part", "name": long})).is_err());
+}

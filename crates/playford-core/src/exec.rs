@@ -28,6 +28,11 @@ pub(crate) fn execute(
 ) -> Result<CommandOutput, CommandError> {
     let created = match cmd {
         Command::SetMetadata { title, composer } => {
+            for (what, v) in [("title", title), ("composer", composer)] {
+                if let Some(problem) = v.as_deref().and_then(|v| text_problem(what, v)) {
+                    return Err(CommandError::invalid(problem));
+                }
+            }
             let clean = |s: &String| (!s.trim().is_empty()).then(|| s.trim().to_string());
             if let Some(t) = title {
                 score.metadata.title = clean(t);
@@ -177,6 +182,14 @@ fn add_part(
     let name = name.trim();
     if name.is_empty() {
         return Err(CommandError::invalid("a part needs a name"));
+    }
+    for (what, v) in [
+        ("part name", Some(name)),
+        ("instrument name", instrument.as_deref()),
+    ] {
+        if let Some(problem) = v.and_then(|v| text_problem(what, v)) {
+            return Err(CommandError::invalid(problem));
+        }
     }
     if let Some(p) = score
         .parts()

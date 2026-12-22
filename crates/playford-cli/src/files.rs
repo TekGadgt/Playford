@@ -40,8 +40,10 @@ pub fn load(path: &str) -> Result<Document, Failure> {
     })
 }
 
-/// Saves the whole document as PTF with every ID. Writes a temporary file next to the
-/// target and renames it, so a failed write never leaves a half-written score.
+/// Saves the whole document as PTF with every ID. Writes a new temporary file next to
+/// the target and renames it over the target, so a failed write never leaves a
+/// half-written score. The temporary file has an unpredictable name and is created
+/// exclusively (never following a symlink), and it takes the target's permissions.
 pub fn save(doc: &Document, path: &str) -> Result<(), Failure> {
     let text = ptf::save(doc);
     if path == "-" {
@@ -52,12 +54,52 @@ pub fn save(doc: &Document, path: &str) -> Result<(), Failure> {
     let name = target
         .file_name()
         .ok_or_else(|| Failure(format!("{path}: not a file path")))?;
-    let tmp = target.with_file_name(format!(".{}.playford-tmp", name.to_string_lossy()));
-    fs::write(&tmp, text).map_err(|e| Failure(format!("{}: {e}", tmp.display())))?;
-    fs::rename(&tmp, target).map_err(|e| {
+    let existing = fs::metadata(target).ok();
+    let (tmp, mut file) = create_temp(target, &name.to_string_lossy())?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| match &existing {
+            Some(m) => fs::set_permissions(&tmp, m.permissions()),
+            None => Ok(()),
+        });
+    drop(file);
+    if let Err(e) = written.and_then(|()| fs::rename(&tmp, target)) {
         let _ = fs::remove_file(&tmp);
-        Failure(format!("{path}: {e}"))
-    })
+        return Err(Failure(format!("{path}: {e}")));
+    }
+    Ok(())
+}
+
+/// A new file next to `target` with a name no one can predict, created exclusively.
+fn create_temp(target: &Path, name: &str) -> Result<(std::path::PathBuf, fs::File), Failure> {
+    use std::hash::{BuildHasher, Hasher};
+    for attempt in 0..16u32 {
+        // RandomState is seeded randomly per process; mixing in the time and attempt
+        // makes each name different and unguessable.
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        h.write_u32(attempt);
+        h.write_u32(std::process::id());
+        let tmp = target.with_file_name(format!(".{name}.{:016x}.tmp", h.finish()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(Failure(format!("{}: {e}", tmp.display()))),
+        }
+    }
+    Err(Failure(format!(
+        "{}: could not create a temporary file to save through",
+        target.display()
+    )))
 }
 
 /// A transaction from JSON: a transaction object, one command, or a list of commands.

@@ -8,7 +8,7 @@ pub(crate) enum Tok {
     /// A run of letters, digits and `# . / - ! _ + ♯ ♭`: keywords, pitches, values,
     /// numbers, ranges, aliases.
     Word(String),
-    /// A double-quoted string, with `\"`, `\\` and `\n` unescaped.
+    /// A double-quoted string, with `\"` and `\\` unescaped.
     Str(String),
     Bar,
     Colon,
@@ -97,14 +97,13 @@ pub(crate) fn lex_line(text: &str, line: usize) -> Result<Vec<Token>, PtfError> 
                         match chars.get(i + 1) {
                             Some('"') => s.push('"'),
                             Some('\\') => s.push('\\'),
-                            Some('n') => s.push('\n'),
                             _ => {
                                 return Err(PtfError::at(
                                     line,
                                     i + 1,
                                     "unknown escape in a string",
                                 )
-                                .hint("the escapes are \\\", \\\\ and \\n"));
+                                .hint("the escapes are \\\" and \\\\"));
                             }
                         }
                         i += 2;

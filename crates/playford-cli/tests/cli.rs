@@ -180,3 +180,118 @@ fn schema_lists_every_command() {
     let v: serde_json::Value = serde_json::from_str(&ok(&["schema", "diff"], &d)).unwrap();
     assert!(v.to_string().contains("event_changed"));
 }
+
+#[cfg(unix)]
+#[test]
+fn saving_keeps_permissions_and_leaves_no_temporary_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir();
+    new_song(&d);
+    let song = d.join("song.ptf");
+    std::fs::set_permissions(&song, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::fs::write(
+        d.join("c.json"),
+        r#"{"command":"set_metadata","title":"T"}"#,
+    )
+    .unwrap();
+    ok(&["run", "song.ptf", "c.json"], &d);
+    let mode = std::fs::metadata(&song).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640);
+    let names: Vec<_> = std::fs::read_dir(&*d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+}
+
+fn shell(script: &str, d: &PathBuf) -> (bool, String, String) {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_playford"))
+        .args(["shell", "song.ptf"])
+        .current_dir(d)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn shell_runs_undoes_and_saves() {
+    let d = dir();
+    new_song(&d);
+    let script = r#"
+run {"command":"write_event","at":{"position":{"part":{"name":"Flute"},"measure":1}},"value":{"base":"half"},"pitches":["D5"]}
+show 1 Flute
+undo
+redo
+history
+save
+"#;
+    let (ok, out, err) = shell(script, &d);
+    assert!(ok, "{err}");
+    assert!(out.contains("Flute, bar 1, beat 1: added D5 half"), "{out}");
+    assert!(out.contains("flute 1:  | D5:2 r:4 |"), "{out}");
+    assert!(
+        out.contains("undo: write event\nFlute, bar 1, beat 1: removed D5 half"),
+        "{out}"
+    );
+    assert!(out.contains("1. write event"), "{out}");
+    assert!(out.contains("saved song.ptf"));
+    assert!(ok_show(&d).contains("| D5:2 r:4 |"));
+}
+
+fn ok_show(d: &PathBuf) -> String {
+    ok(&["show", "song.ptf", "--part", "Flute"], d)
+}
+
+#[test]
+fn shell_previews_chunks_until_accepted() {
+    let d = dir();
+    new_song(&d);
+    let script = "apply\npart flute \"Flute\"\nflute 2: | G5:4 A5:8 B5:8 C6:4 |\n.\npreviews\naccept\nundo\napply\npart flute \"Flute\"\nflute 1: | C5:2. |\n.\nreject\npreviews\n";
+    let (ok, out, err) = shell(script, &d);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("preview 1: replace bar 2\n  Flute, bar 2, beat 1: added G5 quarter"),
+        "{out}"
+    );
+    assert!(out.contains("1: replace bar 2"), "{out}");
+    assert!(out.contains("accepted: replace bar 2"), "{out}");
+    assert!(out.contains("rejected preview 2"), "{out}");
+    assert!(out.ends_with("no previews open\n"), "{out}");
+    // Nothing was saved.
+    assert!(
+        ok_show(&d).contains("flute 1-2:  | R | R |"),
+        "{}",
+        ok_show(&d)
+    );
+    assert!(err.contains("unsaved changes"), "{err}");
+}
+
+#[test]
+fn shell_reports_errors_and_keeps_going() {
+    let d = dir();
+    new_song(&d);
+    let (ok, out, err) = shell("frobnicate\nrun {\"command\":\"undo\"}\nundo\ncheck\n", &d);
+    assert!(!ok);
+    assert!(err.contains("unknown command \"frobnicate\""), "{err}");
+    assert!(err.contains("run:"), "{err}");
+    assert!(
+        err.contains("nothing to undo") || err.contains("Nothing"),
+        "{err}"
+    );
+    assert!(out.contains("ok: 2 part(s), 3 staff(s), 2 bar(s)"), "{out}");
+}

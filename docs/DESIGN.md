@@ -327,13 +327,12 @@ playford/
 
 **M1: Core.** Data model, IDs, command enum and validation, transactions and undo with snapshots, semantic diff, text-format parser and writer, verbal descriptions and navigation, and a CLI to load, run commands, print and save. Property tests check that the score always stays valid.
 
-Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests, tuplets (create, remove, and editing inside them; nested tuplets are not supported yet), rest normalization (§3.5), rebarring (§3.6), the semantic diff (§4.4), and PTF (`docs/PTF.md`): parsing, loading and writing whole documents with or without IDs, and saving and loading the native file format losslessly, and applying chunks to an existing score as a transaction of `replace_bars` commands. Remaining M1 work, in rough order:
+Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests, tuplets (create, remove, and editing inside them; nested tuplets are not supported yet), rest normalization (§3.5), rebarring (§3.6), the semantic diff (§4.4), and PTF (`docs/PTF.md`): parsing, loading and writing whole documents with or without IDs, and saving and loading the native file format losslessly, and applying chunks to an existing score as a transaction of `replace_bars` commands; and the CLI (`playford new/show/run/apply/check/schema`, and `playford shell` for interactive editing with undo and previews). Remaining M1 work, in rough order:
 
 1. **Verbal descriptions and navigation,** including the caret for fast entry.
-2. **CLI** to load, run commands, print and save.
-3. **Clef changes** anywhere in a staff, including mid-bar (a bassoon moving into tenor clef), written inline in PTF; and **slurs**, the first spanner kind (§3.7).
-4. **Insert and delete time:** add or remove time at a position in one voice or all staves, pushing later music along and re-flowing it with the rebarring engine. Needed for insert mode in fast entry (§4.5).
-5. **Structural changes in PTF chunks.** Chunks can now only replace music in existing bars. Lift that, keeping global lines as the single source, by turning a chunk's structural differences into ordinary commands that run first in the same transaction:
+2. **Clef changes** anywhere in a staff, including mid-bar (a bassoon moving into tenor clef), written inline in PTF; and **slurs**, the first spanner kind (§3.7).
+3. **Insert and delete time:** add or remove time at a position in one voice or all staves, pushing later music along and re-flowing it with the rebarring engine. Needed for insert mode in fast entry (§4.5).
+4. **Structural changes in PTF chunks.** Chunks can now only replace music in existing bars. Lift that, keeping global lines as the single source, by turning a chunk's structural differences into ordinary commands that run first in the same transaction:
     - bars past the end of the score, or bars marked as inserted, become `insert_measures` (needed by "suggest a few measures", §7.4);
     - parts the score lacks become `add_part` (needed by part and full-score generation, §7.3);
     - time signature, key and bar-kind cells that differ from the score become `set_time_signature`, `set_key_signature` and `set_measure_kind`, with rebarring settled before the music lines are applied;

@@ -36,8 +36,8 @@ pub use fraction::{Fraction, ParseFractionError};
 pub use ids::{AnyId, EventId, IdAllocator, MeasureId, NoteId, PartId, StaffId, TupletId};
 pub use model::{
     DEFAULT_KEY, DEFAULT_TIME, Event, EventKind, EventLoc, MAX_EVENTS, MAX_MEASURES, MAX_PARTS,
-    MAX_STAFF_MEASURES, MAX_VOICES, Measure, Metadata, Note, Part, Score, Staff, StaffMeasure,
-    Tuplet,
+    MAX_STAFF_MEASURES, MAX_TEXT_LEN, MAX_VOICES, Measure, Metadata, Note, Part, Score, Staff,
+    StaffMeasure, Tuplet, text_problem,
 };
 pub use pitch::{ParsePitchError, SpelledPitch, Step};
 pub use validate::{Violation, validate};
