@@ -84,6 +84,16 @@ Changing the time signature re-flows the music in regular bars into bars of the 
 
 `write_event` and `set_duration` take a `split_at_barlines` option that uses the same splitting to continue a long note into the following bars as tied notes.
 
+### 3.7 Spanners (slurs first)
+
+A spanner is a mark stretched between two points in the music: slurs first, later hairpins, ottava lines, pedal markings and trill lines. Ties are not spanners: a tie belongs to one note and always goes to the same pitch in the very next event.
+
+- **Record.** A spanner has its own ID, a kind, and two ends. Each end is an event, optionally narrowed to one note of it. A slur over a bassoon line names events; a slur over the top of a chord progression on piano names the top notes, so the slur is drawn over the melody and not around the whole chords. This matches MusicXML, where slur ends sit on individual notes.
+- **Between is derived, not stored.** The spanner covers everything on its staff from the start end to the stop end in time. Notes inserted or deleted inside it need no update.
+- **Ends may be in different voices** of a staff, or on different staves of the same part (a slur from the right hand into the left). Not across parts.
+- **Rules.** The start comes before the end; a slur covers at least two events. Deleting an end event moves that end to the nearest remaining event inside the slur, or removes the slur if fewer than two events remain. Removing an anchored note keeps the slur, anchored to the event. Slurs may nest and overlap.
+- **PTF.** `(` and `)` after an event's value mark event ends; after a note inside `< >`, note ends: `C5:4( D5:8 E5:8 F5:4)`, `<C4 E4 G4(>:4 <D4 F4 A4>:4 <E4 G4 C5)>:2`. Without IDs, parentheses on one staff pair like brackets; with IDs both ends carry the spanner's ID, which also handles overlaps. The exact syntax is settled when slurs are built.
+
 ---
 
 ## 4. Commands
@@ -322,7 +332,7 @@ Done so far: model, IDs, commands and schema, validation, transactions, undo, pr
 1. **Applying PTF chunks:** replace some bars of some staves and voices in an existing score, as one transaction run as a preview, with echoes checked against the score.
 2. **Verbal descriptions and navigation,** including the caret for fast entry.
 3. **CLI** to load, run commands, print and save.
-4. **Clef changes** anywhere in a staff, including mid-bar (a bassoon moving into tenor clef), written inline in PTF.
+4. **Clef changes** anywhere in a staff, including mid-bar (a bassoon moving into tenor clef), written inline in PTF; and **slurs**, the first spanner kind (§3.7).
 5. **Insert and delete time:** add or remove time at a position in one voice or all staves, pushing later music along and re-flowing it with the rebarring engine. Needed for insert mode in fast entry (§4.5).
 
 **M2: Theory and AI.** The theory engine; MusicXML import and export and MIDI export; the provider trait with Anthropic and OpenAI adapters; the feature registry; harmonic analysis; harmonic generation; part and full-score generation; suggest a few measures; and the MCP server. All of it can be used from the CLI.
