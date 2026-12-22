@@ -29,6 +29,8 @@ fn transaction_schema_includes_every_command() {
         "tie",
         "untie",
         "remove_voice",
+        "create_tuplet",
+        "remove_tuplet",
     ] {
         assert!(
             schema.contains(&format!("\"{name}\"")),

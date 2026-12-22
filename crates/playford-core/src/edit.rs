@@ -13,7 +13,7 @@ use crate::error::{CommandError, ErrorCode};
 use crate::fraction::Fraction;
 use crate::ids::*;
 use crate::model::*;
-use crate::resolve::{Resolved, describe_position};
+use crate::resolve::{Resolved, describe_position, format_beat};
 use crate::values::*;
 
 /// An event's place in a voice.
@@ -151,10 +151,127 @@ pub(crate) fn fill_with_rests(
     rebuild_voice(score, ids, staff, measure, 1, Vec::new(), bar)
 }
 
-/// Places `event` at `at`, replacing rests in its span. If the event already exists in
-/// this voice (a duration change), it is moved rather than duplicated. Pitched events in
-/// the way cause an error unless `overwrite` is set; with `overwrite`, an event that
-/// starts before `at` is shortened and the rest are replaced.
+/// What clearing a span decided: events to keep (with their starts), events to drop,
+/// and events to shorten.
+#[derive(Default)]
+struct Clearing {
+    kept: Vec<(Fraction, EventId)>,
+    drop: Vec<EventId>,
+    shorten: Vec<Event>,
+}
+
+/// Decides how to make room for the span `[ls, le)` among `items`, without changing anything.
+///
+/// Coordinates are the region's: offsets in the bar for a whole voice, or written
+/// offsets from the tuplet's start inside a tuplet (`inside`). In a whole voice, a
+/// tuplet is an obstacle that can only be replaced as a whole. `skip` is the event
+/// being placed, when it already exists (a duration change).
+fn clear_span(
+    score: &Score,
+    items: &[Slot],
+    (ls, le): (Fraction, Fraction),
+    overwrite: bool,
+    skip: EventId,
+    inside: Option<TupletId>,
+    describe: &dyn Fn(Fraction) -> String,
+) -> Result<Clearing, CommandError> {
+    let mut c = Clearing::default();
+    let mut hit_tuplets: Vec<TupletId> = Vec::new();
+    for s in items {
+        if s.id == skip {
+            continue;
+        }
+        if s.end <= ls || s.start >= le {
+            c.kept.push((s.start, s.id));
+            continue;
+        }
+        let other = &score.events[&s.id];
+        if inside.is_none()
+            && let Some(t) = other.tuplet
+        {
+            if !overwrite {
+                let pos = describe(s.start);
+                return Err(CommandError::new(
+                    ErrorCode::Occupied,
+                    format!("a tuplet at {pos} is in the way"),
+                )
+                .at(t)
+                .position(pos)
+                .hint("remove it with remove_tuplet, or set overwrite to replace it"));
+            }
+            if !hit_tuplets.contains(&t) {
+                hit_tuplets.push(t);
+            }
+            c.drop.push(s.id);
+            continue;
+        }
+        if other.is_rest() {
+            c.drop.push(s.id);
+            continue;
+        }
+        let other_pos = describe(s.start);
+        if !overwrite {
+            return Err(CommandError::new(
+                ErrorCode::Occupied,
+                format!("a note at {other_pos} is in the way"),
+            )
+            .at(s.id)
+            .position(other_pos)
+            .hint("use a shorter value, remove that note first, or set overwrite to replace it"));
+        }
+        if s.start < ls {
+            let head = ls - s.start;
+            let value = NoteValue::from_length(head).ok_or_else(|| {
+                CommandError::new(
+                    ErrorCode::Unsupported,
+                    format!(
+                        "the note at {other_pos} would have to be cut to {head}, which is not a single note value"
+                    ),
+                )
+                .at(s.id)
+                .hint("start the new note where the old one can be cut to a plain or dotted value")
+            })?;
+            let mut cut = other.clone();
+            cut.value = value;
+            c.shorten.push(cut);
+            c.kept.push((s.start, s.id));
+        } else {
+            c.drop.push(s.id);
+        }
+    }
+    // A tuplet can only be replaced as a whole.
+    for t in hit_tuplets {
+        let members = items
+            .iter()
+            .filter(|s| score.events[&s.id].tuplet == Some(t));
+        if let Some(cut) = members.clone().find(|s| s.start < ls || s.end > le) {
+            let pos = describe(members.map(|s| s.start).min().unwrap_or(cut.start));
+            return Err(CommandError::new(
+                ErrorCode::Unsupported,
+                format!("this would cut through the tuplet at {pos}"),
+            )
+            .at(t)
+            .position(pos)
+            .hint("remove the tuplet with remove_tuplet first, or cover all of it"));
+        }
+    }
+    Ok(c)
+}
+
+fn apply_clearing(score: &mut Score, c: &Clearing) {
+    for id in &c.drop {
+        score.drop_event(*id);
+    }
+    for ev in &c.shorten {
+        score.update_event(ev.clone());
+    }
+}
+
+/// Places `event` at `at`, replacing rests in its span. If the event already exists (a
+/// duration change), it is moved rather than duplicated. When `at` falls inside a
+/// tuplet, the event is written into the tuplet. Notes in the way cause an error unless
+/// `overwrite` is set; with `overwrite`, an event that starts before `at` is shortened
+/// and the rest are replaced.
 pub(crate) fn place(
     score: &mut Score,
     ids: &mut IdAllocator,
@@ -162,8 +279,32 @@ pub(crate) fn place(
     event: Event,
     overwrite: bool,
 ) -> Result<(), CommandError> {
+    let tuplet = slots(score, at.staff, at.measure, at.voice)
+        .into_iter()
+        .find(|s| s.start <= at.offset && at.offset < s.end)
+        .and_then(|s| score.events[&s.id].tuplet);
+    match tuplet {
+        Some(t) => place_in_tuplet(score, ids, at, event, overwrite, t),
+        None => {
+            let len = event.value.length();
+            let what = format!("a {}", event.value.describe());
+            place_block(score, ids, at, vec![event], len, &what, overwrite)
+        }
+    }
+}
+
+/// Places consecutive events (`len` long in all, in bar time) at `at` in a whole voice.
+/// Tuplet members in `block` need their tuplet record in place already.
+pub(crate) fn place_block(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    at: &Resolved,
+    block: Vec<Event>,
+    len: Fraction,
+    what: &str,
+    overwrite: bool,
+) -> Result<(), CommandError> {
     let bar = score.measure_length(at.measure_index);
-    let len = event.value.length();
     let end = at.offset + len;
     let here = describe_position(score, at.measure_index, at.offset);
     if end > bar {
@@ -171,10 +312,9 @@ pub(crate) fn place(
         return Err(CommandError::new(
             ErrorCode::CrossesBarline,
             format!(
-                "a {} needs {len} but bar {} has only {left} left from beat {}",
-                event.value.describe(),
+                "{what} needs {len} but bar {} has only {left} left from beat {}",
                 score.measure_number(at.measure_index),
-                crate::resolve::format_beat(score, at.measure_index, at.offset),
+                format_beat(score, at.measure_index, at.offset),
             ),
         )
         .at(at.measure)
@@ -190,73 +330,169 @@ pub(crate) fn place(
         }));
     }
 
-    let mut kept = Vec::new();
-    let mut to_drop = Vec::new();
-    let mut shortened = Vec::new();
-    for slot in slots(score, at.staff, at.measure, at.voice) {
-        if slot.id == event.id {
-            continue;
-        }
-        if slot.end <= at.offset || slot.start >= end {
-            kept.push((slot.start, slot.id));
-            continue;
-        }
-        let other = &score.events[&slot.id];
-        if other.tuplet.is_some() {
-            return Err(CommandError::new(
-                ErrorCode::Unsupported,
-                "editing inside tuplets is not supported yet",
-            )
-            .at(slot.id)
-            .position(here));
-        }
-        if other.is_rest() {
-            to_drop.push(slot.id);
-            continue;
-        }
-        let other_pos = describe_position(score, at.measure_index, slot.start);
-        if !overwrite {
-            return Err(CommandError::new(
-                ErrorCode::Occupied,
-                format!("a note at {other_pos} is in the way"),
-            )
-            .at(slot.id)
-            .position(other_pos)
-            .hint("use a shorter value, remove that note first, or set overwrite to replace it"));
-        }
-        if slot.start < at.offset {
-            let head = at.offset - slot.start;
-            let value = NoteValue::from_length(head).ok_or_else(|| {
-                CommandError::new(
-                    ErrorCode::Unsupported,
-                    format!("the note at {other_pos} would have to be cut to {head}, which is not a single note value"),
-                )
-                .at(slot.id)
-                .hint("start the new note where the old one can be cut to a plain or dotted value")
-            })?;
-            let mut cut = other.clone();
-            cut.value = value;
-            shortened.push(cut);
-            kept.push((slot.start, slot.id));
-        } else {
-            to_drop.push(slot.id);
-        }
+    // Outside a tuplet, only positions on the plain note-value grid can be reached.
+    let grid = BaseValue::OneHundredTwentyEighth.length();
+    if !at.offset.is_multiple_of(grid) {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            format!("{here} can only be reached inside a tuplet"),
+        )
+        .position(here)
+        .hint("create a tuplet there first with create_tuplet, then write into it"));
     }
-
-    for id in to_drop {
-        score.drop_event(id);
-    }
-    for ev in shortened {
-        score.update_event(ev);
-    }
+    let items = slots(score, at.staff, at.measure, at.voice);
+    let skip = block[0].id;
+    let mi = at.measure_index;
+    let c = clear_span(
+        score,
+        &items,
+        (at.offset, end),
+        overwrite,
+        skip,
+        None,
+        &|p| describe_position(score, mi, p),
+    )?;
+    apply_clearing(score, &c);
     let loc = EventLoc {
         staff: at.staff,
         measure: at.measure,
         voice: at.voice,
     };
-    kept.push((at.offset, event.id));
-    score.put_event(event, loc);
+    let mut kept = c.kept;
+    let mut pos = at.offset;
+    for ev in block {
+        kept.push((pos, ev.id));
+        pos += score.event_duration(&ev);
+        score.put_event(ev, loc);
+    }
     rebuild_voice(score, ids, at.staff, at.measure, at.voice, kept, bar)
+}
+
+/// Places `event` inside tuplet `t`. Offsets inside a tuplet are written lengths from
+/// its start, so a triplet of eighths has room for three eighths.
+fn place_in_tuplet(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    at: &Resolved,
+    mut event: Event,
+    overwrite: bool,
+    t: TupletId,
+) -> Result<(), CommandError> {
+    let tup = score.tuplets[&t].clone();
+    let members: Vec<Slot> = slots(score, at.staff, at.measure, at.voice)
+        .into_iter()
+        .filter(|s| tup.events.contains(&s.id))
+        .collect();
+    let tstart = members[0].start;
+    let scale = tup.ratio();
+    let total = tup.written_length();
+    let to_local = |p: Fraction| (p - tstart) / scale;
+    let items: Vec<Slot> = members
+        .iter()
+        .map(|s| Slot {
+            start: to_local(s.start),
+            end: to_local(s.end),
+            id: s.id,
+        })
+        .collect();
+    let ls = to_local(at.offset);
+    let le = ls + event.value.length();
+    let mi = at.measure_index;
+    if le > total {
+        let left = total - ls;
+        return Err(CommandError::new(
+            ErrorCode::CrossesTuplet,
+            format!(
+                "a {} does not fit: the {}:{} tuplet has only {left} (written) left from here",
+                event.value.describe(),
+                tup.actual,
+                tup.normal
+            ),
+        )
+        .at(t)
+        .position(describe_position(score, mi, at.offset))
+        .hint(match NoteValue::from_length(left) {
+            Some(v) => format!("use a {} or shorter inside the tuplet", v.describe()),
+            None => "use a shorter value inside the tuplet".to_string(),
+        }));
+    }
+    let c = clear_span(
+        score,
+        &items,
+        (ls, le),
+        overwrite,
+        event.id,
+        Some(t),
+        &|p| describe_position(score, mi, tstart + p * scale),
+    )?;
+    let voice = score
+        .voice(at.staff, at.measure, at.voice)
+        .cloned()
+        .unwrap_or_default();
+    let first_index = voice
+        .index_of(&tup.events[0])
+        .expect("tuplet is in its voice");
+    apply_clearing(score, &c);
+
+    let loc = EventLoc {
+        staff: at.staff,
+        measure: at.measure,
+        voice: at.voice,
+    };
+    event.tuplet = Some(t);
+    let mut kept = c.kept;
+    kept.push((ls, event.id));
+    score.put_event(event, loc);
+    kept.sort_by_key(|(start, _)| *start);
+
+    // Rebuild the members, filling gaps with rests that belong to the tuplet.
+    let mut order = Vector::new();
+    let mut pos = Fraction::ZERO;
+    let mut fill =
+        |score: &mut Score, order: &mut Vector<EventId>, from: Fraction, to: Fraction| {
+            for v in rest_values(from, to - from, total)? {
+                let mut r = rest(ids, v);
+                r.tuplet = Some(t);
+                order.push_back(r.id);
+                score.put_event(r, loc);
+            }
+            Ok::<(), CommandError>(())
+        };
+    for (start, id) in kept {
+        if start < pos {
+            return Err(CommandError::new(
+                ErrorCode::Internal,
+                format!("events overlap in tuplet {t}"),
+            ));
+        }
+        if start > pos {
+            fill(score, &mut order, pos, start)?;
+        }
+        order.push_back(id);
+        pos = start + score.events[&id].value.length();
+    }
+    if pos < total {
+        fill(score, &mut order, pos, total)?;
+    }
+
+    // Splice the new members over the old ones.
+    let mut new_voice = voice.clone();
+    let tail = new_voice.split_off(first_index + tup.events.len());
+    new_voice.truncate(first_index);
+    new_voice.append(order.clone());
+    new_voice.append(tail);
+    score
+        .staff_measure_mut(at.staff, at.measure)
+        .voices
+        .insert(at.voice, new_voice);
+    score.tuplets.insert(
+        t,
+        Tuplet {
+            events: order,
+            ..tup
+        },
+    );
+    Ok(())
 }
 
 /// Brings every voice of a measure to `new_len` after its length changed. Material

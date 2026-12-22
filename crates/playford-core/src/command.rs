@@ -104,6 +104,23 @@ pub enum NoteRef {
     },
 }
 
+/// A tuplet, by ID or by one of its events.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum TupletRef {
+    Tuplet {
+        tuplet: TupletId,
+    },
+    /// The tuplet this event belongs to.
+    Event {
+        event: EventId,
+    },
+    /// The tuplet containing the event that starts at this position.
+    Position {
+        position: Position,
+    },
+}
+
 /// Where to write a new event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -217,6 +234,21 @@ pub enum Command {
     Tie { note: NoteRef },
     /// Remove the tie starting at a note.
     Untie { note: NoteRef },
+    /// Create a tuplet of rests: `actual` units in the time of `normal` units (a triplet
+    /// of eighths is actual 3, normal 2, unit eighth). It replaces the rests where it
+    /// goes. Write into it with write_event at positions inside it. Returns the tuplet
+    /// and event IDs.
+    CreateTuplet {
+        at: InsertPoint,
+        actual: u8,
+        normal: u8,
+        unit: NoteValue,
+        /// Replace notes in the way instead of failing.
+        #[serde(default, skip_serializing_if = "is_false")]
+        overwrite: bool,
+    },
+    /// Remove a tuplet and everything in it, leaving rests.
+    RemoveTuplet { tuplet: TupletRef },
     /// Remove voice 2, 3 or 4 from one staff in one measure.
     RemoveVoice {
         staff: StaffRef,
@@ -245,6 +277,8 @@ impl Command {
             Command::DeleteEvent { .. } => "delete_event",
             Command::Tie { .. } => "tie",
             Command::Untie { .. } => "untie",
+            Command::CreateTuplet { .. } => "create_tuplet",
+            Command::RemoveTuplet { .. } => "remove_tuplet",
             Command::RemoveVoice { .. } => "remove_voice",
         }
     }

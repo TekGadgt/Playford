@@ -11,6 +11,7 @@ enum Op {
         measure: usize,
         voice: u8,
         step: i64,
+        triplet_grid: bool,
         value: (usize, u8),
         pitches: Vec<(usize, i8, i8)>,
         overwrite: bool,
@@ -73,9 +74,22 @@ enum Op {
         measure: usize,
         voice: u8,
     },
+    CreateTuplet {
+        staff: usize,
+        measure: usize,
+        step: i64,
+        kind: usize,
+        overwrite: bool,
+    },
+    RemoveTuplet {
+        pick: usize,
+    },
     Undo,
     Redo,
 }
+
+/// (actual, normal, unit index into BaseValue::ALL)
+const TUPLET_KINDS: [(u8, u8, usize); 4] = [(3, 2, 4), (3, 2, 3), (5, 4, 5), (6, 4, 5)];
 
 fn value_strategy() -> impl Strategy<Value = (usize, u8)> {
     // Whole to 32nd, up to two dots.
@@ -88,10 +102,14 @@ fn pitch_strategy() -> impl Strategy<Value = (usize, i8, i8)> {
 
 fn op_strategy() -> impl Strategy<Value = Op> {
     prop_oneof![
-        6 => (any::<usize>(), any::<usize>(), 1u8..=2, 0i64..32, value_strategy(),
+        6 => (any::<usize>(), any::<usize>(), 1u8..=2, 0i64..32, any::<bool>(), value_strategy(),
               prop::collection::vec(pitch_strategy(), 0..3), any::<bool>())
-            .prop_map(|(staff, measure, voice, step, value, pitches, overwrite)|
-                Op::Write { staff, measure, voice, step, value, pitches, overwrite }),
+            .prop_map(|(staff, measure, voice, step, triplet_grid, value, pitches, overwrite)|
+                Op::Write { staff, measure, voice, step, triplet_grid, value, pitches, overwrite }),
+        2 => (any::<usize>(), any::<usize>(), 0i64..16, 0usize..TUPLET_KINDS.len(), any::<bool>())
+            .prop_map(|(staff, measure, step, kind, overwrite)|
+                Op::CreateTuplet { staff, measure, step, kind, overwrite }),
+        1 => any::<usize>().prop_map(|pick| Op::RemoveTuplet { pick }),
         2 => (any::<usize>(), value_strategy(), any::<bool>())
             .prop_map(|(pick, value, overwrite)| Op::SetDuration { pick, value, overwrite }),
         2 => (any::<usize>(), pitch_strategy()).prop_map(|(pick, pitch)| Op::SetPitch { pick, pitch }),
@@ -194,6 +212,43 @@ fn to_transaction(score: &Score, op: &Op) -> Option<Transaction> {
     to_command(score, op).map(Transaction::single)
 }
 
+/// A position JSON value for a picked staff and measure, at `offset` (wrapped to 0
+/// if past the end of the bar), as beats.
+fn position_json(
+    score: &Score,
+    staff: usize,
+    measure: usize,
+    voice: u8,
+    offset: Fraction,
+) -> Option<serde_json::Value> {
+    let staves: Vec<StaffId> = score.staves().map(|s| s.id).collect();
+    let st = pick(&staves, staff)?;
+    let n = score.measure_count();
+    if n == 0 {
+        return None;
+    }
+    let mi = measure % n;
+    let part = score.staff(st).unwrap().part;
+    let staff_no = score.part(part).unwrap().staves.index_of(&st).unwrap() + 1;
+    let offset = if offset >= score.measure_length(mi) {
+        Fraction::ZERO
+    } else {
+        offset
+    };
+    let beats = offset / score.time_signature_at(mi).beat_length() + Fraction::ONE;
+    let whole = beats.floor();
+    let frac = beats - Fraction::from_int(whole);
+    let beat = if frac.is_zero() {
+        whole.to_string()
+    } else {
+        format!("{whole} {frac}")
+    };
+    Some(
+        serde_json::json!({"position": {"part": {"id": part}, "staff": staff_no, "voice": voice,
+        "measure": score.measure_number(mi), "beat": beat}}),
+    )
+}
+
 fn to_command(score: &Score, op: &Op) -> Option<Command> {
     use serde_json::json;
     let events = sorted_events(score);
@@ -205,39 +260,41 @@ fn to_command(score: &Score, op: &Op) -> Option<Command> {
             measure,
             voice,
             step,
+            triplet_grid,
             value,
             pitches,
             overwrite,
         } => {
-            let st = pick(&staves, *staff)?;
-            let n = score.measure_count();
-            if n == 0 {
-                return None;
-            }
-            let mi = measure % n;
-            let part = score.staff(st).unwrap().part;
-            let staff_no = score.part(part).unwrap().staves.index_of(&st).unwrap() + 1;
-            // Offsets on a 16th grid within the bar, written as beats.
-            let len = score.measure_length(mi);
-            let offset = Fraction::new(*step, 16);
-            let offset = if offset >= len {
-                Fraction::ZERO
+            // Offsets on a 16th grid, or a triplet-eighth grid to land inside triplets.
+            let offset = if *triplet_grid {
+                Fraction::new(*step, 12)
             } else {
-                offset
+                Fraction::new(*step, 16)
             };
-            let beats = offset / score.time_signature_at(mi).beat_length() + Fraction::ONE;
-            let whole = beats.floor();
-            let frac = beats - Fraction::from_int(whole);
-            let beat = if frac.is_zero() {
-                whole.to_string()
-            } else {
-                format!("{whole} {frac}")
-            };
+            let at = position_json(score, *staff, *measure, *voice, offset)?;
             let ps: Vec<String> = pitches.iter().map(|p| pitch(*p).to_string()).collect();
-            json!({"command": "write_event",
-                "at": {"position": {"part": {"id": part}, "staff": staff_no, "voice": voice,
-                    "measure": score.measure_number(mi), "beat": beat}},
-                "value": note_value(*value), "pitches": ps, "overwrite": overwrite})
+            json!({"command": "write_event", "at": at, "value": note_value(*value), "pitches": ps, "overwrite": overwrite})
+        }
+        Op::CreateTuplet {
+            staff,
+            measure,
+            step,
+            kind,
+            overwrite,
+        } => {
+            let (actual, normal, unit) = TUPLET_KINDS[*kind];
+            let at = position_json(score, *staff, *measure, 1, Fraction::new(*step, 16))?;
+            json!({"command": "create_tuplet", "at": at, "actual": actual, "normal": normal,
+                "unit": NoteValue::plain(BaseValue::ALL[unit]), "overwrite": overwrite})
+        }
+        Op::RemoveTuplet { pick: p } => {
+            let mut tuplets: Vec<TupletId> = events
+                .iter()
+                .filter_map(|e| score.event(*e).unwrap().tuplet)
+                .collect();
+            tuplets.sort();
+            tuplets.dedup();
+            json!({"command": "remove_tuplet", "tuplet": {"tuplet": pick(&tuplets, *p)?}})
         }
         Op::SetDuration {
             pick: p,

@@ -365,6 +365,21 @@ fn check_tuplets(c: &mut Checker) {
             c.fail(format!("tuplet {tid} has no events"), [AnyId::Tuplet(*tid)]);
             continue;
         }
+        let written: Fraction = t
+            .events
+            .iter()
+            .filter_map(|e| s.events.get(e))
+            .map(|ev| ev.value.length())
+            .sum();
+        if written != t.written_length() {
+            c.fail(
+                format!(
+                    "tuplet {tid} members add up to {written} written, not {}",
+                    t.written_length()
+                ),
+                [AnyId::Tuplet(*tid)],
+            );
+        }
         let first = t.events[0];
         let Some(loc) = s.event_loc(first) else {
             c.fail(

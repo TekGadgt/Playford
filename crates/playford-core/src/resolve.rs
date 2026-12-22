@@ -324,6 +324,34 @@ pub(crate) fn note(score: &Score, r: &NoteRef) -> Result<NoteId, CommandError> {
     }
 }
 
+pub(crate) fn tuplet(score: &Score, r: &TupletRef) -> Result<TupletId, CommandError> {
+    let member = match r {
+        TupletRef::Tuplet { tuplet } => {
+            return score
+                .tuplet(*tuplet)
+                .map(|t| t.id)
+                .ok_or_else(|| CommandError::not_found(format!("tuplet {tuplet}")));
+        }
+        TupletRef::Event { event } => *event,
+        TupletRef::Position { position: p } => {
+            let at = position(score, p)?;
+            event_covering(score, &at)
+                .map(|(e, _)| e)
+                .ok_or_else(|| CommandError::not_found("an event at that position"))?
+        }
+    };
+    let ev = score
+        .event(member)
+        .ok_or_else(|| CommandError::not_found(format!("event {member}")))?;
+    ev.tuplet.ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::NotFound,
+            format!("event {member} is not in a tuplet"),
+        )
+        .at(member)
+    })
+}
+
 /// Resolves where to write a new event.
 pub(crate) fn insert_point(score: &Score, r: &InsertPoint) -> Result<Resolved, CommandError> {
     match r {

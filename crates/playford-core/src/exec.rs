@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use imbl::Vector;
 
 use crate::command::*;
-use crate::edit::{fill_with_rests, place, prune_ties, resize_measure};
+use crate::edit::{self, fill_with_rests, place, place_block, prune_ties, resize_measure};
 use crate::error::{CommandError, ErrorCode};
 use crate::fraction::Fraction;
 use crate::ids::*;
@@ -105,6 +105,18 @@ pub(crate) fn execute(
         Command::Untie { note } => {
             let id = resolve::note(score, note)?;
             modify_note(score, id, |n| n.tie_to = None);
+            Vec::new()
+        }
+        Command::CreateTuplet {
+            at,
+            actual,
+            normal,
+            unit,
+            overwrite,
+        } => create_tuplet(score, ids, at, *actual, *normal, *unit, *overwrite)?,
+        Command::RemoveTuplet { tuplet } => {
+            let t = resolve::tuplet(score, tuplet)?;
+            remove_tuplet(score, ids, t)?;
             Vec::new()
         }
         Command::RemoveVoice {
@@ -493,13 +505,6 @@ fn set_duration(
     check_value(value)?;
     let id = resolve::event(score, event)?;
     let ev = score.events[&id].clone();
-    if ev.tuplet.is_some() {
-        return Err(CommandError::new(
-            ErrorCode::Unsupported,
-            "changing durations inside tuplets is not supported yet",
-        )
-        .at(id));
-    }
     let loc = score.event_loc(id).expect("event is placed");
     let at = resolve::Resolved {
         staff: loc.staff,
@@ -636,6 +641,86 @@ fn tie(score: &mut Score, note: &NoteRef) -> Result<(), CommandError> {
         })?;
     modify_note(score, id, |n| n.tie_to = Some(target));
     Ok(())
+}
+
+/// Largest number accepted on either side of a tuplet ratio.
+const MAX_TUPLET_NUMBER: u8 = 32;
+
+fn create_tuplet(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    at: &InsertPoint,
+    actual: u8,
+    normal: u8,
+    unit: NoteValue,
+    overwrite: bool,
+) -> Result<Vec<AnyId>, CommandError> {
+    check_value(unit)?;
+    if !(2..=MAX_TUPLET_NUMBER).contains(&actual)
+        || !(1..=MAX_TUPLET_NUMBER).contains(&normal)
+        || actual == normal
+    {
+        return Err(CommandError::invalid(format!(
+            "a {actual}:{normal} tuplet is not allowed; actual must be 2 to {MAX_TUPLET_NUMBER}, normal 1 to {MAX_TUPLET_NUMBER}, and they must differ"
+        ))
+        .hint("a triplet of eighths is actual 3, normal 2, unit eighth"));
+    }
+    let at = resolve::insert_point(score, at)?;
+    if let Some((e, _)) = resolve::event_covering(score, &at)
+        && score.events[&e].tuplet.is_some()
+    {
+        return Err(CommandError::new(
+            ErrorCode::Unsupported,
+            "tuplets inside tuplets are not supported yet",
+        )
+        .at(e)
+        .position(describe_position(score, at.measure_index, at.offset)));
+    }
+    let tid = ids.tuplet();
+    let members: Vec<Event> = (0..actual)
+        .map(|_| {
+            let mut r = edit::rest(ids, unit);
+            r.tuplet = Some(tid);
+            r
+        })
+        .collect();
+    let tuplet = Tuplet {
+        id: tid,
+        actual,
+        normal,
+        unit,
+        events: members.iter().map(|e| e.id).collect(),
+    };
+    let len = tuplet.sounding_length();
+    let mut created = vec![AnyId::Tuplet(tid)];
+    created.extend(members.iter().map(|e| AnyId::Event(e.id)));
+    score.tuplets.insert(tid, tuplet);
+    let what = format!("a {actual}:{normal} tuplet of {}s", unit.describe());
+    place_block(score, ids, &at, members, len, &what, overwrite)?;
+    Ok(created)
+}
+
+fn remove_tuplet(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    t: TupletId,
+) -> Result<(), CommandError> {
+    let tup = score.tuplets[&t].clone();
+    let loc = score
+        .event_loc(tup.events[0])
+        .expect("tuplet members are placed");
+    let kept: Vec<(Fraction, EventId)> = edit::slots(score, loc.staff, loc.measure, loc.voice)
+        .into_iter()
+        .filter(|s| !tup.events.contains(&s.id))
+        .map(|s| (s.start, s.id))
+        .collect();
+    for e in &tup.events {
+        score.drop_event(*e);
+    }
+    score.tuplets.remove(&t);
+    let index = score.measure_index(loc.measure).expect("measure exists");
+    let bar = score.measure_length(index);
+    edit::rebuild_voice(score, ids, loc.staff, loc.measure, loc.voice, kept, bar)
 }
 
 fn remove_voice(

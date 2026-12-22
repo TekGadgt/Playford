@@ -115,7 +115,10 @@ pub struct Tuplet {
     pub id: TupletId,
     pub actual: u8,
     pub normal: u8,
-    /// Member events, contiguous and in order in one voice.
+    /// The value the ratio counts in: a triplet of eighths is 3:2 in eighths.
+    pub unit: NoteValue,
+    /// Member events, contiguous and in order in one voice. Their written values add
+    /// up to `actual` units.
     pub events: Vector<EventId>,
 }
 
@@ -123,6 +126,16 @@ impl Tuplet {
     /// Factor applied to written lengths of member events.
     pub fn ratio(&self) -> Fraction {
         Fraction::new(self.normal as i64, self.actual as i64)
+    }
+
+    /// Total written length of the members: `actual` units.
+    pub fn written_length(&self) -> Fraction {
+        self.unit.length() * Fraction::from_int(self.actual as i64)
+    }
+
+    /// Time the tuplet takes in the bar: `normal` units.
+    pub fn sounding_length(&self) -> Fraction {
+        self.unit.length() * Fraction::from_int(self.normal as i64)
     }
 }
 

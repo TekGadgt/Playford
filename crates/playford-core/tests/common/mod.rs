@@ -51,7 +51,7 @@ fn short_value(v: NoteValue) -> String {
     format!("{base}{}", ".".repeat(v.dots as usize))
 }
 
-/// One voice as text, e.g. "r:q C4:q C4+E4:h". A `~` marks a tie.
+/// One voice as text, e.g. "r:q C4:q C4+E4:h". A `~` marks a tie and a `t` a tuplet member.
 pub fn voice_text(score: &Score, part: &str, bar: i64, voice: u8) -> String {
     let p = score.parts().find(|p| p.name == part).expect("part");
     let mi = score.measure_index_for_number(bar).expect("bar");
@@ -71,7 +71,8 @@ pub fn voice_text(score: &Score, part: &str, bar: i64, voice: u8) -> String {
                     .collect::<Vec<_>>()
                     .join("+")
             };
-            format!("{pitches}:{}", short_value(ev.value))
+            let t = if ev.tuplet.is_some() { "t" } else { "" };
+            format!("{pitches}:{}{t}", short_value(ev.value))
         })
         .collect::<Vec<_>>()
         .join(" ")

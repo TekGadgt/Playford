@@ -19,7 +19,7 @@ mod values;
 
 pub use command::{
     Command, CommandOutput, EventRef, InsertPoint, MeasureRef, NoteRef, PartRef, Position,
-    StaffRef, Transaction, command_schema, transaction_schema,
+    StaffRef, Transaction, TupletRef, command_schema, transaction_schema,
 };
 pub use document::{Applied, Document, Preview, PreviewId};
 pub use error::{CommandError, ErrorCode};

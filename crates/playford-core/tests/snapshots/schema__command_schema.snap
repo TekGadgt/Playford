@@ -520,6 +520,52 @@ expression: command_schema()
         "chromatic"
       ],
       "type": "object"
+    },
+    "TupletId": {
+      "description": "A tuplet group.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "TupletRef": {
+      "anyOf": [
+        {
+          "properties": {
+            "tuplet": {
+              "$ref": "#/$defs/TupletId"
+            }
+          },
+          "required": [
+            "tuplet"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The tuplet this event belongs to.",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/EventId"
+            }
+          },
+          "required": [
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The tuplet containing the event that starts at this position.",
+          "properties": {
+            "position": {
+              "$ref": "#/$defs/Position"
+            }
+          },
+          "required": [
+            "position"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A tuplet, by ID or by one of its events."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -903,6 +949,62 @@ expression: command_schema()
       "required": [
         "command",
         "note"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Create a tuplet of rests: `actual` units in the time of `normal` units (a triplet\nof eighths is actual 3, normal 2, unit eighth). It replaces the rests where it\ngoes. Write into it with write_event at positions inside it. Returns the tuplet\nand event IDs.",
+      "properties": {
+        "actual": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "at": {
+          "$ref": "#/$defs/InsertPoint"
+        },
+        "command": {
+          "const": "create_tuplet",
+          "type": "string"
+        },
+        "normal": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overwrite": {
+          "description": "Replace notes in the way instead of failing.",
+          "type": "boolean"
+        },
+        "unit": {
+          "$ref": "#/$defs/NoteValue"
+        }
+      },
+      "required": [
+        "command",
+        "at",
+        "actual",
+        "normal",
+        "unit"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remove a tuplet and everything in it, leaving rests.",
+      "properties": {
+        "command": {
+          "const": "remove_tuplet",
+          "type": "string"
+        },
+        "tuplet": {
+          "$ref": "#/$defs/TupletRef"
+        }
+      },
+      "required": [
+        "command",
+        "tuplet"
       ],
       "type": "object"
     },

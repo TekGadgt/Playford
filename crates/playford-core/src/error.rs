@@ -24,6 +24,8 @@ pub enum ErrorCode {
     Occupied,
     /// The event would extend past the end of the bar.
     CrossesBarline,
+    /// The event would extend past the end of the tuplet it is written in.
+    CrossesTuplet,
     /// The operation is valid music but not supported yet.
     Unsupported,
     /// The name or object conflicts with an existing one.
