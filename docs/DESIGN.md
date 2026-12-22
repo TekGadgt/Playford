@@ -1,0 +1,339 @@
+# Playford: Design
+
+Playford is an open-source desktop notation editor (scorewriter) written in Rust. AI analysis, AI generation and accessibility are core features, not add-ons. It is also a complete editor for people who want to write most of their music by hand.
+
+The guiding rule: **the human editor and AI agents use the same core, through the same API.** Anything a person can do with the mouse, keyboard or voice, an AI can do through the same commands, and the reverse.
+
+Status: M1 in progress. Done: model, stable IDs, command enum and schema, validation, transactions, undo and previews. Not yet supported: rebarring bars that contain notes, and creating or editing tuplets (the model holds them). Last updated 2026-12-22.
+
+---
+
+## 1. Decisions so far
+
+| Topic | Decision |
+|---|---|
+| Language | Rust |
+| License | Open source; **license not yet chosen** (see §11) |
+| Platforms | Native desktop only. No Electron, Tauri or other webview wrapper. |
+| Interop | No Smoosic compatibility needed. MusicXML and MIDI cover interchange. |
+| AI providers | Anthropic and OpenAI first, through a provider adapter trait; other providers added later as adapters. |
+| Sequencing | Core and AI come first. GUI editing, rendering and playback come after milestone 2. |
+| Events | One pitched event type with one or more notes, instead of separate Note and Chord types (see §3.1). |
+| AI features | Modular: each feature is a plug-in built from shared pipeline stages (see §7.1). |
+
+---
+
+## 2. Core principles
+
+1. **Every change is a command.** Examples: `set_duration`, `transpose_range`, `add_part`. Mouse, keyboard, voice and AI all issue the same commands. Nothing changes the score any other way.
+2. **Every musical object has a stable ID.** Notes, chords, rests, measures, parts and annotations each get one. Analysis results, selection, screen-reader focus and AI edits all point to the same IDs.
+3. **Commands leave the score valid or fail with a reason.** Bars always add up. A failed command returns a structured error that a human can read and a model can act on, and the score is untouched.
+4. **Undo is built in from the start.** An AI edit is applied as a preview that the user accepts or rejects. Accepting it counts as one undo step.
+5. **The core has no UI.** Everything can be tested from the command line. The GUI toolkit is a later, replaceable choice.
+
+---
+
+## 3. Data model
+
+### 3.1 Structure
+
+```
+Score
+ ├─ metadata (title, composer, …)
+ ├─ Parts[]            (instrument, transposition, range)
+ │   └─ Staves[]
+ │       └─ Measures[] (shared measure grid across the score)
+ │           └─ Voices[]
+ │               └─ Events[]  (Rest | Pitched), each with a stable ID
+ │                   └─ Notes[]  (Pitched only: 1 or more, each with its own stable ID)
+ ├─ Global timeline    (time signatures, key signatures, tempo, rehearsal marks)
+ └─ Annotation layers  (harmony layer, analysis results, comments), attached by ID or time span
+```
+
+A single note and a chord are the same type: a **pitched event** holding one or more notes. Duration, tuplet, stem, articulations and beaming belong to the event. Pitch, tie, accidental and notehead belong to each note. Adding a pitch to a note, or removing one from a chord, never replaces the event, so IDs held by analysis, ties, selection and AI edits stay valid. Removing the last note of an event turns it into a rest.
+
+The meaning of the music (the semantic model) is stored separately from where things appear on the page (the layout model). Analysis and AI only ever look at the semantic model.
+
+### 3.2 Pitch
+
+Pitch is stored as a **spelled pitch**: step (A–G), alteration (with room for double sharps and flats, and microtones later) and octave. It is never stored as a MIDI number. Spelling carries harmonic meaning: an augmented sixth and a dominant seventh can sound the same on a keyboard but are different chords. MIDI numbers are computed from the spelled pitch when needed.
+
+### 3.3 Duration and time
+
+Durations and positions are **exact fractions**, such as `3/8` or `1/12` for a triplet eighth note. Floats are never used. Tuplets are stored explicitly, both as the ratio and as the group they belong to. "Does this bar add up?" is then an exact check.
+
+### 3.4 Stable IDs
+
+IDs are opaque `u64` newtypes issued by a per-score counter and saved in the file. An ID is never reused within a score. Commands that create objects return the new IDs.
+
+### 3.5 Bar validity without painful entry
+
+The rule is that **empty space in a bar is rests**. Entering a note replaces part of a rest, and deleting a note leaves a rest behind. Every bar is therefore always full. The exceptions are explicit and marked on the measure:
+
+- pickup bars (anacrusis)
+- cadenzas or free-time bars
+- deliberately irregular bars
+
+The validator checks every invariant after each transaction. Property tests run random command sequences and assert that the score never ends up invalid.
+
+---
+
+## 4. Commands
+
+### 4.1 Commands are data
+
+Commands form one serializable Rust enum (`serde`). From that enum, `schemars` generates a JSON Schema, and that schema **is** the set of AI tool definitions. Because the UI and the AI use the same list, they cannot drift apart.
+
+### 4.2 Addressing
+
+A command can refer to notes in two ways:
+
+- **by ID**, which is what the UI and screen reader use
+- **by musical position**, such as `{part: "Violin I", measure: 12, beat: "3"}`, which is what a model naturally writes
+
+Positions are resolved to IDs before the command runs. If a position is ambiguous or out of range, the command fails with an error explaining why.
+
+Event and note IDs are interchangeable where the meaning is clear. A pitch command given the event ID of a one-note event acts on that note; given the event ID of a chord, it fails and asks for a note ID or pitch. A duration command given a note ID acts on the note's event.
+
+### 4.3 Errors
+
+A command either succeeds or returns a structured error with these fields:
+
+- `code`, for code that reacts to the error
+- `message`, a plain-language explanation
+- `location`, the IDs or musical position involved
+- `hint`, optional, for example "bar 12 has 1/8 left; use a shorter duration or split the note"
+
+These errors go back to the model as-is during AI repair loops (see §7).
+
+### 4.4 Transactions, undo and preview
+
+- A **transaction** is a list of commands that succeeds or fails as a whole.
+- The score is built from persistent data structures (for example the `im` crate), so taking a snapshot costs almost nothing. Undo and redo keep a stack of snapshots. No inverse commands are needed.
+- Lengthening a note may only consume following rests by default; if notes are in the way the command fails with a hint. An `overwrite` flag gives the usual scorewriter behaviour of replacing them.
+- An **AI preview** runs a transaction on a forked snapshot. The core computes a semantic diff between the current score and the fork: notes added, removed or changed, by ID. The UI shows the diff, and screen readers announce it. Accepting the preview swaps the fork in as one undo step. Rejecting it throws the fork away.
+- Several **candidate previews** can be open against the same score at once, for features that offer alternatives (§7.4). Accepting one discards the others. A preview whose base score has changed since it was made is out of date and cannot be accepted.
+
+### 4.5 Fast note entry (editor, M3)
+
+The editor will have a keyboard-driven entry mode for fast writing, comparable to the caret-based "speedy" and chord-input modes found in established scorewriters:
+
+- A **caret** sits at a position (staff, voice, offset). The user picks a value with a key, then types letter names (A–G) or plays a MIDI keyboard. Each note is written at the caret, and the caret moves on by the note's length, crossing bar lines.
+- The octave is the one nearest the previous note, with keys to shift it up or down.
+- **Chord mode** adds pitches to the event just written instead of moving on: by letter, by MIDI key, or by interval ("add a third above").
+- Single keys for accidentals, dots, ties, rests, tuplets and voice changes. A setting picks **overwrite** (the default) or **insert**, which pushes later music along and re-flows it into bars (needs rebarring, §10).
+- **MIDI step entry:** pitches come from the MIDI keyboard and values from the computer keyboard. Spelling a MIDI note as a pitch uses the key and the harmonic context from the theory engine.
+
+Every keystroke becomes ordinary commands. The caret and the input state (current value, voice, octave, chord mode) belong to the editing session: they are not part of the score and not in undo. Each entered note is one undo step. Each entry is announced with its verbal description (§8); caret entry is the main way to write music without seeing the screen, so it is built on the core's navigation operations.
+
+What the core needs for this, built in M1: a caret type and "position after this event" navigation across bar lines; commands that return the IDs they create (done); and rebarring, for insert mode.
+
+---
+
+## 5. Text format (working name: PTF)
+
+The text format is a compact, readable notation for the semantic model. It sits somewhere between ABC and LilyPond and converts both ways without loss. It serves three purposes:
+
+1. it is what AI models read and write
+2. it lets humans write test fixtures and CLI input
+3. it gives readable diffs of scores
+
+Requirements:
+
+- One part and one range of measures can be written out on its own, so models can work in chunks.
+- Note IDs are written only for chords; a single note shows just its event ID, which keeps melodic lines short.
+- Bar lines are explicit and checked: the parser reports bars that don't add up, with their positions.
+- IDs are optional. Output can include them (for edits) or leave them out (for generation).
+- The grammar is small enough to describe fully in a system prompt.
+
+MusicXML import and export and MIDI export (via `midly`) live in `playford-io` as separate converters. Playford's native file format is its own (likely PTF or a serde-based format plus metadata); this choice is still open.
+
+---
+
+## 6. Music theory engine (`playford-theory`)
+
+The engine is deterministic and does not use AI. It provides:
+
+- the pitch-class content of every slice of time across all staves
+- chord identification, with alternative readings ranked
+- key and region estimates
+- voice-leading checks: parallel fifths and octaves, voice crossing, spacing, unresolved tendency tones
+- instrument range and playability data per instrument
+
+Models are unreliable at counting pitches across staves. This engine therefore works out the **facts**, and the model does the **interpretation**. The same checks also grade what the model generates.
+
+---
+
+## 7. AI features
+
+Every AI feature works the same way: the model receives the relevant part of the score (text format plus computed facts) and returns annotations, commands or, for import, a new score. Commands always arrive as a preview transaction, never as a direct change. The features below are separate, but they are all built from the same parts.
+
+| | Harmonic analysis | Harmonic generation | Part / full-score generation | Suggest a few measures | PDF import |
+|---|---|---|---|---|---|
+| Input | Existing music | Existing music and/or a harmony skeleton | **A user prompt**, plus optional existing material | Score so far, cursor position | PDF or images of a printed score |
+| Prompt | Generic system prompt | Generic system prompt; no user prompt required | User prompt required | Generic system prompt; optional hint ("more energetic") | Generic system prompt |
+| Output | Harmony layer (annotations) | Harmony layer, optionally realized as voiced chords | New notes: melody, rhythm, texture, orchestration | 2–4 measures, offered as 2–3 alternatives | A new score, with low-confidence spots flagged |
+| Scope | Selection or whole score | Selected measures or whole score | One measure, a range, one part, or a full score | After the cursor or at the end of the score | Whole document, page by page |
+
+### 7.1 Feature architecture
+
+AI features are **modular by design**. Each feature is a plug-in to `playford-ai`, built from shared pipeline stages. Adding a feature should mean writing a new combination of stages and a prompt, not a new pipeline.
+
+A feature declares:
+
+- **inputs:** which part of the score it reads (selection, range, whole score, context before the cursor) and any external input such as images
+- **context builders:** which facts it needs from the theory engine (slices, candidate chords, key regions, ranges)
+- **prompt:** a system prompt template plus an optional user prompt
+- **output kind:** annotations, a command transaction, several candidate transactions, or a new score
+- **checks:** which validators run on the output (parser and bar totals, ranges, plan conformance, voice leading)
+- **repair policy:** how many repair rounds, and what to do when they run out
+
+The shared stages are: gather context → call the provider → parse → validate → repair → preview. Features are listed in a registry, so the CLI, the MCP server and later the GUI can list them and run them without code specific to each one. User-defined features, such as a custom prompt over an existing pipeline, can come later through the same registry.
+
+### 7.2 Harmony layer (shared by analysis and harmonic generation)
+
+The harmony layer is an annotation layer of **harmony spans**. Each span has:
+
+- a time span, given as start and end positions and optionally the IDs of the notes involved
+- a chord symbol and a Roman numeral relative to the current key
+- its function (tonic, predominant, dominant, …), the key or region, and cadence markers
+- a confidence value and a short rationale (for analysis)
+
+**Harmonic analysis** goes from the score to the harmony layer:
+
+1. The theory engine slices the score and finds candidate chords.
+2. The model receives the text format, the slices and the candidates. It chooses readings, separates chord tones from non-chord tones, places modulations and cadences, and explains its choices.
+3. The result is validated against the slices; for example, a claimed chord must match pitches that are actually sounding. It is then stored as annotations, which can be read as text and are announced to screen readers.
+
+**Harmonic generation** goes from the score (and constraints) to the harmony layer, and optionally on to notes:
+
+1. **Progression:** the model proposes harmony spans for the target measures. It works from any existing melody or bass, the key and the style setting, using a generic system prompt. No user prompt is needed.
+2. **Realization (optional):** the harmony is voiced into the chosen staves, such as a piano accompaniment or SATB parts. Realization can use the model, the deterministic voicer, or the model checked by the deterministic voice-leading rules.
+3. Output is a preview transaction (annotations plus any notes).
+
+Analysis and generation share the harmony-span types, the theory engine, the validation and most of the prompt scaffolding. They differ in direction: analysis reads notes and produces harmony; generation produces harmony and, optionally, notes.
+
+### 7.3 Part and full-score generation
+
+This feature writes new music from a **user prompt**, for example: "a 16-bar Irish-style jig for fiddle and guitar in D," or "write a cello countermelody under bars 9–24," or "a 3-minute string quartet slow movement in ABA form." It is a separate feature from harmonic generation: it creates melody, rhythm, texture, orchestration and form, not just chords.
+
+**Scopes:**
+
+- **Measure or range:** fill or replace selected measures in the existing parts.
+- **Part:** add or rewrite one part against the existing parts (a countermelody, bass line, drum part or descant).
+- **Full score:** create the instrumentation, form and all parts from nothing.
+
+**Pipeline** (plan, then realize, validate and repair):
+
+1. **Plan.** The model turns the prompt into a structured **score plan**: instrumentation, form and sections, length, meter, tempo, key scheme and a section-by-section harmonic outline. The harmonic outline uses the same harmony-span types as §7.2. For partial scopes, the plan is limited to the target region and takes in the existing context. The user can see and edit the plan before notes are written (optional step).
+2. **Realize.** The model writes text-format music in chunks, one section and one part at a time. Each chunk receives the plan, the previous bars and the parts that already exist at that point, so voices fit together. Each chunk is small enough that the model can get bar arithmetic right.
+3. **Validate.** For each chunk, the parser and the command validator check syntax and bar totals, the theory engine checks instrument ranges and playability, and generated harmony is compared with the planned outline. Style-dependent checks, such as voice leading, are configurable.
+4. **Repair.** Structured errors go back to the model with the chunk. Repair attempts are limited, and if a chunk still fails, the user gets a clear message instead of a partial score.
+5. **Preview.** The whole result is one preview transaction. The user accepts or rejects it as a unit. Later, per-part or per-section accepting can be added.
+
+**Reuse:** the plan's harmonic outline is a harmony layer. Generated music can therefore be checked by the analysis engine afterwards: "does what was written match what was planned?"
+
+### 7.4 Suggest a few measures
+
+A writer's-block helper. It reads the whole score so far and offers 2–4 measures that continue the music from the cursor or the end of the score, in the existing parts and style. No user prompt is needed; an optional hint such as "more energetic" or "move toward the relative minor" can steer it.
+
+- It reuses the generation pipeline of §7.3 at the measure-or-range scope, with a continuation prompt and context focused on the material just before the insertion point (motifs, harmonic rhythm, texture).
+- It returns **2–3 alternatives** as candidate previews (§4.4). The user auditions them and accepts one or none.
+- The harmony layer and theory engine supply the current key, harmonic direction and instrument ranges, so the suggestions fit what is already there.
+
+### 7.5 PDF import (optical music recognition)
+
+AI-assisted import of printed or scanned scores into an editable score. Reading notation from images is error-prone for both classic OMR software and vision models, so the design assumes errors and puts review first.
+
+1. **Recognize.** Each page is read with a vision-capable model and transcribed into the text format, one system or page at a time. A classic OMR engine may be added as a first pass whose output the model corrects (see §11).
+2. **Validate and repair.** Bar totals, part consistency across systems, and key and time signatures give strong signals for errors. Bars that don't add up go back to the model with the page image in a repair loop.
+3. **Flag uncertainty.** Spots the model is unsure about, and bars it could not repair, are stored in an **import-review annotation layer**, attached by ID.
+4. **Review.** The result opens as a new score. The user steps through flagged spots next to the source image, with screen-reader descriptions of each one, and fixes them with normal commands.
+
+### 7.6 Provider abstraction (`playford-ai`)
+
+- A `Provider` trait covers chat with tool use, structured (JSON) output, streaming and **image and PDF input** (needed for §7.5).
+- Anthropic and OpenAI adapters come first. Differences in tool-calling formats are hidden behind the trait.
+- Prompts, tool schemas (generated from the command enum) and the generate→validate→repair loop do not depend on the provider.
+- API keys come from the OS keychain or environment, never from score files.
+- Every AI interaction is logged locally (prompt, response, resulting transaction) for debugging and to reproduce results.
+
+### 7.7 External agents (MCP)
+
+`playford-cli` can also run as an MCP server and expose the command set, the text format and the registered AI features. Any MCP-capable agent can then work on a score through the same validated API. This also makes it easy to test AI workflows before the GUI exists.
+
+---
+
+## 8. Accessibility
+
+The concrete AI-assisted features are still being worked out with people who would use them. The **foundations** are decided now, because they are expensive to add later:
+
+- **Describing any selection in words is a core function** in `playford-core`, for example "Bar 12, beat 3, dotted quarter C♯5, tied, Violin I". It does not depend on rendering.
+- **Every structure can be navigated without a visual display.** Next and previous event, voice, staff, part, bar and rehearsal mark are all core operations on IDs.
+- **AI previews have spoken diffs.** A pending AI edit can be summarized in words before it is accepted.
+- **The GUI toolkit must support AccessKit**, Rust's cross-platform accessibility layer. This is a hard requirement.
+
+Candidate AI-assisted features to discuss with users:
+
+- asking questions about the score in plain language ("what's the cello doing around bar 40?")
+- entering and editing by voice, mapped to the same commands
+- talking-score style audio descriptions
+- summaries of dense passages
+- braille music export
+- adjustable verbosity and custom terminology for descriptions
+
+---
+
+## 9. Crate layout
+
+```
+playford/
+├─ crates/
+│  ├─ playford-core     model, IDs, commands, validation, transactions, undo, descriptions, navigation
+│  ├─ playford-theory   pitch-class slicing, chord ID, key estimation, voice-leading and range checks
+│  ├─ playford-io       text format (PTF), MusicXML import/export, MIDI export, native file format
+│  ├─ playford-ai       Provider trait and adapters, prompts, tool schemas, analysis/generation pipelines
+│  ├─ playford-cli      CLI and MCP server
+│  ├─ playford-render   (after M2) engraving and layout
+│  ├─ playford-audio    (after M2) playback
+│  └─ playford-app      (after M2) desktop GUI
+└─ docs/
+```
+
+`playford-core` depends on nothing else in the workspace. Each crate may only depend on crates listed above it.
+
+---
+
+## 10. Milestones
+
+**M1: Core.** Data model, IDs, command enum and validation, transactions and undo with snapshots, semantic diff, text-format parser and writer, verbal descriptions and navigation, and a CLI to load, run commands, print and save. Property tests check that the score always stays valid.
+
+Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests. Remaining M1 work, in rough order:
+
+1. **Tuplets:** commands to create, change and remove tuplets, and editing inside them.
+2. **Rest normalization:** after an edit, rests that Playford filled in are regrouped by the meter's conventions: adjacent rests merged, a whole-bar rest for an empty bar, rests that show the beat (for example in compound meters). Rests a user or model wrote on purpose are kept as written, so rests need an "explicit" flag.
+3. **Rebarring:** changing the time signature of bars that contain notes, and inserting or removing time in the middle of music. Notes re-flow into the new bars, and notes that cross a bar line are split into tied notes. The same machinery lets `write_event` optionally split a long note across a bar line, and powers insert mode in fast entry (§4.5).
+4. **Semantic diff** between two scores, by ID.
+5. **Text format (PTF)** parser and writer in `playford-io`.
+6. **Verbal descriptions and navigation,** including the caret for fast entry.
+7. **CLI** to load, run commands, print and save.
+
+**M2: Theory and AI.** The theory engine; MusicXML import and export and MIDI export; the provider trait with Anthropic and OpenAI adapters; the feature registry; harmonic analysis; harmonic generation; part and full-score generation; suggest a few measures; and the MCP server. All of it can be used from the CLI.
+
+**M3: Desktop app.** Engraving and rendering, GUI editing, fast note entry with chord mode and MIDI step entry (§4.5), playback, and AI previews in the GUI with accept and reject.
+
+---
+
+## 11. Open questions
+
+- **License.** Options:
+  - **GPL-3.0** (MuseScore's license). Keeps derivative works open. Compatible with LGPL libraries such as Verovio.
+  - **MPL-2.0.** Changes to Playford's own files stay open, but the code can be embedded in other projects.
+  - **MIT / Apache-2.0** (the usual Rust choice). Maximally permissive; anyone can build closed products on it.
+
+  If you want any company shipping a modified Playford to publish its changes, choose GPL-3.0. If you want the core crates (model, theory, text format) widely reused, including in closed projects, choose MIT/Apache-2.0. A split is possible: permissive core crates with a GPL app.
+- **GUI toolkit (M3).** It must be native and support AccessKit. Candidates to evaluate: egui (has AccessKit; immediate mode), Slint (has accessibility; declarative), iced (accessibility support is still in progress), or a custom wgpu/vello canvas inside one of these. Notation drawing will be custom in every case, using SMuFL glyphs from the Bravura font (OFL).
+- **Engraving.** This is the largest single risk. The options are to write native layout in Rust, or to embed Verovio, a C++ library that is not a webview, as an interim renderer. The decision affects the license.
+- **Native file format.** Text format plus metadata, or a serde/binary format?
+- **PDF import timing and engine.** Late M2 or after M3? Vision model alone, or a classic OMR engine first? Audiveris, the main open-source OMR engine, is AGPL-3.0 and written in Java; running it as a separate program would affect the license choice less than linking it.
+- **Local models.** The Provider trait should be designed so local models can be added later. Is that wanted early?

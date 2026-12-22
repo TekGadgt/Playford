@@ -1,0 +1,21 @@
+[package]
+name = "playford-core"
+description = "Playford's core: score model, stable IDs, commands, validation, transactions, undo and previews."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+imbl.workspace = true
+num-rational.workspace = true
+num-traits.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,667 @@
+//! Command implementations. Each runs on a scratch copy of the score inside a
+//! transaction (see [`crate::Document`]); on error the copy is discarded.
+
+use std::collections::HashSet;
+
+use imbl::Vector;
+
+use crate::command::*;
+use crate::edit::{fill_with_rests, place, prune_ties, resize_measure};
+use crate::error::{CommandError, ErrorCode};
+use crate::fraction::Fraction;
+use crate::ids::*;
+use crate::model::*;
+use crate::pitch::SpelledPitch;
+use crate::resolve::{self, describe_position};
+use crate::values::*;
+
+/// Longest measure accepted for irregular and free bars, in whole notes.
+const MAX_MEASURE_LENGTH: i64 = 16;
+/// Most measures one command may insert.
+const MAX_INSERT: u32 = 10_000;
+
+pub(crate) fn execute(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    cmd: &Command,
+) -> Result<CommandOutput, CommandError> {
+    let created = match cmd {
+        Command::SetMetadata { title, composer } => {
+            let clean = |s: &String| (!s.trim().is_empty()).then(|| s.trim().to_string());
+            if let Some(t) = title {
+                score.metadata.title = clean(t);
+            }
+            if let Some(c) = composer {
+                score.metadata.composer = clean(c);
+            }
+            Vec::new()
+        }
+        Command::AddPart {
+            name,
+            instrument,
+            staves,
+            transposition,
+            before,
+        } => add_part(score, ids, name, instrument, staves, transposition, before)?,
+        Command::RemovePart { part } => {
+            remove_part(score, resolve::part(score, part)?);
+            Vec::new()
+        }
+        Command::InsertMeasures { before, count } => {
+            insert_measures(score, ids, before.as_ref(), *count)?
+        }
+        Command::RemoveMeasures { from, count } => {
+            remove_measures(score, from, *count)?;
+            Vec::new()
+        }
+        Command::SetTimeSignature { measure, time } => {
+            set_time_signature(score, ids, measure, *time)?;
+            Vec::new()
+        }
+        Command::SetKeySignature { measure, key } => {
+            key.check().map_err(CommandError::invalid)?;
+            let (_, mid) = resolve::measure(score, measure)?;
+            score.measure_mut(mid).key = Some(*key);
+            Vec::new()
+        }
+        Command::SetMeasureKind { measure, kind } => {
+            set_measure_kind(score, ids, measure, *kind)?;
+            Vec::new()
+        }
+        Command::WriteEvent {
+            at,
+            value,
+            pitches,
+            overwrite,
+        } => write_event(score, ids, at, *value, pitches, *overwrite)?,
+        Command::SetDuration {
+            event,
+            value,
+            overwrite,
+        } => {
+            set_duration(score, ids, event, *value, *overwrite)?;
+            Vec::new()
+        }
+        Command::SetPitch { note, pitch } => {
+            set_pitch(score, note, *pitch)?;
+            Vec::new()
+        }
+        Command::AddNote { event, pitch } => add_note(score, ids, event, *pitch)?,
+        Command::RemoveNote { note } => {
+            remove_note(score, note)?;
+            Vec::new()
+        }
+        Command::DeleteEvent { event } => {
+            let id = resolve::event(score, event)?;
+            let mut ev = score.events[&id].clone();
+            ev.kind = EventKind::Rest;
+            score.update_event(ev);
+            Vec::new()
+        }
+        Command::Tie { note } => {
+            tie(score, note)?;
+            Vec::new()
+        }
+        Command::Untie { note } => {
+            let id = resolve::note(score, note)?;
+            modify_note(score, id, |n| n.tie_to = None);
+            Vec::new()
+        }
+        Command::RemoveVoice {
+            staff,
+            measure,
+            voice,
+        } => {
+            remove_voice(score, staff, measure, *voice)?;
+            Vec::new()
+        }
+    };
+    prune_ties(score);
+    Ok(CommandOutput { created })
+}
+
+// ---------------------------------------------------------------------------
+// Parts
+// ---------------------------------------------------------------------------
+
+fn add_part(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    name: &str,
+    instrument: &Option<String>,
+    staves: &Option<Vec<Clef>>,
+    transposition: &Option<Transposition>,
+    before: &Option<PartRef>,
+) -> Result<Vec<AnyId>, CommandError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CommandError::invalid("a part needs a name"));
+    }
+    if let Some(p) = score
+        .parts()
+        .find(|p| p.name.to_lowercase() == name.to_lowercase())
+    {
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            format!("there is already a part named {:?}", p.name),
+        )
+        .at(p.id)
+        .hint("part names must be unique; try adding a number, e.g. \"Violin II\""));
+    }
+    let clefs = staves.clone().unwrap_or_else(|| vec![Clef::Treble]);
+    if clefs.is_empty() || clefs.len() > 4 {
+        return Err(CommandError::invalid("a part needs 1 to 4 staves"));
+    }
+    let index = match before {
+        Some(r) => {
+            let pid = resolve::part(score, r)?;
+            score.parts.index_of(&pid).expect("part is ordered")
+        }
+        None => score.parts.len(),
+    };
+
+    let pid = ids.part();
+    let mut created = vec![AnyId::Part(pid)];
+    let mut staff_ids = Vector::new();
+    for clef in clefs {
+        let sid = ids.staff();
+        score.staves.insert(
+            sid,
+            Staff {
+                id: sid,
+                part: pid,
+                clef,
+            },
+        );
+        staff_ids.push_back(sid);
+        created.push(AnyId::Staff(sid));
+    }
+    score.part_data.insert(
+        pid,
+        Part {
+            id: pid,
+            name: name.to_string(),
+            instrument: instrument.clone(),
+            transposition: transposition.unwrap_or_default(),
+            staves: staff_ids.clone(),
+        },
+    );
+    score.parts.insert(index, pid);
+    for sid in staff_ids {
+        for i in 0..score.measure_count() {
+            let mid = score.measures[i];
+            let bar = score.measure_length(i);
+            fill_with_rests(score, ids, sid, mid, bar)?;
+        }
+    }
+    Ok(created)
+}
+
+fn remove_part(score: &mut Score, pid: PartId) {
+    let part = score.part_data.remove(&pid).expect("resolved part exists");
+    score.parts.retain(|p| *p != pid);
+    for sid in part.staves {
+        let measures: Vec<MeasureId> = score.measures.iter().copied().collect();
+        for mid in measures {
+            score.clear_staff_measure(sid, mid);
+        }
+        score.content.remove(&sid);
+        score.staves.remove(&sid);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Measures
+// ---------------------------------------------------------------------------
+
+fn insert_measures(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    before: Option<&MeasureRef>,
+    count: u32,
+) -> Result<Vec<AnyId>, CommandError> {
+    if count == 0 || count > MAX_INSERT {
+        return Err(CommandError::invalid(format!(
+            "count must be from 1 to {MAX_INSERT}"
+        )));
+    }
+    let index = match before {
+        Some(r) => resolve::measure(score, r)?.0,
+        None => score.measure_count(),
+    };
+    if index == 0 && score.has_pickup() {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "cannot insert measures before the pickup bar",
+        )
+        .at(score.measures[0])
+        .hint("insert after the pickup, or make the pickup a regular bar first"));
+    }
+    // The new measures take the signatures in force where they are inserted.
+    let (time, key) = if score.measure_count() == 0 {
+        (DEFAULT_TIME, DEFAULT_KEY)
+    } else {
+        let from = index.saturating_sub(1);
+        (score.time_signature_at(from), score.key_signature_at(from))
+    };
+    let mut created = Vec::new();
+    for k in 0..count as usize {
+        let mid = ids.measure();
+        let first = index + k == 0;
+        score.measure_data.insert(
+            mid,
+            Measure {
+                id: mid,
+                kind: MeasureKind::Regular,
+                time: first.then_some(time),
+                key: first.then_some(key),
+            },
+        );
+        score.measures.insert(index + k, mid);
+        created.push(AnyId::Measure(mid));
+    }
+    let staves: Vec<StaffId> = score.staves().map(|s| s.id).collect();
+    for k in 0..count as usize {
+        let mid = score.measures[index + k];
+        let bar = score.measure_length(index + k);
+        for sid in &staves {
+            fill_with_rests(score, ids, *sid, mid, bar)?;
+        }
+    }
+    Ok(created)
+}
+
+fn remove_measures(score: &mut Score, from: &MeasureRef, count: u32) -> Result<(), CommandError> {
+    let (start, _) = resolve::measure(score, from)?;
+    let end = start + count as usize;
+    if count == 0 || end > score.measure_count() {
+        return Err(CommandError::invalid(format!(
+            "cannot remove {count} measures from bar {}: the score has {} measures",
+            score.measure_number(start),
+            score.measure_count()
+        )));
+    }
+    // Keep the signatures in force after the removed range.
+    if let Some(next) = score.measure_id_at(end) {
+        let range_has = |f: &dyn Fn(&Measure) -> bool| {
+            (start..end).any(|i| f(&score.measure_data[&score.measures[i]]))
+        };
+        let carry_time = start == 0 || range_has(&|m| m.time.is_some());
+        let carry_key = start == 0 || range_has(&|m| m.key.is_some());
+        let time = score.time_signature_at(end);
+        let key = score.key_signature_at(end);
+        let m = score.measure_mut(next);
+        if carry_time && m.time.is_none() {
+            m.time = Some(time);
+        }
+        if carry_key && m.key.is_none() {
+            m.key = Some(key);
+        }
+    }
+    let removed: Vec<MeasureId> = (start..end).map(|i| score.measures[i]).collect();
+    let staves: Vec<StaffId> = score.staves.keys().copied().collect();
+    for mid in &removed {
+        for sid in &staves {
+            score.clear_staff_measure(*sid, *mid);
+        }
+        score.measure_data.remove(mid);
+    }
+    score.measures.retain(|m| !removed.contains(m));
+    if start == 0
+        && let Some(first) = score.measure_id_at(0)
+        && matches!(score.measure_data[&first].kind, MeasureKind::Pickup { .. })
+    {
+        // Unreachable: only the first measure can be a pickup and it was removed.
+        return Err(CommandError::new(
+            ErrorCode::Internal,
+            "pickup bar left in the middle",
+        ));
+    }
+    Ok(())
+}
+
+fn set_time_signature(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    measure: &MeasureRef,
+    time: TimeSignature,
+) -> Result<(), CommandError> {
+    time.check().map_err(CommandError::invalid)?;
+    let (start, mid) = resolve::measure(score, measure)?;
+    let mut end = start + 1;
+    while end < score.measure_count() && score.measure_data[&score.measures[end]].time.is_none() {
+        end += 1;
+    }
+    // Check every affected bar before changing anything.
+    let staves: Vec<StaffId> = score.staves().map(|s| s.id).collect();
+    for i in start..end {
+        let m = &score.measure_data[&score.measures[i]];
+        match m.kind {
+            MeasureKind::Regular => {
+                for sid in &staves {
+                    let sm = score.staff_measure(*sid, m.id);
+                    let has_notes = sm.is_some_and(|sm| {
+                        sm.voices
+                            .values()
+                            .flatten()
+                            .any(|e| !score.events[e].is_rest() || score.events[e].tuplet.is_some())
+                    });
+                    if has_notes {
+                        return Err(CommandError::new(
+                            ErrorCode::Unsupported,
+                            format!(
+                                "bar {} contains notes, and changing the meter of bars with notes is not supported yet",
+                                score.measure_number(i)
+                            ),
+                        )
+                        .at(m.id)
+                        .hint("set the time signature before writing notes, or clear those bars first"));
+                    }
+                }
+            }
+            MeasureKind::Pickup { length } => {
+                if length >= time.bar_length() {
+                    return Err(CommandError::invalid(format!(
+                        "the pickup bar ({length}) would not be shorter than a {}/{} bar",
+                        time.numerator, time.denominator
+                    ))
+                    .at(m.id));
+                }
+            }
+            MeasureKind::Irregular { .. } | MeasureKind::Free { .. } => {}
+        }
+    }
+    score.measure_mut(mid).time = Some(time);
+    for i in start..end {
+        let m = score.measures[i];
+        if score.measure_data[&m].kind == MeasureKind::Regular {
+            let bar = time.bar_length();
+            for sid in &staves {
+                fill_with_rests(score, ids, *sid, m, bar)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn set_measure_kind(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    measure: &MeasureRef,
+    kind: MeasureKind,
+) -> Result<(), CommandError> {
+    let (index, mid) = resolve::measure(score, measure)?;
+    let bar = score.time_signature_at(index).bar_length();
+    match kind {
+        MeasureKind::Regular => {}
+        MeasureKind::Pickup { length } => {
+            if index != 0 {
+                return Err(
+                    CommandError::invalid("only the first measure can be a pickup bar")
+                        .at(mid)
+                        .hint("insert a measure at the start and make that the pickup"),
+                );
+            }
+            if !length.is_positive() || length >= bar {
+                return Err(CommandError::invalid(format!(
+                    "a pickup must be longer than 0 and shorter than the full bar ({bar})"
+                ))
+                .at(mid));
+            }
+        }
+        MeasureKind::Irregular { length } | MeasureKind::Free { length } => {
+            if !length.is_positive() || length > Fraction::from_int(MAX_MEASURE_LENGTH) {
+                return Err(CommandError::invalid(format!(
+                    "measure length must be longer than 0 and at most {MAX_MEASURE_LENGTH} whole notes"
+                ))
+                .at(mid));
+            }
+        }
+    }
+    score.measure_mut(mid).kind = kind;
+    let new_len = score.measure_length(index);
+    resize_measure(score, ids, index, new_len)
+}
+
+// ---------------------------------------------------------------------------
+// Events and notes
+// ---------------------------------------------------------------------------
+
+fn check_pitches(pitches: &[SpelledPitch]) -> Result<(), CommandError> {
+    let mut seen = HashSet::new();
+    for p in pitches {
+        p.check().map_err(CommandError::invalid)?;
+        if !seen.insert(*p) {
+            return Err(CommandError::invalid(format!("{p} is listed twice")));
+        }
+    }
+    Ok(())
+}
+
+fn check_value(value: NoteValue) -> Result<(), CommandError> {
+    value.check().map_err(CommandError::invalid)
+}
+
+fn write_event(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    at: &InsertPoint,
+    value: NoteValue,
+    pitches: &[SpelledPitch],
+    overwrite: bool,
+) -> Result<Vec<AnyId>, CommandError> {
+    check_value(value)?;
+    check_pitches(pitches)?;
+    let at = resolve::insert_point(score, at)?;
+    let id = ids.event();
+    let mut created = vec![AnyId::Event(id)];
+    let kind = if pitches.is_empty() {
+        EventKind::Rest
+    } else {
+        let notes: Vector<Note> = pitches
+            .iter()
+            .map(|p| {
+                let nid = ids.note();
+                created.push(AnyId::Note(nid));
+                Note {
+                    id: nid,
+                    pitch: *p,
+                    tie_to: None,
+                }
+            })
+            .collect();
+        EventKind::Pitched { notes }
+    };
+    let ev = Event {
+        id,
+        value,
+        tuplet: None,
+        kind,
+    };
+    // A voice other than 1 that does not exist yet in this bar is created full of rests.
+    place(score, ids, &at, ev, overwrite)?;
+    Ok(created)
+}
+
+fn set_duration(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    event: &EventRef,
+    value: NoteValue,
+    overwrite: bool,
+) -> Result<(), CommandError> {
+    check_value(value)?;
+    let id = resolve::event(score, event)?;
+    let ev = score.events[&id].clone();
+    if ev.tuplet.is_some() {
+        return Err(CommandError::new(
+            ErrorCode::Unsupported,
+            "changing durations inside tuplets is not supported yet",
+        )
+        .at(id));
+    }
+    let loc = score.event_loc(id).expect("event is placed");
+    let at = resolve::Resolved {
+        staff: loc.staff,
+        measure: loc.measure,
+        measure_index: score.measure_index(loc.measure).expect("measure exists"),
+        voice: loc.voice,
+        offset: score.event_offset(id).expect("event is placed"),
+    };
+    place(score, ids, &at, Event { value, ..ev }, overwrite)
+}
+
+fn modify_note(score: &mut Score, id: NoteId, f: impl FnOnce(&mut Note)) {
+    let eid = score.note_event(id).expect("resolved note exists");
+    let mut ev = score.events[&eid].clone();
+    if let EventKind::Pitched { notes } = &mut ev.kind
+        && let Some(n) = notes.iter_mut().find(|n| n.id == id)
+    {
+        f(n);
+    }
+    score.update_event(ev);
+}
+
+fn set_pitch(score: &mut Score, note: &NoteRef, pitch: SpelledPitch) -> Result<(), CommandError> {
+    pitch.check().map_err(CommandError::invalid)?;
+    let id = resolve::note(score, note)?;
+    let eid = score.note_event(id).expect("resolved note exists");
+    if score.events[&eid]
+        .notes()
+        .any(|n| n.pitch == pitch && n.id != id)
+    {
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            format!("this chord already has {pitch}"),
+        )
+        .at(eid)
+        .hint("remove the duplicate note instead"));
+    }
+    modify_note(score, id, |n| n.pitch = pitch);
+    Ok(())
+}
+
+fn add_note(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    event: &EventRef,
+    pitch: SpelledPitch,
+) -> Result<Vec<AnyId>, CommandError> {
+    pitch.check().map_err(CommandError::invalid)?;
+    let eid = resolve::event(score, event)?;
+    let mut ev = score.events[&eid].clone();
+    if ev.notes().any(|n| n.pitch == pitch) {
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            format!("event {eid} already has {pitch}"),
+        )
+        .at(eid));
+    }
+    let nid = ids.note();
+    let note = Note {
+        id: nid,
+        pitch,
+        tie_to: None,
+    };
+    match &mut ev.kind {
+        EventKind::Rest => {
+            ev.kind = EventKind::Pitched {
+                notes: Vector::unit(note),
+            }
+        }
+        EventKind::Pitched { notes } => {
+            // Keep chords ordered from low to high.
+            let at = notes
+                .iter()
+                .position(|n| {
+                    (n.pitch.midi(), n.pitch.diatonic_index())
+                        > (pitch.midi(), pitch.diatonic_index())
+                })
+                .unwrap_or(notes.len());
+            notes.insert(at, note);
+        }
+    }
+    score.update_event(ev);
+    Ok(vec![AnyId::Note(nid)])
+}
+
+fn remove_note(score: &mut Score, note: &NoteRef) -> Result<(), CommandError> {
+    let id = resolve::note(score, note)?;
+    let eid = score.note_event(id).expect("resolved note exists");
+    let mut ev = score.events[&eid].clone();
+    if let EventKind::Pitched { notes } = &mut ev.kind {
+        notes.retain(|n| n.id != id);
+        if notes.is_empty() {
+            ev.kind = EventKind::Rest;
+        }
+    }
+    score.update_event(ev);
+    Ok(())
+}
+
+fn tie(score: &mut Score, note: &NoteRef) -> Result<(), CommandError> {
+    let id = resolve::note(score, note)?;
+    let eid = score.note_event(id).expect("resolved note exists");
+    let pitch = score.note(id).expect("resolved note exists").pitch;
+    let next = score.next_in_voice(eid).ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::NotFound,
+            "there is no next event in this voice to tie to",
+        )
+        .at(id)
+    })?;
+    let next_ev = &score.events[&next];
+    let target = next_ev
+        .notes()
+        .find(|n| n.pitch == pitch)
+        .or_else(|| next_ev.notes().find(|n| n.pitch.midi() == pitch.midi()))
+        .map(|n| n.id)
+        .ok_or_else(|| {
+            let loc = score.event_loc(next).expect("placed");
+            let mi = score.measure_index(loc.measure).expect("measure exists");
+            let off = score.event_offset(next).expect("placed");
+            CommandError::new(
+                ErrorCode::NotFound,
+                format!("the next event has no {pitch} to tie to"),
+            )
+            .at(id)
+            .at(next)
+            .position(describe_position(score, mi, off))
+            .hint(if next_ev.is_rest() {
+                "the next event is a rest".to_string()
+            } else {
+                "a tie joins two notes of the same pitch; write the same pitch next first"
+                    .to_string()
+            })
+        })?;
+    modify_note(score, id, |n| n.tie_to = Some(target));
+    Ok(())
+}
+
+fn remove_voice(
+    score: &mut Score,
+    staff: &StaffRef,
+    measure: &MeasureRef,
+    voice: u8,
+) -> Result<(), CommandError> {
+    let sid = resolve::staff(score, staff)?;
+    let (_, mid) = resolve::measure(score, measure)?;
+    resolve::check_voice(voice)?;
+    if voice == 1 {
+        return Err(
+            CommandError::invalid("voice 1 cannot be removed").hint("delete its events instead")
+        );
+    }
+    let events = score.voice(sid, mid, voice).cloned().ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::NotFound,
+            format!("voice {voice} is not in use there"),
+        )
+        .at(mid)
+    })?;
+    for e in events {
+        score.drop_event(e);
+    }
+    score.staff_measure_mut(sid, mid).voices.remove(&voice);
+    Ok(())
+}

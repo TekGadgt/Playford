@@ -1,0 +1,453 @@
+//! The semantic score model (DESIGN §3).
+//!
+//! The model is stored as normalized tables keyed by stable ID, with ordered ID
+//! vectors for musical order. Every collection is a persistent `imbl` structure, so
+//! cloning a [`Score`] is cheap and shares memory: that clone is an undo snapshot.
+//!
+//! Outside this crate the score is read-only. The only way to change it is through
+//! commands (see [`crate::Document`]).
+
+use imbl::{HashMap, OrdMap, Vector};
+
+use crate::fraction::Fraction;
+use crate::ids::*;
+use crate::pitch::SpelledPitch;
+use crate::values::*;
+
+/// Time signature used when a score has no measures yet and measures are added.
+pub const DEFAULT_TIME: TimeSignature = TimeSignature::new(4, 4);
+/// Key signature used when a score has no measures yet and measures are added.
+pub const DEFAULT_KEY: KeySignature = KeySignature::new(0, Some(Mode::Major));
+
+/// Voices are numbered 1 to this per staff.
+pub const MAX_VOICES: u8 = 4;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Metadata {
+    pub title: Option<String>,
+    pub composer: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub id: PartId,
+    /// Unique within the score (compared without regard to case).
+    pub name: String,
+    pub instrument: Option<String>,
+    pub transposition: Transposition,
+    pub staves: Vector<StaffId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Staff {
+    pub id: StaffId,
+    pub part: PartId,
+    pub clef: Clef,
+}
+
+/// One column of the shared measure grid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Measure {
+    pub id: MeasureId,
+    pub kind: MeasureKind,
+    /// A time signature change starting at this measure. The first measure always has one.
+    pub time: Option<TimeSignature>,
+    /// A key signature change starting at this measure. The first measure always has one.
+    pub key: Option<KeySignature>,
+}
+
+/// The content of one staff in one measure: voices 1 to [`MAX_VOICES`], each an
+/// ordered list of events that fills the measure exactly. Voice 1 always exists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StaffMeasure {
+    pub voices: OrdMap<u8, Vector<EventId>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub id: NoteId,
+    pub pitch: SpelledPitch,
+    /// Tied to this note, which is in the next event of the same staff and voice.
+    pub tie_to: Option<NoteId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    Rest,
+    /// One note or a chord: never empty.
+    Pitched {
+        notes: Vector<Note>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub id: EventId,
+    pub value: NoteValue,
+    pub tuplet: Option<TupletId>,
+    pub kind: EventKind,
+}
+
+impl Event {
+    pub fn is_rest(&self) -> bool {
+        matches!(self.kind, EventKind::Rest)
+    }
+
+    pub fn notes(&self) -> impl Iterator<Item = &Note> {
+        let notes = match &self.kind {
+            EventKind::Rest => None,
+            EventKind::Pitched { notes } => Some(notes.iter()),
+        };
+        notes.into_iter().flatten()
+    }
+
+    pub fn note_count(&self) -> usize {
+        match &self.kind {
+            EventKind::Rest => 0,
+            EventKind::Pitched { notes } => notes.len(),
+        }
+    }
+}
+
+/// A tuplet group: `actual` events in the time of `normal` (a triplet is 3:2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tuplet {
+    pub id: TupletId,
+    pub actual: u8,
+    pub normal: u8,
+    /// Member events, contiguous and in order in one voice.
+    pub events: Vector<EventId>,
+}
+
+impl Tuplet {
+    /// Factor applied to written lengths of member events.
+    pub fn ratio(&self) -> Fraction {
+        Fraction::new(self.normal as i64, self.actual as i64)
+    }
+}
+
+/// Where an event lives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EventLoc {
+    pub staff: StaffId,
+    pub measure: MeasureId,
+    pub voice: u8,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Score {
+    pub(crate) metadata: Metadata,
+    pub(crate) parts: Vector<PartId>,
+    pub(crate) part_data: HashMap<PartId, Part>,
+    pub(crate) staves: HashMap<StaffId, Staff>,
+    pub(crate) measures: Vector<MeasureId>,
+    pub(crate) measure_data: HashMap<MeasureId, Measure>,
+    pub(crate) content: HashMap<StaffId, HashMap<MeasureId, StaffMeasure>>,
+    pub(crate) events: HashMap<EventId, Event>,
+    pub(crate) tuplets: HashMap<TupletId, Tuplet>,
+    // Indexes. Derived from the tables above; the validator checks they agree.
+    pub(crate) event_loc: HashMap<EventId, EventLoc>,
+    pub(crate) note_owner: HashMap<NoteId, EventId>,
+}
+
+// ---------------------------------------------------------------------------
+// Read access
+// ---------------------------------------------------------------------------
+
+impl Score {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn metadata(&self) -> &Metadata {
+        &self.metadata
+    }
+
+    /// Parts in score order.
+    pub fn parts(&self) -> impl Iterator<Item = &Part> {
+        self.parts.iter().filter_map(|id| self.part_data.get(id))
+    }
+
+    pub fn part(&self, id: PartId) -> Option<&Part> {
+        self.part_data.get(&id)
+    }
+
+    pub fn part_count(&self) -> usize {
+        self.parts.len()
+    }
+
+    pub fn staff(&self, id: StaffId) -> Option<&Staff> {
+        self.staves.get(&id)
+    }
+
+    /// All staves, top to bottom.
+    pub fn staves(&self) -> impl Iterator<Item = &Staff> {
+        self.parts()
+            .flat_map(|p| p.staves.iter())
+            .filter_map(|s| self.staves.get(s))
+    }
+
+    /// Measures in order.
+    pub fn measures(&self) -> impl Iterator<Item = &Measure> {
+        self.measures
+            .iter()
+            .filter_map(|id| self.measure_data.get(id))
+    }
+
+    pub fn measure_count(&self) -> usize {
+        self.measures.len()
+    }
+
+    pub fn measure(&self, id: MeasureId) -> Option<&Measure> {
+        self.measure_data.get(&id)
+    }
+
+    pub fn measure_id_at(&self, index: usize) -> Option<MeasureId> {
+        self.measures.get(index).copied()
+    }
+
+    pub fn measure_index(&self, id: MeasureId) -> Option<usize> {
+        self.measures.index_of(&id)
+    }
+
+    /// The bar number shown to people: a pickup is bar 0, otherwise bars count from 1.
+    pub fn measure_number(&self, index: usize) -> i64 {
+        if self.has_pickup() {
+            index as i64
+        } else {
+            index as i64 + 1
+        }
+    }
+
+    /// Inverse of [`Score::measure_number`].
+    pub fn measure_index_for_number(&self, number: i64) -> Option<usize> {
+        let index = if self.has_pickup() {
+            number
+        } else {
+            number - 1
+        };
+        (0..self.measures.len() as i64)
+            .contains(&index)
+            .then_some(index as usize)
+    }
+
+    pub fn has_pickup(&self) -> bool {
+        self.measures()
+            .next()
+            .is_some_and(|m| matches!(m.kind, MeasureKind::Pickup { .. }))
+    }
+
+    /// The time signature in force at a measure.
+    pub fn time_signature_at(&self, index: usize) -> TimeSignature {
+        (0..=index.min(self.measures.len().saturating_sub(1)))
+            .rev()
+            .find_map(|i| {
+                self.measure_data
+                    .get(&self.measures[i])
+                    .and_then(|m| m.time)
+            })
+            .unwrap_or(DEFAULT_TIME)
+    }
+
+    /// The key signature in force at a measure.
+    pub fn key_signature_at(&self, index: usize) -> KeySignature {
+        (0..=index.min(self.measures.len().saturating_sub(1)))
+            .rev()
+            .find_map(|i| self.measure_data.get(&self.measures[i]).and_then(|m| m.key))
+            .unwrap_or(DEFAULT_KEY)
+    }
+
+    /// The length every voice of this measure must have.
+    pub fn measure_length(&self, index: usize) -> Fraction {
+        match self.measure_data.get(&self.measures[index]).map(|m| m.kind) {
+            Some(MeasureKind::Pickup { length })
+            | Some(MeasureKind::Irregular { length })
+            | Some(MeasureKind::Free { length }) => length,
+            Some(MeasureKind::Regular) | None => self.time_signature_at(index).bar_length(),
+        }
+    }
+
+    pub fn staff_measure(&self, staff: StaffId, measure: MeasureId) -> Option<&StaffMeasure> {
+        self.content.get(&staff)?.get(&measure)
+    }
+
+    /// The events of one voice in one measure, in order.
+    pub fn voice(&self, staff: StaffId, measure: MeasureId, voice: u8) -> Option<&Vector<EventId>> {
+        self.staff_measure(staff, measure)?.voices.get(&voice)
+    }
+
+    pub fn event(&self, id: EventId) -> Option<&Event> {
+        self.events.get(&id)
+    }
+
+    pub fn event_count(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn event_loc(&self, id: EventId) -> Option<EventLoc> {
+        self.event_loc.get(&id).copied()
+    }
+
+    /// The event a note belongs to.
+    pub fn note_event(&self, id: NoteId) -> Option<EventId> {
+        self.note_owner.get(&id).copied()
+    }
+
+    pub fn note(&self, id: NoteId) -> Option<&Note> {
+        let ev = self.events.get(self.note_owner.get(&id)?)?;
+        ev.notes().find(|n| n.id == id)
+    }
+
+    pub fn tuplet(&self, id: TupletId) -> Option<&Tuplet> {
+        self.tuplets.get(&id)
+    }
+
+    /// Sounding length of an event: its written value scaled by its tuplet, if any.
+    pub fn event_duration(&self, ev: &Event) -> Fraction {
+        let written = ev.value.length();
+        match ev.tuplet.and_then(|t| self.tuplets.get(&t)) {
+            Some(t) => written * t.ratio(),
+            None => written,
+        }
+    }
+
+    /// Offset of an event from the start of its measure.
+    pub fn event_offset(&self, id: EventId) -> Option<Fraction> {
+        let loc = self.event_loc(id)?;
+        let mut pos = Fraction::ZERO;
+        for e in self.voice(loc.staff, loc.measure, loc.voice)? {
+            if *e == id {
+                return Some(pos);
+            }
+            pos += self.event_duration(self.events.get(e)?);
+        }
+        None
+    }
+
+    /// The event after this one in the same staff and voice, crossing into the next
+    /// measure if needed.
+    pub fn next_in_voice(&self, id: EventId) -> Option<EventId> {
+        let loc = self.event_loc(id)?;
+        let v = self.voice(loc.staff, loc.measure, loc.voice)?;
+        let i = v.index_of(&id)?;
+        if let Some(n) = v.get(i + 1) {
+            return Some(*n);
+        }
+        let mi = self.measure_index(loc.measure)?;
+        let next_m = self.measure_id_at(mi + 1)?;
+        self.voice(loc.staff, next_m, loc.voice)?.front().copied()
+    }
+
+    /// The event before this one in the same staff and voice, crossing into the
+    /// previous measure if needed.
+    pub fn prev_in_voice(&self, id: EventId) -> Option<EventId> {
+        let loc = self.event_loc(id)?;
+        let v = self.voice(loc.staff, loc.measure, loc.voice)?;
+        let i = v.index_of(&id)?;
+        if i > 0 {
+            return v.get(i - 1).copied();
+        }
+        let mi = self.measure_index(loc.measure)?.checked_sub(1)?;
+        let prev_m = self.measure_id_at(mi)?;
+        self.voice(loc.staff, prev_m, loc.voice)?.back().copied()
+    }
+
+    /// The largest raw ID used anywhere in the score, or 0 if it is empty.
+    pub fn max_id(&self) -> u64 {
+        let parts = self.part_data.keys().map(|i| i.0);
+        let staves = self.staves.keys().map(|i| i.0);
+        let measures = self.measure_data.keys().map(|i| i.0);
+        let events = self.events.keys().map(|i| i.0);
+        let notes = self.note_owner.keys().map(|i| i.0);
+        let tuplets = self.tuplets.keys().map(|i| i.0);
+        parts
+            .chain(staves)
+            .chain(measures)
+            .chain(events)
+            .chain(notes)
+            .chain(tuplets)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Crate-internal record keeping. These keep the indexes in step with the tables;
+// they do not keep the score valid on their own. Commands do that.
+// ---------------------------------------------------------------------------
+
+impl Score {
+    /// Adds or replaces an event record and indexes its notes. Does not touch voice order.
+    pub(crate) fn put_event(&mut self, ev: Event, loc: EventLoc) {
+        if let Some(old) = self.events.get(&ev.id) {
+            let old_notes: Vec<NoteId> = old.notes().map(|n| n.id).collect();
+            for n in old_notes {
+                self.note_owner.remove(&n);
+            }
+        }
+        for n in ev.notes() {
+            self.note_owner.insert(n.id, ev.id);
+        }
+        self.event_loc.insert(ev.id, loc);
+        self.events.insert(ev.id, ev);
+    }
+
+    /// Replaces an event's record in place, keeping its location.
+    pub(crate) fn update_event(&mut self, ev: Event) {
+        let loc = self.event_loc[&ev.id];
+        self.put_event(ev, loc);
+    }
+
+    /// Removes an event record, its note index entries and any tuplet membership.
+    /// Does not touch voice order.
+    pub(crate) fn drop_event(&mut self, id: EventId) -> Option<Event> {
+        let ev = self.events.remove(&id)?;
+        self.event_loc.remove(&id);
+        for n in ev.notes() {
+            self.note_owner.remove(&n.id);
+        }
+        if let Some(tid) = ev.tuplet
+            && let Some(mut t) = self.tuplets.get(&tid).cloned()
+        {
+            t.events.retain(|e| *e != id);
+            if t.events.is_empty() {
+                self.tuplets.remove(&tid);
+            } else {
+                self.tuplets.insert(tid, t);
+            }
+        }
+        Some(ev)
+    }
+
+    pub(crate) fn staff_measure_mut(
+        &mut self,
+        staff: StaffId,
+        measure: MeasureId,
+    ) -> &mut StaffMeasure {
+        self.content
+            .entry(staff)
+            .or_default()
+            .entry(measure)
+            .or_default()
+    }
+
+    /// Removes a staff's content in one measure, dropping every event in it.
+    pub(crate) fn clear_staff_measure(&mut self, staff: StaffId, measure: MeasureId) {
+        let Some(sm) = self
+            .content
+            .get_mut(&staff)
+            .and_then(|m| m.remove(&measure))
+        else {
+            return;
+        };
+        for (_, events) in sm.voices {
+            for e in events {
+                self.drop_event(e);
+            }
+        }
+    }
+
+    pub(crate) fn measure_mut(&mut self, id: MeasureId) -> &mut Measure {
+        self.measure_data.get_mut(&id).expect("measure exists")
+    }
+}

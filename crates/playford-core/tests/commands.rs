@@ -1,0 +1,511 @@
+mod common;
+
+use common::*;
+use playford_core::*;
+use serde_json::json;
+
+#[test]
+fn new_parts_and_measures_are_full_of_rests() {
+    let mut doc = doc_with(&["Flute"], 2);
+    run(
+        &mut doc,
+        json!({"command": "add_part", "name": "Cello", "staves": ["bass"]}),
+    );
+    let s = doc.score();
+    assert_eq!(voice_text(s, "Flute", 1, 1), "r:w");
+    assert_eq!(voice_text(s, "Cello", 2, 1), "r:w");
+    assert!(validate(s).is_empty());
+}
+
+#[test]
+fn writing_a_note_replaces_part_of_a_rest() {
+    let mut doc = doc_with(&["Flute"], 1);
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "2"), "value": q(), "pitches": ["C5"]}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:q C5:q r:h");
+}
+
+#[test]
+fn write_event_returns_event_and_note_ids() {
+    let mut doc = doc_with(&["Flute"], 1);
+    let a = run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "1"), "value": h(), "pitches": ["C4", "E4"]}),
+    );
+    let created = &a.outputs[0].created;
+    assert!(matches!(created[0], AnyId::Event(_)));
+    assert!(matches!(created[1], AnyId::Note(_)) && matches!(created[2], AnyId::Note(_)));
+}
+
+#[test]
+fn notes_in_the_way_fail_unless_overwrite() {
+    let mut doc = doc_with(&["Flute"], 1);
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "2"), "value": q(), "pitches": ["C5"]}),
+    );
+    let before = doc.score().clone();
+    let err = try_run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "1"), "value": h(), "pitches": ["D5"]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Occupied);
+    assert_eq!(err.position.as_deref(), Some("bar 1, beat 2"));
+    assert!(err.hint.unwrap().contains("overwrite"));
+    assert_eq!(
+        doc.score(),
+        &before,
+        "a failed command leaves the score untouched"
+    );
+
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "1"), "value": h(), "pitches": ["D5"], "overwrite": true}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "D5:h r:h");
+}
+
+#[test]
+fn overwrite_shortens_a_note_that_starts_earlier() {
+    let mut doc = doc_with(&["Flute"], 1);
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "1"), "value": h(), "pitches": ["C5"]}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "1.5"), "value": q(), "pitches": ["D5"], "overwrite": true}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "C5:8 D5:q r:8 r:h");
+}
+
+#[test]
+fn notes_cannot_cross_the_bar_line() {
+    let mut doc = doc_with(&["Flute"], 2);
+    let err = try_run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "4"), "value": h(), "pitches": ["C5"]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::CrossesBarline);
+    assert!(err.message.contains("only 1/4 left"), "{}", err.message);
+    assert!(err.hint.unwrap().contains("quarter"));
+}
+
+#[test]
+fn set_duration_shortens_and_lengthens() {
+    let mut doc = doc_with(&["Flute"], 1);
+    let a = run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "1"), "value": h(), "pitches": ["C5"]}),
+    );
+    let e = created(&a);
+    run(
+        &mut doc,
+        json!({"command": "set_duration", "event": {"event": e}, "value": q()}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "C5:q r:q r:h");
+    run(
+        &mut doc,
+        json!({"command": "set_duration", "event": {"event": e}, "value": {"base": "half", "dots": 1}}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "C5:h. r:q");
+    assert!(
+        doc.score().event(EventId(e)).is_some(),
+        "the event keeps its ID"
+    );
+}
+
+#[test]
+fn lengthening_into_a_note_fails_without_overwrite() {
+    let mut doc = doc_with(&["Flute"], 1);
+    let a = run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "1"), "value": q(), "pitches": ["C5"]}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "2"), "value": q(), "pitches": ["D5"]}),
+    );
+    let e = created(&a);
+    let err = try_run(
+        &mut doc,
+        json!({"command": "set_duration", "event": {"event": e}, "value": h()}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Occupied);
+    run(
+        &mut doc,
+        json!({"command": "set_duration", "event": {"event": e}, "value": h(), "overwrite": true}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "C5:h r:h");
+}
+
+#[test]
+fn adding_and_removing_notes_keeps_the_event_id() {
+    let mut doc = doc_with(&["Piano"], 1);
+    let a = run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Piano", 1, "1"), "value": q(), "pitches": ["E4"]}),
+    );
+    let e = created(&a);
+    run(
+        &mut doc,
+        json!({"command": "add_note", "event": {"event": e}, "pitch": "G4"}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "add_note", "event": {"event": e}, "pitch": "C4"}),
+    );
+    assert_eq!(
+        voice_text(doc.score(), "Piano", 1, 1),
+        "C4+E4+G4:q r:q r:h",
+        "chords are kept low to high"
+    );
+
+    for p in ["C4", "E4", "G4"] {
+        run(
+            &mut doc,
+            json!({"command": "remove_note", "note": {"event": e, "pitch": p}}),
+        );
+    }
+    assert_eq!(voice_text(doc.score(), "Piano", 1, 1), "r:q r:q r:h");
+    assert!(doc.score().event(EventId(e)).unwrap().is_rest());
+
+    // A rest becomes a note again with the same ID.
+    run(
+        &mut doc,
+        json!({"command": "add_note", "event": {"event": e}, "pitch": "A4"}),
+    );
+    assert_eq!(voice_text(doc.score(), "Piano", 1, 1), "A4:q r:q r:h");
+}
+
+#[test]
+fn an_event_id_names_a_note_only_when_it_is_not_a_chord() {
+    let mut doc = doc_with(&["Piano"], 1);
+    let a = run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Piano", 1, "1"), "value": q(), "pitches": ["E4"]}),
+    );
+    let e = created(&a);
+    run(
+        &mut doc,
+        json!({"command": "set_pitch", "note": {"event": e}, "pitch": "F4"}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "add_note", "event": {"event": e}, "pitch": "A4"}),
+    );
+    let err = try_run(
+        &mut doc,
+        json!({"command": "set_pitch", "note": {"event": e}, "pitch": "G4"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Ambiguous);
+    assert!(err.hint.unwrap().contains("F4, A4"));
+    run(
+        &mut doc,
+        json!({"command": "set_pitch", "note": {"event": e, "pitch": "F4"}, "pitch": "G4"}),
+    );
+    assert_eq!(voice_text(doc.score(), "Piano", 1, 1), "G4+A4:q r:q r:h");
+}
+
+#[test]
+fn positions_must_land_on_an_event_start() {
+    let mut doc = doc_with(&["Flute"], 1);
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "1"), "value": h(), "pitches": ["C5"]}),
+    );
+    let err = try_run(
+        &mut doc,
+        json!({"command": "delete_event", "event": pos("Flute", 1, "2")}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PositionInsideEvent);
+    assert_eq!(err.hint.as_deref(), Some("that event starts at beat 1"));
+    run(
+        &mut doc,
+        json!({"command": "delete_event", "event": pos("Flute", 1, "1")}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:h r:h");
+}
+
+#[test]
+fn bad_references_explain_themselves() {
+    let mut doc = doc_with(&["Flute"], 4);
+    let err = try_run(
+        &mut doc,
+        json!({"command": "delete_event", "event": pos("Oboe", 1, "1")}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    assert_eq!(err.hint.as_deref(), Some("parts are: Flute"));
+    let err = try_run(
+        &mut doc,
+        json!({"command": "delete_event", "event": pos("flute", 9, "1")}),
+    )
+    .unwrap_err();
+    assert_eq!(err.hint.as_deref(), Some("bars run from 1 to 4"));
+    let err = try_run(
+        &mut doc,
+        json!({"command": "delete_event", "event": pos("Flute", 1, "5")}),
+    )
+    .unwrap_err();
+    assert!(err.message.contains("past the end"));
+}
+
+#[test]
+fn ties_join_equal_pitches_and_break_when_pitch_changes() {
+    let mut doc = doc_with(&["Flute"], 2);
+    let a = run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "3"), "value": h(), "pitches": ["C5"]}),
+    );
+    let b = run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 2, "1"), "value": q(), "pitches": ["C5"]}),
+    );
+    let first = created(&a);
+    run(
+        &mut doc,
+        json!({"command": "tie", "note": {"event": first}}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:h C5~:h");
+
+    // Respelling keeps the tie (same sound); changing the pitch breaks it.
+    run(
+        &mut doc,
+        json!({"command": "set_pitch", "note": {"event": created(&b)}, "pitch": "B#4"}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:h C5~:h");
+    run(
+        &mut doc,
+        json!({"command": "set_pitch", "note": {"event": created(&b)}, "pitch": "D5"}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:h C5:h");
+
+    let err = try_run(
+        &mut doc,
+        json!({"command": "tie", "note": {"event": first}}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn shortening_a_tied_note_breaks_the_tie() {
+    let mut doc = doc_with(&["Flute"], 1);
+    let a = run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "1"), "value": q(), "pitches": ["C5"]}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "2"), "value": q(), "pitches": ["C5"]}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "tie", "note": {"event": created(&a)}}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "set_duration", "event": {"event": created(&a)}, "value": {"base": "eighth"}}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "C5:8 r:8 C5:q r:h");
+}
+
+#[test]
+fn time_signature_changes_refill_empty_bars() {
+    let mut doc = doc_with(&["Flute"], 3);
+    run(
+        &mut doc,
+        json!({"command": "set_time_signature", "measure": {"number": 2}, "time": {"numerator": 3, "denominator": 4}}),
+    );
+    let s = doc.score();
+    assert_eq!(voice_text(s, "Flute", 1, 1), "r:w");
+    assert_eq!(voice_text(s, "Flute", 2, 1), "r:h.");
+    assert_eq!(voice_text(s, "Flute", 3, 1), "r:h.");
+    assert_eq!(s.time_signature_at(2), TimeSignature::new(3, 4));
+}
+
+#[test]
+fn time_signature_changes_refuse_bars_with_notes() {
+    let mut doc = doc_with(&["Flute"], 2);
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 2, "1"), "value": q(), "pitches": ["C5"]}),
+    );
+    let err = try_run(
+        &mut doc,
+        json!({"command": "set_time_signature", "measure": {"number": 1}, "time": {"numerator": 6, "denominator": 8}}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unsupported);
+    assert!(err.message.contains("bar 2"));
+}
+
+#[test]
+fn compound_meters_count_dotted_beats() {
+    let mut doc = doc_with(&["Flute"], 1);
+    run(
+        &mut doc,
+        json!({"command": "set_time_signature", "measure": {"number": 1}, "time": {"numerator": 6, "denominator": 8}}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "2"), "value": {"base": "eighth"}, "pitches": ["G4"]}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:q r:8 G4:8 r:q");
+}
+
+#[test]
+fn pickup_bars_are_bar_zero() {
+    let mut doc = doc_with(&["Flute"], 3);
+    run(
+        &mut doc,
+        json!({"command": "set_measure_kind", "measure": {"number": 1}, "kind": {"kind": "pickup", "length": "1/4"}}),
+    );
+    let s = doc.score();
+    assert!(s.has_pickup());
+    assert_eq!(voice_text(s, "Flute", 0, 1), "r:q");
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 0, "1"), "value": q(), "pitches": ["D5"]}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 2, "1"), "value": q(), "pitches": ["E5"]}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 2, 1), "E5:q r:q r:h");
+
+    let err = try_run(&mut doc, json!({"command": "set_measure_kind", "measure": {"number": 2}, "kind": {"kind": "pickup", "length": "1/4"}}))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    let err = try_run(
+        &mut doc,
+        json!({"command": "insert_measures", "before": {"number": 0}, "count": 1}),
+    )
+    .unwrap_err();
+    assert!(err.message.contains("pickup"));
+}
+
+#[test]
+fn shortening_a_bar_cannot_cut_off_notes() {
+    let mut doc = doc_with(&["Flute"], 1);
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "4"), "value": q(), "pitches": ["C5"]}),
+    );
+    let err = try_run(&mut doc, json!({"command": "set_measure_kind", "measure": {"number": 1}, "kind": {"kind": "irregular", "length": "3/4"}}))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Occupied);
+    run(
+        &mut doc,
+        json!({"command": "set_measure_kind", "measure": {"number": 1}, "kind": {"kind": "irregular", "length": "5/4"}}),
+    );
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:h r:q C5:q r:q");
+}
+
+#[test]
+fn removing_measures_keeps_later_signatures() {
+    let mut doc = doc_with(&["Flute"], 4);
+    run(
+        &mut doc,
+        json!({"command": "set_time_signature", "measure": {"number": 2}, "time": {"numerator": 3, "denominator": 4}}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "set_key_signature", "measure": {"number": 2}, "key": {"fifths": 2}}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "remove_measures", "from": {"number": 1}, "count": 2}),
+    );
+    let s = doc.score();
+    assert_eq!(s.measure_count(), 2);
+    assert_eq!(s.time_signature_at(0), TimeSignature::new(3, 4));
+    assert_eq!(s.key_signature_at(1).fifths, 2);
+    assert!(validate(s).is_empty());
+}
+
+#[test]
+fn second_voices_are_created_on_demand_and_removable() {
+    let mut doc = doc_with(&["Piano"], 1);
+    let mut at = pos("Piano", 1, "3");
+    at["position"]["voice"] = json!(2);
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": at, "value": q(), "pitches": ["G3"]}),
+    );
+    assert_eq!(voice_text(doc.score(), "Piano", 1, 2), "r:h G3:q r:q");
+    assert_eq!(voice_text(doc.score(), "Piano", 1, 1), "r:w");
+    run(
+        &mut doc,
+        json!({"command": "remove_voice", "staff": {"part": {"name": "Piano"}}, "measure": {"number": 1}, "voice": 2}),
+    );
+    assert_eq!(voice_text(doc.score(), "Piano", 1, 2), "-");
+    let err = try_run(&mut doc, json!({"command": "remove_voice", "staff": {"part": {"name": "Piano"}}, "measure": {"number": 1}, "voice": 1}))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+}
+
+#[test]
+fn part_names_are_unique_and_matched_without_case() {
+    let mut doc = doc_with(&["Violin I"], 1);
+    let err = try_run(&mut doc, json!({"command": "add_part", "name": "violin i"})).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    run(
+        &mut doc,
+        json!({"command": "add_part", "name": "Viola", "staves": ["alto"]}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "add_part", "name": "Violin II", "before": {"name": "viola"}}),
+    );
+    let names: Vec<_> = doc.score().parts().map(|p| p.name.clone()).collect();
+    assert_eq!(names, ["Violin I", "Violin II", "Viola"]);
+    run(
+        &mut doc,
+        json!({"command": "remove_part", "part": {"name": "VIOLIN I"}}),
+    );
+    assert_eq!(doc.score().part_count(), 2);
+    assert!(validate(doc.score()).is_empty());
+}
+
+#[test]
+fn transactions_are_all_or_nothing() {
+    let mut doc = doc_with(&["Flute"], 1);
+    let before = doc.score().clone();
+    let tx = Transaction::new(
+        "two notes",
+        vec![
+            cmd(
+                json!({"command": "write_event", "at": pos("Flute", 1, "1"), "value": q(), "pitches": ["C5"]}),
+            ),
+            cmd(
+                json!({"command": "write_event", "at": pos("Flute", 1, "1"), "value": q(), "pitches": ["D5"]}),
+            ),
+        ],
+    );
+    let err = doc.apply(&tx).unwrap_err();
+    assert_eq!(err.command_index, Some(1));
+    assert_eq!(err.code, ErrorCode::Occupied);
+    assert_eq!(doc.score(), &before);
+}
+
+#[test]
+fn metadata_can_be_set_and_cleared() {
+    let mut doc = Document::new();
+    run(
+        &mut doc,
+        json!({"command": "set_metadata", "title": "Air", "composer": "Anon."}),
+    );
+    assert_eq!(doc.score().metadata().title.as_deref(), Some("Air"));
+    run(&mut doc, json!({"command": "set_metadata", "composer": ""}));
+    assert_eq!(doc.score().metadata().composer, None);
+    assert_eq!(doc.score().metadata().title.as_deref(), Some("Air"));
+}

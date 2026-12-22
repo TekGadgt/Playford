@@ -1,0 +1,939 @@
+---
+source: crates/playford-core/tests/schema.rs
+expression: command_schema()
+---
+{
+  "$defs": {
+    "BaseValue": {
+      "description": "The undotted written value of a note or rest.",
+      "enum": [
+        "breve",
+        "whole",
+        "half",
+        "quarter",
+        "eighth",
+        "16th",
+        "32nd",
+        "64th",
+        "128th"
+      ],
+      "type": "string"
+    },
+    "Clef": {
+      "oneOf": [
+        {
+          "enum": [
+            "treble",
+            "bass",
+            "alto",
+            "tenor",
+            "percussion"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "treble8vb",
+          "description": "Treble clef sounding an octave lower (tenor voice, guitar).",
+          "type": "string"
+        }
+      ]
+    },
+    "EventId": {
+      "description": "A rest or a pitched event (one or more notes sounding together).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "EventRef": {
+      "anyOf": [
+        {
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/EventId"
+            }
+          },
+          "required": [
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The event this note belongs to.",
+          "properties": {
+            "note": {
+              "$ref": "#/$defs/NoteId"
+            }
+          },
+          "required": [
+            "note"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The event that starts exactly at this position.",
+          "properties": {
+            "position": {
+              "$ref": "#/$defs/Position"
+            }
+          },
+          "required": [
+            "position"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "An event (rest, note or chord)."
+    },
+    "Fraction": {
+      "description": "An exact fraction of a whole note, e.g. \"1/4\" for a quarter note or \"3/8\".",
+      "pattern": "^-?[0-9]+(/[0-9]+)?$",
+      "type": "string"
+    },
+    "InsertPoint": {
+      "anyOf": [
+        {
+          "description": "At the start of an existing event. `voice` defaults to that event's voice.",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/EventId"
+            },
+            "voice": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "position": {
+              "$ref": "#/$defs/Position"
+            }
+          },
+          "required": [
+            "position"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Where to write a new event."
+    },
+    "KeySignature": {
+      "description": "A key signature as a count of sharps (positive) or flats (negative).",
+      "properties": {
+        "fifths": {
+          "description": "-7 (seven flats) to 7 (seven sharps).",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128,
+          "type": "integer"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "fifths"
+      ],
+      "type": "object"
+    },
+    "MeasureId": {
+      "description": "A column of the shared measure grid.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "MeasureKind": {
+      "description": "What length a measure must have (DESIGN §3.5).",
+      "oneOf": [
+        {
+          "description": "Exactly the length of the current time signature.",
+          "properties": {
+            "kind": {
+              "const": "regular",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A pickup (anacrusis). Only allowed as the first measure; shorter than a full bar.",
+          "properties": {
+            "kind": {
+              "const": "pickup",
+              "type": "string"
+            },
+            "length": {
+              "$ref": "#/$defs/Fraction"
+            }
+          },
+          "required": [
+            "kind",
+            "length"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A deliberately irregular bar of the given length.",
+          "properties": {
+            "kind": {
+              "const": "irregular",
+              "type": "string"
+            },
+            "length": {
+              "$ref": "#/$defs/Fraction"
+            }
+          },
+          "required": [
+            "kind",
+            "length"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A cadenza or free-time bar of the given length; beats are not counted metrically.",
+          "properties": {
+            "kind": {
+              "const": "free",
+              "type": "string"
+            },
+            "length": {
+              "$ref": "#/$defs/Fraction"
+            }
+          },
+          "required": [
+            "kind",
+            "length"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MeasureRef": {
+      "anyOf": [
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/MeasureId"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "number": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "number"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A measure, by ID or by bar number (a pickup bar is bar 0; otherwise bars start at 1)."
+    },
+    "Mode": {
+      "enum": [
+        "major",
+        "minor"
+      ],
+      "type": "string"
+    },
+    "NoteId": {
+      "description": "One note inside a pitched event.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "NoteRef": {
+      "anyOf": [
+        {
+          "properties": {
+            "note": {
+              "$ref": "#/$defs/NoteId"
+            }
+          },
+          "required": [
+            "note"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A note of this event. `pitch` may be left out if the event has only one note.",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/EventId"
+            },
+            "pitch": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Pitch"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A note of the event starting at this position. `pitch` may be left out if the\nevent has only one note.",
+          "properties": {
+            "pitch": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Pitch"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "position": {
+              "$ref": "#/$defs/Position"
+            }
+          },
+          "required": [
+            "position"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "One note."
+    },
+    "NoteValue": {
+      "description": "A written note value: base value plus dots. Tuplets scale this (see the model).",
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/BaseValue"
+        },
+        "dots": {
+          "description": "Number of augmentation dots, 0 to 3.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "base"
+      ],
+      "type": "object"
+    },
+    "PartId": {
+      "description": "A part (one instrument or player).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "PartRef": {
+      "anyOf": [
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/PartId"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Matched without regard to case.",
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A part, by ID or by name."
+    },
+    "Pitch": {
+      "description": "A spelled concert pitch: letter, optional # / ## / b / bb, and octave, where middle C is C4. Examples: \"C4\", \"F#5\", \"Bb3\".",
+      "pattern": "^[A-G](##|#|bb|b)?-?[0-9]$",
+      "type": "string"
+    },
+    "Position": {
+      "description": "A musical position, as a person or a model would say it.",
+      "properties": {
+        "beat": {
+          "description": "Beat within the bar, counting from 1 in the meter's beat unit (dotted beats in\ncompound meters). Fractions of a beat are written \"2.5\" or \"2 1/3\". Defaults to \"1\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "measure": {
+          "description": "Bar number (a pickup bar is bar 0; otherwise bars start at 1).",
+          "format": "int64",
+          "type": "integer"
+        },
+        "part": {
+          "$ref": "#/$defs/PartRef"
+        },
+        "staff": {
+          "description": "Staff number within the part, from 1. Defaults to 1.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "voice": {
+          "description": "Voice 1 to 4. Defaults to 1.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "part",
+        "measure"
+      ],
+      "type": "object"
+    },
+    "StaffId": {
+      "description": "One staff of a part.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "StaffRef": {
+      "anyOf": [
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/StaffId"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "part": {
+              "$ref": "#/$defs/PartRef"
+            },
+            "staff": {
+              "description": "Staff number within the part, from 1 at the top. Defaults to 1.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "part"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A staff, by ID or by part and staff number."
+    },
+    "TimeSignature": {
+      "description": "A time signature. Only simple numerator/denominator meters for now.",
+      "properties": {
+        "denominator": {
+          "description": "A power of two: 1, 2, 4, 8, 16, 32 or 64.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "numerator": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "numerator",
+        "denominator"
+      ],
+      "type": "object"
+    },
+    "Transposition": {
+      "description": "How a part's written pitch relates to concert pitch:\nwritten = concert + this interval.\nA B♭ clarinet is `{ diatonic: 1, chromatic: 2 }` (written a major second higher).",
+      "properties": {
+        "chromatic": {
+          "description": "Change in semitones.",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128,
+          "type": "integer"
+        },
+        "diatonic": {
+          "description": "Change in staff steps.",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "diatonic",
+        "chromatic"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Every change to a score.",
+  "oneOf": [
+    {
+      "description": "Set the title and/or composer. Fields left out are unchanged; an empty string clears.",
+      "properties": {
+        "command": {
+          "const": "set_metadata",
+          "type": "string"
+        },
+        "composer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Add a part, filled with rests in every existing measure. Returns the part and staff IDs.",
+      "properties": {
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PartRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Insert above this part. Defaults to the bottom of the score."
+        },
+        "command": {
+          "const": "add_part",
+          "type": "string"
+        },
+        "instrument": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Display name, unique within the score.",
+          "type": "string"
+        },
+        "staves": {
+          "description": "One clef per staff, top to bottom. Defaults to a single treble staff.",
+          "items": {
+            "$ref": "#/$defs/Clef"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "transposition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transposition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Written pitch relative to concert pitch, for transposing instruments."
+        }
+      },
+      "required": [
+        "command",
+        "name"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remove a part and everything in it.",
+      "properties": {
+        "command": {
+          "const": "remove_part",
+          "type": "string"
+        },
+        "part": {
+          "$ref": "#/$defs/PartRef"
+        }
+      },
+      "required": [
+        "command",
+        "part"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Insert empty measures (full of rests). Returns the new measure IDs. A score with\nno measures starts in 4/4, C major.",
+      "properties": {
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MeasureRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Insert before this measure. Defaults to the end of the score."
+        },
+        "command": {
+          "const": "insert_measures",
+          "type": "string"
+        },
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command",
+        "count"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remove measures and their content. Time and key signatures that were in force\nafter the removed range stay in force.",
+      "properties": {
+        "command": {
+          "const": "remove_measures",
+          "type": "string"
+        },
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "$ref": "#/$defs/MeasureRef"
+        }
+      },
+      "required": [
+        "command",
+        "from",
+        "count"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Change the time signature from this measure until the next time signature change.\nThe affected bars must not contain notes yet (rebarring is not supported yet).",
+      "properties": {
+        "command": {
+          "const": "set_time_signature",
+          "type": "string"
+        },
+        "measure": {
+          "$ref": "#/$defs/MeasureRef"
+        },
+        "time": {
+          "$ref": "#/$defs/TimeSignature"
+        }
+      },
+      "required": [
+        "command",
+        "measure",
+        "time"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Change the key signature from this measure until the next key signature change.\nNotes keep their spelled pitches.",
+      "properties": {
+        "command": {
+          "const": "set_key_signature",
+          "type": "string"
+        },
+        "key": {
+          "$ref": "#/$defs/KeySignature"
+        },
+        "measure": {
+          "$ref": "#/$defs/MeasureRef"
+        }
+      },
+      "required": [
+        "command",
+        "measure",
+        "key"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Make a measure regular, a pickup, irregular or free. Shortening a measure\nrequires the cut-off part to hold only rests.",
+      "properties": {
+        "command": {
+          "const": "set_measure_kind",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/MeasureKind"
+        },
+        "measure": {
+          "$ref": "#/$defs/MeasureRef"
+        }
+      },
+      "required": [
+        "command",
+        "measure",
+        "kind"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Write a note, chord or rest at a position, replacing the rests there.\nReturns the event and note IDs.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/InsertPoint"
+        },
+        "command": {
+          "const": "write_event",
+          "type": "string"
+        },
+        "overwrite": {
+          "description": "Replace notes in the way instead of failing.",
+          "type": "boolean"
+        },
+        "pitches": {
+          "default": [],
+          "description": "Concert pitches. An empty list writes a rest; several write a chord.",
+          "items": {
+            "$ref": "#/$defs/Pitch"
+          },
+          "type": "array"
+        },
+        "value": {
+          "$ref": "#/$defs/NoteValue"
+        }
+      },
+      "required": [
+        "command",
+        "at",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Change an event's written value. Shortening leaves rests behind; lengthening\nconsumes following rests, or fails if notes are in the way unless `overwrite` is set.",
+      "properties": {
+        "command": {
+          "const": "set_duration",
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/EventRef"
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "value": {
+          "$ref": "#/$defs/NoteValue"
+        }
+      },
+      "required": [
+        "command",
+        "event",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Change a note's pitch. Ties that no longer connect equal pitches are removed.",
+      "properties": {
+        "command": {
+          "const": "set_pitch",
+          "type": "string"
+        },
+        "note": {
+          "$ref": "#/$defs/NoteRef"
+        },
+        "pitch": {
+          "$ref": "#/$defs/Pitch"
+        }
+      },
+      "required": [
+        "command",
+        "note",
+        "pitch"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Add a pitch to an event. A rest becomes a note; a note becomes a chord. The\nevent keeps its ID. Returns the new note ID.",
+      "properties": {
+        "command": {
+          "const": "add_note",
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/EventRef"
+        },
+        "pitch": {
+          "$ref": "#/$defs/Pitch"
+        }
+      },
+      "required": [
+        "command",
+        "event",
+        "pitch"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remove one note. Removing the last note turns the event into a rest.",
+      "properties": {
+        "command": {
+          "const": "remove_note",
+          "type": "string"
+        },
+        "note": {
+          "$ref": "#/$defs/NoteRef"
+        }
+      },
+      "required": [
+        "command",
+        "note"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Turn an event into a rest of the same length, keeping its ID.",
+      "properties": {
+        "command": {
+          "const": "delete_event",
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/EventRef"
+        }
+      },
+      "required": [
+        "command",
+        "event"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Tie a note to the note of the same pitch in the next event of its voice.",
+      "properties": {
+        "command": {
+          "const": "tie",
+          "type": "string"
+        },
+        "note": {
+          "$ref": "#/$defs/NoteRef"
+        }
+      },
+      "required": [
+        "command",
+        "note"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remove the tie starting at a note.",
+      "properties": {
+        "command": {
+          "const": "untie",
+          "type": "string"
+        },
+        "note": {
+          "$ref": "#/$defs/NoteRef"
+        }
+      },
+      "required": [
+        "command",
+        "note"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remove voice 2, 3 or 4 from one staff in one measure.",
+      "properties": {
+        "command": {
+          "const": "remove_voice",
+          "type": "string"
+        },
+        "measure": {
+          "$ref": "#/$defs/MeasureRef"
+        },
+        "staff": {
+          "$ref": "#/$defs/StaffRef"
+        },
+        "voice": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command",
+        "staff",
+        "measure",
+        "voice"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "Command"
+}

@@ -1,0 +1,298 @@
+//! Small musical value types: note values, meters, keys, clefs, transpositions.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::fraction::Fraction;
+
+/// The undotted written value of a note or rest.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum BaseValue {
+    Breve,
+    Whole,
+    Half,
+    Quarter,
+    Eighth,
+    #[serde(rename = "16th")]
+    Sixteenth,
+    #[serde(rename = "32nd")]
+    ThirtySecond,
+    #[serde(rename = "64th")]
+    SixtyFourth,
+    #[serde(rename = "128th")]
+    OneHundredTwentyEighth,
+}
+
+impl BaseValue {
+    /// From longest to shortest.
+    pub const ALL: [BaseValue; 9] = [
+        BaseValue::Breve,
+        BaseValue::Whole,
+        BaseValue::Half,
+        BaseValue::Quarter,
+        BaseValue::Eighth,
+        BaseValue::Sixteenth,
+        BaseValue::ThirtySecond,
+        BaseValue::SixtyFourth,
+        BaseValue::OneHundredTwentyEighth,
+    ];
+
+    /// Length in whole notes.
+    pub fn length(self) -> Fraction {
+        match self {
+            BaseValue::Breve => Fraction::from_int(2),
+            BaseValue::Whole => Fraction::ONE,
+            BaseValue::Half => Fraction::new(1, 2),
+            BaseValue::Quarter => Fraction::new(1, 4),
+            BaseValue::Eighth => Fraction::new(1, 8),
+            BaseValue::Sixteenth => Fraction::new(1, 16),
+            BaseValue::ThirtySecond => Fraction::new(1, 32),
+            BaseValue::SixtyFourth => Fraction::new(1, 64),
+            BaseValue::OneHundredTwentyEighth => Fraction::new(1, 128),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BaseValue::Breve => "breve",
+            BaseValue::Whole => "whole",
+            BaseValue::Half => "half",
+            BaseValue::Quarter => "quarter",
+            BaseValue::Eighth => "eighth",
+            BaseValue::Sixteenth => "16th",
+            BaseValue::ThirtySecond => "32nd",
+            BaseValue::SixtyFourth => "64th",
+            BaseValue::OneHundredTwentyEighth => "128th",
+        }
+    }
+}
+
+pub const MAX_DOTS: u8 = 3;
+
+/// A written note value: base value plus dots. Tuplets scale this (see the model).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct NoteValue {
+    pub base: BaseValue,
+    /// Number of augmentation dots, 0 to 3.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dots: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
+impl NoteValue {
+    pub const fn new(base: BaseValue, dots: u8) -> Self {
+        NoteValue { base, dots }
+    }
+
+    pub const fn plain(base: BaseValue) -> Self {
+        NoteValue { base, dots: 0 }
+    }
+
+    /// Written length in whole notes, before any tuplet scaling.
+    pub fn length(self) -> Fraction {
+        // base * (2 - 1/2^dots)
+        let b = self.base.length();
+        let tail = Fraction::new(1, 1 << self.dots.min(MAX_DOTS));
+        b * (Fraction::from_int(2) - tail)
+    }
+
+    pub fn check(self) -> Result<(), String> {
+        if self.dots > MAX_DOTS {
+            return Err(format!(
+                "{} dots is too many; at most {MAX_DOTS}",
+                self.dots
+            ));
+        }
+        Ok(())
+    }
+
+    /// The single note value (with up to [`MAX_DOTS`] dots) whose length is exactly
+    /// `len`, if there is one.
+    pub fn from_length(len: Fraction) -> Option<NoteValue> {
+        for base in BaseValue::ALL {
+            for dots in 0..=MAX_DOTS {
+                let v = NoteValue { base, dots };
+                if v.length() == len {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn describe(self) -> String {
+        let dots = match self.dots {
+            0 => "",
+            1 => "dotted ",
+            2 => "double-dotted ",
+            _ => "triple-dotted ",
+        };
+        format!("{dots}{}", self.base.name())
+    }
+}
+
+/// A time signature. Only simple numerator/denominator meters for now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct TimeSignature {
+    pub numerator: u8,
+    /// A power of two: 1, 2, 4, 8, 16, 32 or 64.
+    pub denominator: u8,
+}
+
+impl TimeSignature {
+    pub const fn new(numerator: u8, denominator: u8) -> Self {
+        TimeSignature {
+            numerator,
+            denominator,
+        }
+    }
+
+    /// Length of a full bar in whole notes.
+    pub fn bar_length(self) -> Fraction {
+        Fraction::new(self.numerator as i64, self.denominator as i64)
+    }
+
+    /// Compound meters (6/8, 9/8, 12/16, …) count dotted beats.
+    pub fn is_compound(self) -> bool {
+        self.numerator > 3 && self.numerator.is_multiple_of(3)
+    }
+
+    /// Length of one counted beat.
+    pub fn beat_length(self) -> Fraction {
+        let unit = Fraction::new(1, self.denominator as i64);
+        if self.is_compound() {
+            unit * Fraction::from_int(3)
+        } else {
+            unit
+        }
+    }
+
+    pub fn check(self) -> Result<(), String> {
+        if self.numerator == 0 {
+            return Err("time signature numerator must be at least 1".into());
+        }
+        if !matches!(self.denominator, 1 | 2 | 4 | 8 | 16 | 32 | 64) {
+            return Err(format!(
+                "time signature denominator {} is not a power of two from 1 to 64",
+                self.denominator
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Major,
+    Minor,
+}
+
+/// A key signature as a count of sharps (positive) or flats (negative).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct KeySignature {
+    /// -7 (seven flats) to 7 (seven sharps).
+    pub fifths: i8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+}
+
+impl KeySignature {
+    pub const fn new(fifths: i8, mode: Option<Mode>) -> Self {
+        KeySignature { fifths, mode }
+    }
+
+    pub fn check(self) -> Result<(), String> {
+        if !(-7..=7).contains(&self.fifths) {
+            return Err(format!(
+                "key signature with {} fifths is out of range -7 to 7",
+                self.fifths
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Clef {
+    Treble,
+    Bass,
+    Alto,
+    Tenor,
+    /// Treble clef sounding an octave lower (tenor voice, guitar).
+    Treble8vb,
+    Percussion,
+}
+
+/// How a part's written pitch relates to concert pitch:
+/// written = concert + this interval.
+/// A B♭ clarinet is `{ diatonic: 1, chromatic: 2 }` (written a major second higher).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct Transposition {
+    /// Change in staff steps.
+    pub diatonic: i8,
+    /// Change in semitones.
+    pub chromatic: i8,
+}
+
+/// What length a measure must have (DESIGN §3.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MeasureKind {
+    /// Exactly the length of the current time signature.
+    Regular,
+    /// A pickup (anacrusis). Only allowed as the first measure; shorter than a full bar.
+    Pickup { length: Fraction },
+    /// A deliberately irregular bar of the given length.
+    Irregular { length: Fraction },
+    /// A cadenza or free-time bar of the given length; beats are not counted metrically.
+    Free { length: Fraction },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dotted_lengths() {
+        let q = NoteValue::plain(BaseValue::Quarter);
+        assert_eq!(q.length(), Fraction::new(1, 4));
+        assert_eq!(
+            NoteValue::new(BaseValue::Quarter, 1).length(),
+            Fraction::new(3, 8)
+        );
+        assert_eq!(
+            NoteValue::new(BaseValue::Half, 2).length(),
+            Fraction::new(7, 8)
+        );
+        assert_eq!(
+            NoteValue::from_length(Fraction::new(3, 4)),
+            Some(NoteValue::new(BaseValue::Half, 1))
+        );
+        assert_eq!(NoteValue::from_length(Fraction::new(5, 8)), None);
+    }
+
+    #[test]
+    fn meters() {
+        let six_eight = TimeSignature::new(6, 8);
+        assert!(six_eight.is_compound());
+        assert_eq!(six_eight.beat_length(), Fraction::new(3, 8));
+        assert_eq!(TimeSignature::new(3, 4).beat_length(), Fraction::new(1, 4));
+        assert!(TimeSignature::new(4, 3).check().is_err());
+    }
+
+    #[test]
+    fn note_value_json() {
+        let v: NoteValue = serde_json::from_str(r#"{"base":"16th","dots":1}"#).unwrap();
+        assert_eq!(v, NoteValue::new(BaseValue::Sixteenth, 1));
+        let q: NoteValue = serde_json::from_str(r#"{"base":"quarter"}"#).unwrap();
+        assert_eq!(q.dots, 0);
+    }
+}

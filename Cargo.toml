@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# No license chosen yet (see docs/DESIGN.md §11). Nothing is published until one is.
+publish = false
+
+[workspace.dependencies]
+playford-core = { path = "crates/playford-core" }
+playford-theory = { path = "crates/playford-theory" }
+playford-io = { path = "crates/playford-io" }
+playford-ai = { path = "crates/playford-ai" }
+
+imbl = "7.1"
+num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
+num-traits = "0.2"
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+insta = { version = "1.49", features = ["json"] }
+proptest = "1.12"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

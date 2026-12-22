@@ -1,0 +1,37 @@
+//! Playford's core: the score model, stable IDs, commands, validation, transactions,
+//! undo and previews. It has no UI and depends on no other Playford crate.
+//!
+//! The only way to change a score is to run [`Command`]s through a [`Document`]. See
+//! `docs/DESIGN.md` for the design.
+
+mod command;
+mod document;
+mod edit;
+mod error;
+mod exec;
+mod fraction;
+mod ids;
+mod model;
+mod pitch;
+mod resolve;
+mod validate;
+mod values;
+
+pub use command::{
+    Command, CommandOutput, EventRef, InsertPoint, MeasureRef, NoteRef, PartRef, Position,
+    StaffRef, Transaction, command_schema, transaction_schema,
+};
+pub use document::{Applied, Document, Preview, PreviewId};
+pub use error::{CommandError, ErrorCode};
+pub use fraction::{Fraction, ParseFractionError};
+pub use ids::{AnyId, EventId, IdAllocator, MeasureId, NoteId, PartId, StaffId, TupletId};
+pub use model::{
+    DEFAULT_KEY, DEFAULT_TIME, Event, EventKind, EventLoc, MAX_VOICES, Measure, Metadata, Note,
+    Part, Score, Staff, StaffMeasure, Tuplet,
+};
+pub use pitch::{ParsePitchError, SpelledPitch, Step};
+pub use validate::{Violation, validate};
+pub use values::{
+    BaseValue, Clef, KeySignature, MAX_DOTS, MeasureKind, Mode, NoteValue, TimeSignature,
+    Transposition,
+};

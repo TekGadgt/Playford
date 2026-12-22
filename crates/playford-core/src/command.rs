@@ -1,0 +1,349 @@
+//! Commands (DESIGN §4). Every change to a score is one of these.
+//!
+//! Commands are plain data. The JSON Schema generated from [`Command`] is the set of
+//! AI tool definitions, so the UI and AI cannot drift apart. In JSON a command looks
+//! like `{"command": "set_pitch", "note": {"note": 42}, "pitch": "F#4"}`.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::ids::*;
+use crate::pitch::SpelledPitch;
+use crate::values::*;
+
+/// A part, by ID or by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum PartRef {
+    Id {
+        id: PartId,
+    },
+    /// Matched without regard to case.
+    Name {
+        name: String,
+    },
+}
+
+/// A measure, by ID or by bar number (a pickup bar is bar 0; otherwise bars start at 1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum MeasureRef {
+    Id { id: MeasureId },
+    Number { number: i64 },
+}
+
+/// A staff, by ID or by part and staff number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum StaffRef {
+    Id {
+        id: StaffId,
+    },
+    InPart {
+        part: PartRef,
+        /// Staff number within the part, from 1 at the top. Defaults to 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        staff: Option<u8>,
+    },
+}
+
+/// A musical position, as a person or a model would say it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Position {
+    pub part: PartRef,
+    /// Staff number within the part, from 1. Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staff: Option<u8>,
+    /// Voice 1 to 4. Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<u8>,
+    /// Bar number (a pickup bar is bar 0; otherwise bars start at 1).
+    pub measure: i64,
+    /// Beat within the bar, counting from 1 in the meter's beat unit (dotted beats in
+    /// compound meters). Fractions of a beat are written "2.5" or "2 1/3". Defaults to "1".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beat: Option<String>,
+}
+
+/// An event (rest, note or chord).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum EventRef {
+    Event {
+        event: EventId,
+    },
+    /// The event this note belongs to.
+    Note {
+        note: NoteId,
+    },
+    /// The event that starts exactly at this position.
+    Position {
+        position: Position,
+    },
+}
+
+/// One note.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum NoteRef {
+    Note {
+        note: NoteId,
+    },
+    /// A note of this event. `pitch` may be left out if the event has only one note.
+    Event {
+        event: EventId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pitch: Option<SpelledPitch>,
+    },
+    /// A note of the event starting at this position. `pitch` may be left out if the
+    /// event has only one note.
+    Position {
+        position: Position,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pitch: Option<SpelledPitch>,
+    },
+}
+
+/// Where to write a new event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum InsertPoint {
+    /// At the start of an existing event. `voice` defaults to that event's voice.
+    Event {
+        event: EventId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice: Option<u8>,
+    },
+    Position {
+        position: Position,
+    },
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Every change to a score.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum Command {
+    /// Set the title and/or composer. Fields left out are unchanged; an empty string clears.
+    SetMetadata {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        composer: Option<String>,
+    },
+    /// Add a part, filled with rests in every existing measure. Returns the part and staff IDs.
+    AddPart {
+        /// Display name, unique within the score.
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instrument: Option<String>,
+        /// One clef per staff, top to bottom. Defaults to a single treble staff.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        staves: Option<Vec<Clef>>,
+        /// Written pitch relative to concert pitch, for transposing instruments.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transposition: Option<Transposition>,
+        /// Insert above this part. Defaults to the bottom of the score.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<PartRef>,
+    },
+    /// Remove a part and everything in it.
+    RemovePart { part: PartRef },
+    /// Insert empty measures (full of rests). Returns the new measure IDs. A score with
+    /// no measures starts in 4/4, C major.
+    InsertMeasures {
+        /// Insert before this measure. Defaults to the end of the score.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<MeasureRef>,
+        count: u32,
+    },
+    /// Remove measures and their content. Time and key signatures that were in force
+    /// after the removed range stay in force.
+    RemoveMeasures { from: MeasureRef, count: u32 },
+    /// Change the time signature from this measure until the next time signature change.
+    /// The affected bars must not contain notes yet (rebarring is not supported yet).
+    SetTimeSignature {
+        measure: MeasureRef,
+        time: TimeSignature,
+    },
+    /// Change the key signature from this measure until the next key signature change.
+    /// Notes keep their spelled pitches.
+    SetKeySignature {
+        measure: MeasureRef,
+        key: KeySignature,
+    },
+    /// Make a measure regular, a pickup, irregular or free. Shortening a measure
+    /// requires the cut-off part to hold only rests.
+    SetMeasureKind {
+        measure: MeasureRef,
+        kind: MeasureKind,
+    },
+    /// Write a note, chord or rest at a position, replacing the rests there.
+    /// Returns the event and note IDs.
+    WriteEvent {
+        at: InsertPoint,
+        value: NoteValue,
+        /// Concert pitches. An empty list writes a rest; several write a chord.
+        #[serde(default)]
+        pitches: Vec<SpelledPitch>,
+        /// Replace notes in the way instead of failing.
+        #[serde(default, skip_serializing_if = "is_false")]
+        overwrite: bool,
+    },
+    /// Change an event's written value. Shortening leaves rests behind; lengthening
+    /// consumes following rests, or fails if notes are in the way unless `overwrite` is set.
+    SetDuration {
+        event: EventRef,
+        value: NoteValue,
+        #[serde(default, skip_serializing_if = "is_false")]
+        overwrite: bool,
+    },
+    /// Change a note's pitch. Ties that no longer connect equal pitches are removed.
+    SetPitch { note: NoteRef, pitch: SpelledPitch },
+    /// Add a pitch to an event. A rest becomes a note; a note becomes a chord. The
+    /// event keeps its ID. Returns the new note ID.
+    AddNote {
+        event: EventRef,
+        pitch: SpelledPitch,
+    },
+    /// Remove one note. Removing the last note turns the event into a rest.
+    RemoveNote { note: NoteRef },
+    /// Turn an event into a rest of the same length, keeping its ID.
+    DeleteEvent { event: EventRef },
+    /// Tie a note to the note of the same pitch in the next event of its voice.
+    Tie { note: NoteRef },
+    /// Remove the tie starting at a note.
+    Untie { note: NoteRef },
+    /// Remove voice 2, 3 or 4 from one staff in one measure.
+    RemoveVoice {
+        staff: StaffRef,
+        measure: MeasureRef,
+        voice: u8,
+    },
+}
+
+impl Command {
+    /// The command's name as it appears in JSON.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Command::SetMetadata { .. } => "set_metadata",
+            Command::AddPart { .. } => "add_part",
+            Command::RemovePart { .. } => "remove_part",
+            Command::InsertMeasures { .. } => "insert_measures",
+            Command::RemoveMeasures { .. } => "remove_measures",
+            Command::SetTimeSignature { .. } => "set_time_signature",
+            Command::SetKeySignature { .. } => "set_key_signature",
+            Command::SetMeasureKind { .. } => "set_measure_kind",
+            Command::WriteEvent { .. } => "write_event",
+            Command::SetDuration { .. } => "set_duration",
+            Command::SetPitch { .. } => "set_pitch",
+            Command::AddNote { .. } => "add_note",
+            Command::RemoveNote { .. } => "remove_note",
+            Command::DeleteEvent { .. } => "delete_event",
+            Command::Tie { .. } => "tie",
+            Command::Untie { .. } => "untie",
+            Command::RemoveVoice { .. } => "remove_voice",
+        }
+    }
+}
+
+/// A list of commands that succeeds or fails as a whole, and becomes one undo step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Transaction {
+    /// Shown in the undo history and announced by screen readers.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    pub commands: Vec<Command>,
+}
+
+impl Transaction {
+    pub fn new(label: impl Into<String>, commands: Vec<Command>) -> Self {
+        Transaction {
+            label: label.into(),
+            commands,
+        }
+    }
+
+    pub fn single(command: Command) -> Self {
+        Transaction {
+            label: String::new(),
+            commands: vec![command],
+        }
+    }
+
+    /// The label, or a default made from the command names.
+    pub fn display_label(&self) -> String {
+        if !self.label.is_empty() {
+            return self.label.clone();
+        }
+        match self.commands.as_slice() {
+            [] => "empty".to_string(),
+            [c] => c.name().replace('_', " "),
+            [c, rest @ ..] => format!("{} and {} more", c.name().replace('_', " "), rest.len()),
+        }
+    }
+}
+
+/// What one command created.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CommandOutput {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created: Vec<AnyId>,
+}
+
+/// JSON Schema for [`Command`]: the AI tool definitions.
+pub fn command_schema() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(Command)).expect("schema serializes")
+}
+
+/// JSON Schema for [`Transaction`].
+pub fn transaction_schema() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(Transaction)).expect("schema serializes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_round_trip_through_json() {
+        let json = r#"{"command":"write_event",
+            "at":{"position":{"part":{"name":"Violin I"},"measure":12,"beat":"3"}},
+            "value":{"base":"quarter","dots":1},
+            "pitches":["C#5"]}"#;
+        let cmd: Command = serde_json::from_str(json).unwrap();
+        let Command::WriteEvent {
+            at,
+            pitches,
+            overwrite,
+            ..
+        } = &cmd
+        else {
+            panic!()
+        };
+        assert!(!overwrite);
+        assert_eq!(pitches[0].to_string(), "C#5");
+        assert!(matches!(at, InsertPoint::Position { position } if position.measure == 12));
+        let back: Command = serde_json::from_value(serde_json::to_value(&cmd).unwrap()).unwrap();
+        assert_eq!(cmd, back);
+    }
+
+    #[test]
+    fn note_refs_resolve_their_variant() {
+        let r: NoteRef = serde_json::from_str(r#"{"note":5}"#).unwrap();
+        assert_eq!(r, NoteRef::Note { note: NoteId(5) });
+        let r: NoteRef = serde_json::from_str(r#"{"event":5,"pitch":"E4"}"#).unwrap();
+        assert!(matches!(
+            r,
+            NoteRef::Event {
+                event: EventId(5),
+                pitch: Some(_)
+            }
+        ));
+        let r: MeasureRef = serde_json::from_str(r#"{"number":0}"#).unwrap();
+        assert_eq!(r, MeasureRef::Number { number: 0 });
+    }
+}
