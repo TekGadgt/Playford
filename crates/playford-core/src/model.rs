@@ -457,11 +457,15 @@ impl Score {
 
     /// Removes a staff's content in one measure, dropping every event in it.
     pub(crate) fn clear_staff_measure(&mut self, staff: StaffId, measure: MeasureId) {
-        let Some(sm) = self
-            .content
-            .get_mut(&staff)
-            .and_then(|m| m.remove(&measure))
-        else {
+        let Some(per) = self.content.get_mut(&staff) else {
+            return;
+        };
+        let removed = per.remove(&measure);
+        // A staff with no measures has no entry, so equal scores compare equal.
+        if per.is_empty() {
+            self.content.remove(&staff);
+        }
+        let Some(sm) = removed else {
             return;
         };
         for (_, events) in sm.voices {

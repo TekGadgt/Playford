@@ -332,8 +332,12 @@ dependencies = [
 name = "playford-io"
 version = "0.1.0"
 dependencies = [
+ "imbl",
+ "insta",
  "playford-core",
  "playford-theory",
+ "proptest",
+ "serde_json",
 ]
 
 [[package]]

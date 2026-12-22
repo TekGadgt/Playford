@@ -155,7 +155,7 @@ Requirements:
 - IDs are optional. Output can include them (for edits) or leave them out (for generation).
 - The grammar is small enough to describe fully in a system prompt.
 
-MusicXML import and export and MIDI export (via `midly`) live in `playford-io` as separate converters. Playford's native file format is its own (likely PTF or a serde-based format plus metadata); this choice is still open.
+MusicXML import and export and MIDI export (via `midly`) live in `playford-io` as separate converters. Playford's native file format is PTF with full IDs (`docs/PTF.md`).
 
 ---
 
@@ -317,12 +317,13 @@ playford/
 
 **M1: Core.** Data model, IDs, command enum and validation, transactions and undo with snapshots, semantic diff, text-format parser and writer, verbal descriptions and navigation, and a CLI to load, run commands, print and save. Property tests check that the score always stays valid.
 
-Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests, tuplets (create, remove, and editing inside them; nested tuplets are not supported yet), rest normalization (§3.5), rebarring (§3.6), and the semantic diff (§4.4). Remaining M1 work, in rough order:
+Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests, tuplets (create, remove, and editing inside them; nested tuplets are not supported yet), rest normalization (§3.5), rebarring (§3.6), the semantic diff (§4.4), and PTF (`docs/PTF.md`): parsing, loading and writing whole documents with or without IDs, and saving and loading the native file format losslessly. Remaining M1 work, in rough order:
 
-1. **Text format (PTF)** parser and writer in `playford-io`.
+1. **Applying PTF chunks:** replace some bars of some staves and voices in an existing score, as one transaction run as a preview, with echoes checked against the score.
 2. **Verbal descriptions and navigation,** including the caret for fast entry.
 3. **CLI** to load, run commands, print and save.
-4. **Insert and delete time:** add or remove time at a position in one voice or all staves, pushing later music along and re-flowing it with the rebarring engine. Needed for insert mode in fast entry (§4.5).
+4. **Clef changes** anywhere in a staff, including mid-bar (a bassoon moving into tenor clef), written inline in PTF.
+5. **Insert and delete time:** add or remove time at a position in one voice or all staves, pushing later music along and re-flowing it with the rebarring engine. Needed for insert mode in fast entry (§4.5).
 
 **M2: Theory and AI.** The theory engine; MusicXML import and export and MIDI export; the provider trait with Anthropic and OpenAI adapters; the feature registry; harmonic analysis; harmonic generation; part and full-score generation; suggest a few measures; and the MCP server. All of it can be used from the CLI.
 
@@ -340,6 +341,5 @@ Done so far: model, IDs, commands and schema, validation, transactions, undo, pr
   If you want any company shipping a modified Playford to publish its changes, choose GPL-3.0. If you want the core crates (model, theory, text format) widely reused, including in closed projects, choose MIT/Apache-2.0. A split is possible: permissive core crates with a GPL app.
 - **GUI toolkit (M3).** It must be native and support AccessKit. Candidates to evaluate: egui (has AccessKit; immediate mode), Slint (has accessibility; declarative), iced (accessibility support is still in progress), or a custom wgpu/vello canvas inside one of these. Notation drawing will be custom in every case, using SMuFL glyphs from the Bravura font (OFL).
 - **Engraving.** This is the largest single risk. The options are to write native layout in Rust, or to embed Verovio, a C++ library that is not a webview, as an interim renderer. The decision affects the license.
-- **Native file format.** Text format plus metadata, or a serde/binary format?
 - **PDF import timing and engine.** Late M2 or after M3? Vision model alone, or a classic OMR engine first? Audiveris, the main open-source OMR engine, is AGPL-3.0 and written in Java; running it as a separate program would affect the license choice less than linking it.
 - **Local models.** The Provider trait should be designed so local models can be added later. Is that wanted early?

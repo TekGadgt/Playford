@@ -1,0 +1,773 @@
+//! [`Ast`] to [`Document`]: checks the music (bar totals, echoes, ties, tuplets, IDs)
+//! and assembles the score with [`ScoreBuilder`].
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use imbl::Vector;
+use playford_core::{
+    AnyId, BaseValue, Clef, DEFAULT_KEY, DEFAULT_TIME, Document, Event, EventId, EventKind,
+    EventLoc, Fraction, IdAllocator, KeySignature, Measure, MeasureId, MeasureKind, Metadata, Note,
+    NoteId, NoteValue, Part, PartId, ScoreBuilder, Staff, StaffId, TimeSignature, Tuplet, TupletId,
+};
+
+use super::ast::*;
+use super::parse::{clef_name, key_text, parse};
+use super::{MAX_ERRORS, PtfError};
+
+/// Longest irregular or free bar, in whole notes (as for the set_measure_kind command).
+const MAX_BAR_LENGTH: i64 = 16;
+
+/// Parses and loads a PTF document into a new [`Document`] with no history.
+pub fn load(text: &str) -> Result<Document, Vec<PtfError>> {
+    let ast = parse(text)?;
+    load_ast(&ast)
+}
+
+struct PartInfo {
+    staves: Vec<(StaffId, Clef)>,
+}
+
+/// What the document says about one staff, voice and bar.
+enum Slot {
+    /// `R`, optionally with the ID of its single filler rest.
+    Rests(Option<u64>),
+    Events(Vec<Event>),
+}
+
+struct TieRequest {
+    key: (StaffId, u8),
+    measure: usize,
+    /// Position of the event in its bar.
+    pos: usize,
+    note: NoteId,
+    /// The target written in the text (`~n22`), if any.
+    explicit: Option<NoteId>,
+    pitch: playford_core::SpelledPitch,
+    span: Span,
+    bar: i64,
+}
+
+/// Where a time or key signature in force at a bar was set.
+#[derive(Clone, Copy)]
+struct Source {
+    bar: i64,
+    line: Option<usize>,
+}
+
+impl Source {
+    fn describe(self) -> String {
+        match self.line {
+            Some(l) => format!("the global line on line {l} sets it at bar {}", self.bar),
+            None => "no global line sets it, so the default applies".into(),
+        }
+    }
+}
+
+struct Loader {
+    errors: Vec<PtfError>,
+    fresh: IdAllocator,
+}
+
+impl Loader {
+    fn err(&mut self, e: PtfError) {
+        if self.errors.len() < MAX_ERRORS {
+            self.errors.push(e);
+        }
+    }
+
+    fn id<T>(
+        &mut self,
+        given: Option<u64>,
+        make: fn(u64) -> T,
+        new: fn(&mut IdAllocator) -> T,
+    ) -> T {
+        match given {
+            Some(raw) => make(raw),
+            None => new(&mut self.fresh),
+        }
+    }
+}
+
+/// Loads a parsed document. See [`load`].
+pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
+    let start = (ast.max_id + 1).max(ast.next_id.unwrap_or(1));
+    let mut l = Loader {
+        errors: Vec::new(),
+        fresh: IdAllocator::starting_at(start),
+    };
+    let mut builder = ScoreBuilder::new();
+    builder.set_metadata(Metadata {
+        title: ast.title.clone(),
+        composer: ast.composer.clone(),
+    });
+
+    // Parts.
+    let mut parts: HashMap<&str, PartInfo> = HashMap::new();
+    let mut names = HashSet::new();
+    for decl in &ast.parts {
+        if parts.contains_key(decl.alias.as_str()) {
+            l.err(PtfError::at(
+                decl.span.line,
+                decl.span.col,
+                format!("the alias {:?} is used by two parts", decl.alias),
+            ));
+            continue;
+        }
+        if !names.insert(decl.name.to_lowercase()) {
+            l.err(
+                PtfError::at(
+                    decl.span.line,
+                    decl.span.col,
+                    format!("two parts are named {:?}", decl.name),
+                )
+                .hint("part names must differ (ignoring case)"),
+            );
+            continue;
+        }
+        let id = l.id(decl.id, PartId, IdAllocator::part);
+        let staves: Vec<(StaffId, Clef)> = decl
+            .clefs
+            .iter()
+            .map(|(c, sid)| (l.id(*sid, StaffId, IdAllocator::staff), *c))
+            .collect();
+        builder.add_part(
+            Part {
+                id,
+                name: decl.name.clone(),
+                instrument: decl.instrument.clone(),
+                transposition: decl.transposition,
+                staves: Vector::new(),
+            },
+            staves
+                .iter()
+                .map(|(sid, clef)| Staff {
+                    id: *sid,
+                    part: id,
+                    clef: *clef,
+                })
+                .collect(),
+        );
+        parts.insert(&decl.alias, PartInfo { staves });
+    }
+
+    // Measures: which bars exist, and what the global lines say about them.
+    let mut cells: BTreeMap<i64, (&Cell, usize)> = BTreeMap::new();
+    for g in &ast.globals {
+        for (k, cell) in g.cells.iter().enumerate() {
+            let bar = g.first + k as i64;
+            if let Some((_, other)) = cells.insert(bar, (cell, g.span.line)) {
+                l.err(
+                    PtfError::at(
+                        g.span.line,
+                        g.span.col,
+                        format!("bar {bar} is also covered by the global line on line {other}"),
+                    )
+                    .hint("each bar may appear in only one global line")
+                    .bar(bar),
+                );
+            }
+        }
+    }
+    let pickup = cells
+        .get(&0)
+        .is_some_and(|(c, _)| matches!(c.kind, Some(KindDecl::Pickup(_))));
+    for (&bar, (cell, _)) in &cells {
+        if bar != 0 && matches!(cell.kind, Some(KindDecl::Pickup(_))) {
+            l.err(
+                PtfError::at(cell.span.line, cell.span.col, "only bar 0 can be a pickup")
+                    .hint("a pickup is numbered bar 0 and the first full bar is bar 1")
+                    .bar(bar),
+            );
+        }
+    }
+    let starts = ast
+        .globals
+        .iter()
+        .map(|g| (g.first, g.span))
+        .chain(ast.lines.iter().map(|m| (m.first, m.span)));
+    for (first, span) in starts {
+        if first == 0 && !pickup {
+            l.err(
+                PtfError::at(span.line, span.col, "bar 0 exists only when it is a pickup")
+                    .hint("mark it in a global line: global 0: | pickup 1/4 |")
+                    .bar(0),
+            );
+        }
+    }
+    let last_bar = ast
+        .globals
+        .iter()
+        .map(|g| g.first + g.cells.len() as i64 - 1)
+        .chain(ast.lines.iter().map(|m| m.first + m.bars.len() as i64 - 1))
+        .max();
+    let count = match last_bar {
+        None => 0,
+        Some(b) if pickup => b + 1,
+        Some(b) => b,
+    }
+    .max(0) as usize;
+    let first_number = if pickup { 0 } else { 1 };
+    let index_of = |bar: i64| (bar - first_number) as usize;
+
+    let mut measure_ids = Vec::with_capacity(count);
+    let mut time_at: Vec<(TimeSignature, Source)> = Vec::with_capacity(count);
+    let mut key_at: Vec<(KeySignature, Source)> = Vec::with_capacity(count);
+    let mut lengths = Vec::with_capacity(count);
+    let mut time = (
+        DEFAULT_TIME,
+        Source {
+            bar: first_number,
+            line: None,
+        },
+    );
+    let mut key = (
+        DEFAULT_KEY,
+        Source {
+            bar: first_number,
+            line: None,
+        },
+    );
+    for i in 0..count {
+        let bar = i as i64 + first_number;
+        let (cell, line) = match cells.get(&bar) {
+            Some((c, line)) => (Some(*c), Some(*line)),
+            None => (None, None),
+        };
+        let id = l.id(cell.and_then(|c| c.id), MeasureId, IdAllocator::measure);
+        let source = Source { bar, line };
+        let mut m = Measure {
+            id,
+            kind: MeasureKind::Regular,
+            time: None,
+            key: None,
+        };
+        if let Some(c) = cell {
+            if let Some(t) = c.time {
+                m.time = Some(t);
+                time = (t, source);
+            }
+            if let Some(k) = c.key {
+                m.key = Some(k);
+                key = (k, source);
+            }
+            m.kind = match c.kind {
+                None | Some(KindDecl::Regular) => MeasureKind::Regular,
+                Some(KindDecl::Pickup(length)) => MeasureKind::Pickup { length },
+                Some(KindDecl::Irregular(length)) => MeasureKind::Irregular { length },
+                Some(KindDecl::Free(length)) => MeasureKind::Free { length },
+            };
+        }
+        if i == 0 {
+            m.time.get_or_insert(DEFAULT_TIME);
+            m.key.get_or_insert(DEFAULT_KEY);
+        }
+        let len = match m.kind {
+            MeasureKind::Regular => time.0.bar_length(),
+            MeasureKind::Pickup { length }
+            | MeasureKind::Irregular { length }
+            | MeasureKind::Free { length } => {
+                let span = cell.map(|c| c.span).unwrap_or_default();
+                if !length.is_multiple_of(BaseValue::OneHundredTwentyEighth.length())
+                    || length > Fraction::from_int(MAX_BAR_LENGTH)
+                {
+                    l.err(PtfError::at(
+                        span.line,
+                        span.col,
+                        format!("bar length {length} must be a whole number of 128th notes, at most {MAX_BAR_LENGTH} whole notes"),
+                    )
+                    .bar(bar));
+                }
+                if matches!(m.kind, MeasureKind::Pickup { .. }) && length >= time.0.bar_length() {
+                    l.err(
+                        PtfError::at(
+                            span.line,
+                            span.col,
+                            format!(
+                                "a pickup of {length} is not shorter than a full bar of {}",
+                                time.0.bar_length()
+                            ),
+                        )
+                        .bar(bar),
+                    );
+                }
+                length
+            }
+        };
+        measure_ids.push(id);
+        time_at.push(time);
+        key_at.push(key);
+        lengths.push(len);
+        builder.add_measure(m);
+    }
+
+    // Music.
+    let mut slots: HashMap<(StaffId, u8, usize), Slot> = HashMap::new();
+    let mut covered: HashMap<(StaffId, u8, usize), usize> = HashMap::new();
+    let mut tuplets: Vec<Tuplet> = Vec::new();
+    let mut ties: Vec<TieRequest> = Vec::new();
+    for line in &ast.lines {
+        let Some(part) = parts.get(line.alias.as_str()) else {
+            l.err(
+                PtfError::at(
+                    line.span.line,
+                    line.span.col,
+                    format!("no part has the alias {:?}", line.alias),
+                )
+                .hint("declare parts with a part line, such as: part vln \"Violin\""),
+            );
+            continue;
+        };
+        let Some(&(staff, clef)) = part.staves.get(line.staff - 1) else {
+            l.err(PtfError::at(
+                line.span.line,
+                line.span.col,
+                format!(
+                    "{} has {} staff(s), so there is no staff {}",
+                    line.alias,
+                    part.staves.len(),
+                    line.staff
+                ),
+            ));
+            continue;
+        };
+        let who = describe_line(line);
+        for (k, bar) in line.bars.iter().enumerate() {
+            let number = line.first + k as i64;
+            if number < first_number {
+                continue; // reported above
+            }
+            let mi = index_of(number);
+            let key3 = (staff, line.voice, mi);
+            if let Some(other) = covered.insert(key3, line.span.line) {
+                l.err(
+                    PtfError::at(
+                        bar.span.line,
+                        bar.span.col,
+                        format!("{who} bar {number} is also written on line {other}"),
+                    )
+                    .bar(number),
+                );
+                continue;
+            }
+            check_echoes(&mut l, bar, number, clef, time_at[mi], key_at[mi]);
+            let len = lengths[mi];
+            match &bar.content {
+                BarContent::Empty if line.voice == 1 => {
+                    l.err(
+                        PtfError::at(
+                            bar.span.line,
+                            bar.span.col,
+                            format!("{who} bar {number} is empty"),
+                        )
+                        .hint("voice 1 is always present; write R for a bar of rests")
+                        .bar(number),
+                    );
+                }
+                BarContent::Empty => {}
+                BarContent::Rest(id, span) => {
+                    if id.is_some() && NoteValue::from_length(len).is_none() {
+                        l.err(PtfError::at(
+                            span.line,
+                            span.col,
+                            format!("no single rest fills a bar of {len}, so R cannot carry one rest's ID"),
+                        )
+                        .hint("write the rests out, each with its ID")
+                        .bar(number));
+                    }
+                    slots.insert(key3, Slot::Rests(*id));
+                }
+                BarContent::Items(items) => {
+                    let before = l.errors.len();
+                    let mut events = Vec::new();
+                    let mut total = Fraction::ZERO;
+                    for item in items {
+                        match item {
+                            Item::Event(e) => {
+                                total += e.value.length();
+                                let ev = make_event(
+                                    &mut l,
+                                    e,
+                                    None,
+                                    key3,
+                                    mi,
+                                    events.len(),
+                                    number,
+                                    &mut ties,
+                                );
+                                events.push(ev);
+                            }
+                            Item::Tuplet(t) => {
+                                let tid = l.id(t.id, TupletId, IdAllocator::tuplet);
+                                let written: Fraction = t
+                                    .events
+                                    .iter()
+                                    .map(|e| e.value.length())
+                                    .fold(Fraction::ZERO, |a, b| a + b);
+                                let want = t.unit.length() * Fraction::from_int(t.actual as i64);
+                                if !(2..=32).contains(&t.actual)
+                                    || t.normal == 0
+                                    || t.actual == t.normal
+                                {
+                                    l.err(PtfError::at(
+                                        t.span.line,
+                                        t.span.col,
+                                        format!("{}:{} is not a supported tuplet ratio", t.actual, t.normal),
+                                    )
+                                    .hint("the first number is 2 to 32 and the two numbers differ")
+                                    .bar(number));
+                                } else if written != want {
+                                    l.err(PtfError::at(
+                                        t.span.line,
+                                        t.span.col,
+                                        format!(
+                                            "the tuplet {}:{}/{} must hold {want} of written values, but its events add up to {written}",
+                                            t.actual,
+                                            t.normal,
+                                            super::parse::value_text(t.unit)
+                                        ),
+                                    )
+                                    .bar(number));
+                                }
+                                total += t.unit.length() * Fraction::from_int(t.normal as i64);
+                                let mut members = Vector::new();
+                                for e in &t.events {
+                                    let ev = make_event(
+                                        &mut l,
+                                        e,
+                                        Some(tid),
+                                        key3,
+                                        mi,
+                                        events.len(),
+                                        number,
+                                        &mut ties,
+                                    );
+                                    members.push_back(ev.id);
+                                    events.push(ev);
+                                }
+                                tuplets.push(Tuplet {
+                                    id: tid,
+                                    actual: t.actual,
+                                    normal: t.normal,
+                                    unit: t.unit,
+                                    events: members,
+                                });
+                            }
+                            Item::Clef(c, span) => {
+                                l.err(
+                                    PtfError::at(
+                                        span.line,
+                                        span.col,
+                                        format!(
+                                            "clef changes inside a bar ({}) are not supported yet",
+                                            clef_name(*c)
+                                        ),
+                                    )
+                                    .bar(number),
+                                );
+                            }
+                        }
+                    }
+                    if total != len {
+                        let (dir, diff) = if total < len {
+                            ("short", len - total)
+                        } else {
+                            ("long", total - len)
+                        };
+                        let by = NoteValue::from_length(diff).map_or_else(
+                            || format!("{diff} of a whole note"),
+                            |v| format!("a {}", v.describe()),
+                        );
+                        l.err(PtfError::at(
+                            bar.span.line,
+                            bar.span.col,
+                            format!("{who} bar {number} adds up to {total}, but the bar is {len} long"),
+                        )
+                        .hint(format!("the bar is {dir} by {by}"))
+                        .bar(number));
+                    }
+                    if l.errors.len() == before {
+                        slots.insert(key3, Slot::Events(events));
+                    }
+                }
+            }
+        }
+    }
+
+    // Ties: each tied note goes to the note of the same pitch in the next event.
+    let mut targets: HashMap<NoteId, NoteId> = HashMap::new();
+    for t in &ties {
+        let next = match slots.get(&(t.key.0, t.key.1, t.measure)) {
+            Some(Slot::Events(evs)) if t.pos + 1 < evs.len() => Some(&evs[t.pos + 1]),
+            _ => match slots.get(&(t.key.0, t.key.1, t.measure + 1)) {
+                Some(Slot::Events(evs)) => evs.first(),
+                _ => None,
+            },
+        };
+        let after = (t.key.0, t.key.1, t.measure + 1);
+        let same_bar_has_more = matches!(
+            slots.get(&(t.key.0, t.key.1, t.measure)),
+            Some(Slot::Events(evs)) if t.pos + 1 < evs.len()
+        );
+        if !slots.contains_key(&(t.key.0, t.key.1, t.measure))
+            || (!same_bar_has_more && covered.contains_key(&after) && !slots.contains_key(&after))
+        {
+            continue; // a bar involved had errors, already reported
+        }
+        // Prefer the same spelling; otherwise the same sounding pitch (an enharmonic
+        // respelling), not already the target of another tie.
+        let taken: HashSet<NoteId> = targets.values().copied().collect();
+        if let Some(want) = t.explicit {
+            match next.and_then(|ev| ev.notes().find(|n| n.id == want)) {
+                Some(n) if n.pitch.midi() == t.pitch.midi() && !taken.contains(&want) => {
+                    targets.insert(t.note, want);
+                }
+                _ => l.err(PtfError::at(
+                    t.span.line,
+                    t.span.col,
+                    format!("the tie from {} goes to {want}, which is not a free {} in the next event", t.pitch, t.pitch),
+                )
+                .bar(t.bar)),
+            }
+            continue;
+        }
+        let target = next.and_then(|ev| {
+            ev.notes()
+                .find(|n| n.pitch == t.pitch && !taken.contains(&n.id))
+                .or_else(|| {
+                    ev.notes()
+                        .find(|n| n.pitch.midi() == t.pitch.midi() && !taken.contains(&n.id))
+                })
+        });
+        match target {
+            Some(n) => {
+                targets.insert(t.note, n.id);
+            }
+            None => l.err(
+                PtfError::at(
+                    t.span.line,
+                    t.span.col,
+                    format!(
+                        "the tie from {} has no {} in the next event to go to",
+                        t.pitch, t.pitch
+                    ),
+                )
+                .hint("a tie joins a note to the same pitch in the very next event of the voice")
+                .bar(t.bar),
+            ),
+        }
+    }
+
+    if !l.errors.is_empty() {
+        return Err(l.errors);
+    }
+
+    // Assemble, in staff order then measure order so IDs from R come out predictably.
+    let mut keys: Vec<_> = slots.keys().copied().collect();
+    keys.sort_by_key(|(s, v, m)| (*m, *s, *v));
+    for k in keys {
+        let (staff, voice, mi) = k;
+        let loc = EventLoc {
+            staff,
+            measure: measure_ids[mi],
+            voice,
+        };
+        match slots.remove(&k).expect("key listed") {
+            Slot::Rests(None) => builder.add_voice(loc),
+            Slot::Rests(Some(raw)) => {
+                let value = NoteValue::from_length(lengths[mi]).expect("checked above");
+                builder.add_event(
+                    loc,
+                    Event {
+                        id: EventId(raw),
+                        value,
+                        tuplet: None,
+                        kind: EventKind::Rest,
+                        explicit: false,
+                    },
+                );
+            }
+            Slot::Events(evs) => {
+                for mut ev in evs {
+                    if let EventKind::Pitched { notes } = &mut ev.kind {
+                        for n in notes.iter_mut() {
+                            n.tie_to = targets.get(&n.id).copied();
+                        }
+                    }
+                    builder.add_event(loc, ev);
+                }
+            }
+        }
+    }
+    for t in tuplets {
+        builder.add_tuplet(t);
+    }
+    builder.finish(l.fresh.peek()).map_err(|problems| {
+        problems
+            .into_iter()
+            .take(MAX_ERRORS)
+            .map(|v| {
+                let ids: Vec<String> = v.location.iter().map(describe_id).collect();
+                let mut e = PtfError::general(v.message);
+                if !ids.is_empty() {
+                    e = e.hint(format!("at {}", ids.join(", ")));
+                }
+                e
+            })
+            .collect()
+    })
+}
+
+fn describe_id(id: &AnyId) -> String {
+    match id {
+        AnyId::Part(i) => i.to_string(),
+        AnyId::Staff(i) => i.to_string(),
+        AnyId::Measure(i) => i.to_string(),
+        AnyId::Event(i) => i.to_string(),
+        AnyId::Note(i) => i.to_string(),
+        AnyId::Tuplet(i) => i.to_string(),
+    }
+}
+
+fn describe_line(line: &MusicLine) -> String {
+    let mut s = line.alias.clone();
+    if line.staff != 1 {
+        s += &format!(" staff {}", line.staff);
+    }
+    if line.voice != 1 {
+        s += &format!(" voice {}", line.voice);
+    }
+    s
+}
+
+fn check_echoes(
+    l: &mut Loader,
+    bar: &Bar,
+    number: i64,
+    clef: Clef,
+    time: (TimeSignature, Source),
+    key: (KeySignature, Source),
+) {
+    for echo in &bar.echoes {
+        match *echo {
+            Echo::Time(t, span) if t != time.0 => l.err(
+                PtfError::at(
+                    span.line,
+                    span.col,
+                    format!(
+                        "this line says bar {number} is in {}/{}, but it is in {}/{}",
+                        t.numerator, t.denominator, time.0.numerator, time.0.denominator
+                    ),
+                )
+                .hint(format!("echoes only check the bar; {}", time.1.describe()))
+                .bar(number),
+            ),
+            Echo::Key(k, span)
+                if k.fifths != key.0.fifths
+                    || (k.mode.is_some() && key.0.mode.is_some() && k.mode != key.0.mode) =>
+            {
+                l.err(
+                    PtfError::at(
+                        span.line,
+                        span.col,
+                        format!(
+                            "this line says bar {number} is in {}, but it is in {}",
+                            key_text(k),
+                            key_text(key.0)
+                        ),
+                    )
+                    .hint(format!("echoes only check the bar; {}", key.1.describe()))
+                    .bar(number),
+                )
+            }
+            Echo::Clef(c, span) if c != clef => l.err(
+                PtfError::at(
+                    span.line,
+                    span.col,
+                    format!(
+                        "clef changes are not supported yet; this staff is in {} clef",
+                        clef_name(clef)
+                    ),
+                )
+                .bar(number),
+            ),
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_event(
+    l: &mut Loader,
+    e: &EventAst,
+    tuplet: Option<TupletId>,
+    key3: (StaffId, u8, usize),
+    measure: usize,
+    pos: usize,
+    bar: i64,
+    ties: &mut Vec<TieRequest>,
+) -> Event {
+    let id = l.id(e.id, EventId, IdAllocator::event);
+    let mut tie = |n: &Note, explicit: Option<u64>, span: Span| {
+        ties.push(TieRequest {
+            key: (key3.0, key3.1),
+            measure,
+            pos,
+            note: n.id,
+            explicit: explicit.map(NoteId),
+            pitch: n.pitch,
+            span,
+            bar,
+        })
+    };
+    let (kind, explicit) = match &e.body {
+        EventBody::Rest { explicit } => (EventKind::Rest, *explicit),
+        EventBody::Note(n) => {
+            let note = Note {
+                id: l.id(n.id, NoteId, IdAllocator::note),
+                pitch: n.pitch,
+                tie_to: None,
+            };
+            if e.tie {
+                tie(&note, e.tie_to, e.span);
+            }
+            (
+                EventKind::Pitched {
+                    notes: Vector::unit(note),
+                },
+                false,
+            )
+        }
+        EventBody::Chord(ns) => {
+            let mut notes = Vector::new();
+            for (i, n) in ns.iter().enumerate() {
+                if ns[..i].iter().any(|m| m.pitch == n.pitch) {
+                    l.err(
+                        PtfError::at(
+                            n.span.line,
+                            n.span.col,
+                            format!("{} is in this chord twice", n.pitch),
+                        )
+                        .bar(bar),
+                    );
+                }
+                let note = Note {
+                    id: l.id(n.id, NoteId, IdAllocator::note),
+                    pitch: n.pitch,
+                    tie_to: None,
+                };
+                if e.tie || n.tie {
+                    tie(&note, n.tie_to, n.span);
+                }
+                notes.push_back(note);
+            }
+            (EventKind::Pitched { notes }, false)
+        }
+    };
+    Event {
+        id,
+        value: e.value,
+        tuplet,
+        kind,
+        explicit,
+    }
+}

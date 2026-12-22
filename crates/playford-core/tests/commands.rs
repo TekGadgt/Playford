@@ -525,3 +525,22 @@ fn hostile_fractions_are_rejected_not_crashed_on() {
     assert_eq!(err.unwrap_err().code, ErrorCode::InvalidArgument);
     assert!(validate(doc.score()).is_empty());
 }
+
+#[test]
+fn a_note_ends_at_most_one_tie() {
+    let mut doc = doc_with(&["Flute"], 2);
+    let a = run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "1"), "value": {"base": "whole"}, "pitches": ["F#4", "Gb4"]}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 2, "1"), "value": {"base": "whole"}, "pitches": ["F#4"]}),
+    );
+    let notes = &a.outputs[0].created;
+    let (sharp, flat) = (notes[1].raw(), notes[2].raw());
+    run(&mut doc, json!({"command": "tie", "note": {"note": sharp}}));
+    let err = try_run(&mut doc, json!({"command": "tie", "note": {"note": flat}})).unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    assert!(err.hint.unwrap().contains("only one tie"));
+}

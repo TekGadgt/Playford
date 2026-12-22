@@ -724,10 +724,23 @@ fn tie(score: &mut Score, note: &NoteRef) -> Result<(), CommandError> {
         .at(id)
     })?;
     let next_ev = &score.events[&next];
+    // A note can end only one tie; skip notes other notes of this event already tie to.
+    let taken: Vec<NoteId> = score.events[&eid]
+        .notes()
+        .filter(|n| n.id != id)
+        .filter_map(|n| n.tie_to)
+        .collect();
+    let free = |n: &&Note| !taken.contains(&n.id);
     let target = next_ev
         .notes()
+        .filter(free)
         .find(|n| n.pitch == pitch)
-        .or_else(|| next_ev.notes().find(|n| n.pitch.midi() == pitch.midi()))
+        .or_else(|| {
+            next_ev
+                .notes()
+                .filter(free)
+                .find(|n| n.pitch.midi() == pitch.midi())
+        })
         .map(|n| n.id)
         .ok_or_else(|| {
             let loc = score.event_loc(next).expect("placed");
@@ -742,6 +755,9 @@ fn tie(score: &mut Score, note: &NoteRef) -> Result<(), CommandError> {
             .position(describe_position(score, mi, off))
             .hint(if next_ev.is_rest() {
                 "the next event is a rest".to_string()
+            } else if next_ev.notes().any(|n| n.pitch.midi() == pitch.midi()) {
+                "another note of this chord already ties to it; a note can end only one tie"
+                    .to_string()
             } else {
                 "a tie joins two notes of the same pitch; write the same pitch next first"
                     .to_string()

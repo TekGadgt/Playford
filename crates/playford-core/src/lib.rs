@@ -4,6 +4,7 @@
 //! The only way to change a score is to run [`Command`]s through a [`Document`]. See
 //! `docs/DESIGN.md` for the design.
 
+mod build;
 mod command;
 mod diff;
 mod document;
@@ -19,6 +20,7 @@ mod resolve;
 mod validate;
 mod values;
 
+pub use build::ScoreBuilder;
 pub use command::{
     Command, CommandOutput, EventRef, InsertPoint, MeasureRef, NoteRef, PartRef, Position,
     StaffRef, Transaction, TupletRef, command_schema, transaction_schema,

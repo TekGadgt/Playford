@@ -1,6 +1,8 @@
 //! Test helpers. Commands are written as JSON, the same way a model would write them.
 #![allow(dead_code)]
 
+pub mod edits;
+
 use playford_core::*;
 use serde_json::{Value, json};
 

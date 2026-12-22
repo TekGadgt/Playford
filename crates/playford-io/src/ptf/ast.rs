@@ -1,0 +1,146 @@
+//! The parsed form of a PTF document, before it is checked against the music
+//! (bar lengths, ties, IDs) and turned into a score.
+
+use playford_core::{
+    Clef, Fraction, KeySignature, NoteValue, SpelledPitch, TimeSignature, Transposition,
+};
+
+/// Where something starts in the text (1-based).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ast {
+    pub title: Option<String>,
+    pub composer: Option<String>,
+    pub next_id: Option<u64>,
+    pub parts: Vec<PartDecl>,
+    pub globals: Vec<GlobalLine>,
+    pub lines: Vec<MusicLine>,
+    /// The largest ID written anywhere, or 0.
+    pub max_id: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartDecl {
+    pub alias: String,
+    pub name: String,
+    pub instrument: Option<String>,
+    pub clefs: Vec<(Clef, Option<u64>)>,
+    pub transposition: Transposition,
+    pub id: Option<u64>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlobalLine {
+    pub first: i64,
+    pub cells: Vec<Cell>,
+    pub span: Span,
+}
+
+/// What a global line says about one bar.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cell {
+    pub id: Option<u64>,
+    pub time: Option<TimeSignature>,
+    pub key: Option<KeySignature>,
+    pub kind: Option<KindDecl>,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KindDecl {
+    Regular,
+    Pickup(Fraction),
+    Irregular(Fraction),
+    Free(Fraction),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MusicLine {
+    pub alias: String,
+    /// 1-based staff number within the part.
+    pub staff: usize,
+    pub voice: u8,
+    pub first: i64,
+    pub bars: Vec<Bar>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar {
+    pub echoes: Vec<Echo>,
+    pub content: BarContent,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Echo {
+    Time(TimeSignature, Span),
+    Key(KeySignature, Span),
+    Clef(Clef, Span),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum BarContent {
+    /// Nothing between the bar lines: the voice is not used in this bar.
+    Empty,
+    /// `R`: rests for the whole bar. The ID is that of the single filler rest.
+    Rest(Option<u64>, Span),
+    Items(Vec<Item>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    Event(EventAst),
+    Tuplet(TupletAst),
+    /// A clef change after the start of the bar.
+    Clef(Clef, Span),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TupletAst {
+    pub actual: u8,
+    pub normal: u8,
+    pub unit: NoteValue,
+    pub id: Option<u64>,
+    pub events: Vec<EventAst>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventAst {
+    pub body: EventBody,
+    pub value: NoteValue,
+    /// `~` after the value: every note is tied.
+    pub tie: bool,
+    /// For a single note, an explicit tie target: `C4:2~n22`.
+    pub tie_to: Option<u64>,
+    pub id: Option<u64>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EventBody {
+    Rest {
+        explicit: bool,
+    },
+    /// A single note; its ID is written as `@e1n2`.
+    Note(NoteAst),
+    Chord(Vec<NoteAst>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteAst {
+    pub pitch: SpelledPitch,
+    pub tie: bool,
+    /// An explicit tie target (`F#4~n22`), written only when the target is not the one
+    /// the plain `~` rule would pick.
+    pub tie_to: Option<u64>,
+    pub id: Option<u64>,
+    pub span: Span,
+}

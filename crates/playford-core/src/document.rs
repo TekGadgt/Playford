@@ -78,6 +78,17 @@ impl Document {
         }
     }
 
+    /// A document holding a loaded score, with no history. `ids` must issue only IDs
+    /// larger than any in `score`.
+    pub(crate) fn from_score(score: Score, ids: IdAllocator) -> Self {
+        debug_assert!(score.max_id() < ids.peek());
+        Document {
+            score,
+            ids,
+            ..Self::new()
+        }
+    }
+
     pub fn score(&self) -> &Score {
         &self.score
     }

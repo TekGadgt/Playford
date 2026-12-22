@@ -322,9 +322,16 @@ fn check_events(c: &mut Checker) {
 
 fn check_ties(c: &mut Checker) {
     let s = c.score;
+    let mut targets = HashSet::new();
     for ev in s.events.values() {
         for n in ev.notes() {
             let Some(target) = n.tie_to else { continue };
+            if !targets.insert(target) {
+                c.fail(
+                    format!("note {target} is the end of more than one tie"),
+                    [AnyId::Note(target)],
+                );
+            }
             let next = s.next_in_voice(ev.id);
             let target_event = s.note_event(target);
             if next.is_none() || target_event != next {
