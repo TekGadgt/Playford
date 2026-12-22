@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::edit::{rebuild_voice, rest_values, slots};
+use crate::edit::{BarShape, rebuild_voice_in, rest_values, slots};
 use crate::error::{CommandError, ErrorCode};
 use crate::fraction::Fraction;
 use crate::ids::*;
@@ -144,7 +144,13 @@ pub(crate) fn rebar_run(
         .unwrap_or(Fraction::ZERO);
     let q = content_end / new_len;
     let bars = ((q.floor() + i64::from(!q.is_integer())) as usize).max(count);
-    if score.measure_count() - count + bars > MAX_MEASURES {
+    let total = score.measure_count() - count + bars;
+    if total.saturating_mul(staves.len()) > MAX_STAFF_MEASURES {
+        return Err(CommandError::invalid(format!(
+            "the new meter would need {bars} bars here, taking the score past {MAX_STAFF_MEASURES} staff-measures (staves times measures)"
+        )));
+    }
+    if total > MAX_MEASURES {
         return Err(CommandError::invalid(format!(
             "the new meter would need {bars} bars here, taking the score past {MAX_MEASURES} measures"
         ))
@@ -272,7 +278,9 @@ pub(crate) fn rebar_run(
     }
 
     // 4. Rebuild every staff in every new bar.
+    let time = score.time_signature_at(first);
     for (b, mid) in measures.iter().enumerate() {
+        let shape = BarShape::with_time(score, first + b, time, new_len);
         for sid in &staves {
             let mut voices: Vec<u8> = plan
                 .range((*sid, b, 0)..=(*sid, b, u8::MAX))
@@ -294,7 +302,7 @@ pub(crate) fn rebar_run(
                         .unwrap_or_else(|| score.events[id].clone());
                     score.put_event(ev, loc);
                 }
-                rebuild_voice(score, ids, *sid, *mid, v, kept, new_len)?;
+                rebuild_voice_in(score, ids, loc, kept, shape)?;
             }
         }
     }

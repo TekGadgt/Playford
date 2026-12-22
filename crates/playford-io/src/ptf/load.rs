@@ -12,7 +12,7 @@ use playford_core::{
 
 use super::ast::*;
 use super::parse::{clef_name, key_text, parse};
-use super::{MAX_ERRORS, PtfError};
+use super::{MAX_ERRORS, MAX_LOADED_ID, PtfError};
 
 /// Longest irregular or free bar, in whole notes (as for the set_measure_kind command).
 const MAX_BAR_LENGTH: i64 = 16;
@@ -91,6 +91,11 @@ impl Loader {
 /// Loads a parsed document. See [`load`].
 pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
     let start = (ast.max_id + 1).max(ast.next_id.unwrap_or(1));
+    if start > MAX_LOADED_ID {
+        return Err(vec![PtfError::general(format!(
+            "IDs and next-id must stay below {MAX_LOADED_ID}, so new IDs never pass the largest ID PTF can read"
+        ))]);
+    }
     let mut l = Loader {
         errors: Vec::new(),
         fresh: IdAllocator::starting_at(start),
@@ -495,6 +500,7 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
 
     // Ties: each tied note goes to the note of the same pitch in the next event.
     let mut targets: HashMap<NoteId, NoteId> = HashMap::new();
+    let mut taken: HashSet<NoteId> = HashSet::new();
     for t in &ties {
         let next = match slots.get(&(t.key.0, t.key.1, t.measure)) {
             Some(Slot::Events(evs)) if t.pos + 1 < evs.len() => Some(&evs[t.pos + 1]),
@@ -515,11 +521,11 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
         }
         // Prefer the same spelling; otherwise the same sounding pitch (an enharmonic
         // respelling), not already the target of another tie.
-        let taken: HashSet<NoteId> = targets.values().copied().collect();
         if let Some(want) = t.explicit {
             match next.and_then(|ev| ev.notes().find(|n| n.id == want)) {
                 Some(n) if n.pitch.midi() == t.pitch.midi() && !taken.contains(&want) => {
                     targets.insert(t.note, want);
+                    taken.insert(want);
                 }
                 _ => l.err(PtfError::at(
                     t.span.line,
@@ -541,6 +547,7 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
         match target {
             Some(n) => {
                 targets.insert(t.note, n.id);
+                taken.insert(n.id);
             }
             None => l.err(
                 PtfError::at(

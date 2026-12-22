@@ -88,8 +88,13 @@ impl std::error::Error for PtfError {}
 /// The most errors reported for one document; past this, later lines are not checked.
 pub(crate) const MAX_ERRORS: usize = 100;
 
-/// The largest ID PTF accepts (2^53, so IDs stay exact as JSON numbers).
+/// The largest ID PTF reads (2^53, so IDs stay exact as JSON numbers).
 pub(crate) const MAX_ID: u64 = 1 << 53;
+
+/// The largest next ID a loaded document may have. The 2^52 IDs between this and
+/// [`MAX_ID`] can never be used up, so a document that loads always saves as one that
+/// loads again.
+pub(crate) const MAX_LOADED_ID: u64 = 1 << 52;
 
 /// The largest document PTF accepts, in bytes.
 pub const MAX_DOCUMENT_BYTES: usize = 32 << 20;

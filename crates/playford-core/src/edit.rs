@@ -181,21 +181,69 @@ pub(crate) fn rebuild_voice(
     bar: Fraction,
 ) -> Result<(), CommandError> {
     let index = score.measure_index(measure).expect("measure exists");
-    let time = score.time_signature_at(index);
-    let phase = match score.measure_data[&measure].kind {
-        MeasureKind::Pickup { length } => time.bar_length() - length,
-        _ => Fraction::ZERO,
-    };
-    let (old_fillers, mut fixed): (Vec<_>, Vec<_>) = kept.into_iter().partition(|(_, id)| {
-        let ev = &score.events[id];
-        ev.is_rest() && !ev.explicit && ev.tuplet.is_none()
-    });
-    fixed.sort_by_key(|(start, _)| *start);
+    let shape = BarShape::of(score, index, bar);
     let loc = EventLoc {
         staff,
         measure,
         voice,
     };
+    rebuild_voice_in(score, ids, loc, kept, shape)
+}
+
+/// What rest grouping needs to know about one bar. Computing it walks back through
+/// the measures, so callers that rebuild many bars compute it once per bar.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BarShape {
+    pub time: TimeSignature,
+    /// The bar's length.
+    pub len: Fraction,
+    /// How far into a full bar the bar starts (non-zero only for a pickup).
+    pub phase: Fraction,
+}
+
+impl BarShape {
+    pub(crate) fn of(score: &Score, index: usize, len: Fraction) -> Self {
+        let time = score.time_signature_at(index);
+        Self::with_time(score, index, time, len)
+    }
+
+    pub(crate) fn with_time(
+        score: &Score,
+        index: usize,
+        time: TimeSignature,
+        len: Fraction,
+    ) -> Self {
+        let phase = match score.measure_data[&score.measures[index]].kind {
+            MeasureKind::Pickup { length } => time.bar_length() - length,
+            _ => Fraction::ZERO,
+        };
+        BarShape { time, len, phase }
+    }
+}
+
+/// [`rebuild_voice`] with the bar's shape already known.
+pub(crate) fn rebuild_voice_in(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    loc: EventLoc,
+    kept: Vec<(Fraction, EventId)>,
+    shape: BarShape,
+) -> Result<(), CommandError> {
+    let EventLoc {
+        staff,
+        measure,
+        voice,
+    } = loc;
+    let BarShape {
+        time,
+        len: bar,
+        phase,
+    } = shape;
+    let (old_fillers, mut fixed): (Vec<_>, Vec<_>) = kept.into_iter().partition(|(_, id)| {
+        let ev = &score.events[id];
+        ev.is_rest() && !ev.explicit && ev.tuplet.is_none()
+    });
+    fixed.sort_by_key(|(start, _)| *start);
     let mut order = Vector::new();
     let mut reused = Vec::new();
     let mut pos = Fraction::ZERO;
@@ -291,10 +339,10 @@ pub(crate) fn normalize_around(
 #[doc(hidden)]
 pub fn unnormalized_voices(score: &Score) -> Vec<(StaffId, MeasureId, u8)> {
     let mut out = Vec::new();
+    let shapes = score.measure_shapes();
     for staff in score.staves().map(|s| s.id) {
         for (index, measure) in score.measures.iter().enumerate() {
-            let time = score.time_signature_at(index);
-            let len = score.measure_length(index);
+            let (time, len) = shapes[index];
             let phase = match score.measure_data[measure].kind {
                 MeasureKind::Pickup { length } => time.bar_length() - length,
                 _ => Fraction::ZERO,

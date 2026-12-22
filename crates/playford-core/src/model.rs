@@ -23,6 +23,10 @@ pub const DEFAULT_KEY: KeySignature = KeySignature::new(0, Some(Mode::Major));
 /// however hostile, can make a score grow without bound.
 pub const MAX_MEASURES: usize = 10_000;
 
+/// Most staves times measures a score may have: the number of staff-bars that must
+/// each hold at least a rest. Generous for any real score (100 staves of 10,000 bars).
+pub const MAX_STAFF_MEASURES: usize = 1_000_000;
+
 /// Most parts a score may have.
 pub const MAX_PARTS: usize = 256;
 
@@ -282,6 +286,29 @@ impl Score {
     }
 
     /// The length every voice of this measure must have.
+    /// The time signature in force and the length of every measure, in one pass.
+    /// Prefer this to calling [`Score::measure_length`] for many measures, which walks
+    /// back to the last time signature each time.
+    pub fn measure_shapes(&self) -> Vec<(TimeSignature, Fraction)> {
+        let mut time = DEFAULT_TIME;
+        self.measures
+            .iter()
+            .map(|mid| {
+                let m = self.measure_data.get(mid);
+                if let Some(t) = m.and_then(|m| m.time) {
+                    time = t;
+                }
+                let len = match m.map_or(MeasureKind::Regular, |m| m.kind) {
+                    MeasureKind::Regular => time.bar_length(),
+                    MeasureKind::Pickup { length }
+                    | MeasureKind::Irregular { length }
+                    | MeasureKind::Free { length } => length,
+                };
+                (time, len)
+            })
+            .collect()
+    }
+
     pub fn measure_length(&self, index: usize) -> Fraction {
         match self.measure_data.get(&self.measures[index]).map(|m| m.kind) {
             Some(MeasureKind::Pickup { length })

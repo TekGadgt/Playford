@@ -358,3 +358,23 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn tiny_documents_cannot_ask_for_huge_scores() {
+    let mut text = String::new();
+    for i in 0..200 {
+        text += &format!("part p{i} \"P{i}\" clefs treble bass treble bass\n");
+    }
+    text += "global 10000: | |\n";
+    let start = std::time::Instant::now();
+    let errs = errors(&text);
+    assert!(errs[0].message.contains("staff-measures"), "{errs:?}");
+    assert!(start.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn loaded_ids_leave_headroom() {
+    let errs = errors("next-id 4503599627370497");
+    assert!(errs[0].message.contains("must stay below"));
+    load("next-id 4503599627370496");
+}

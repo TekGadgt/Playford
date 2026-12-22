@@ -8,11 +8,11 @@
 use std::collections::HashSet;
 
 use crate::document::Document;
-use crate::edit::{rebuild_voice, slots};
+use crate::edit::{BarShape, rebuild_voice_in, slots};
 use crate::ids::{AnyId, IdAllocator};
 use crate::model::{
-    Event, EventLoc, MAX_MEASURES, MAX_PARTS, MAX_VOICES, Measure, Metadata, Part, Score, Staff,
-    Tuplet,
+    Event, EventLoc, MAX_MEASURES, MAX_PARTS, MAX_STAFF_MEASURES, MAX_VOICES, Measure, Metadata,
+    Part, Score, Staff, Tuplet,
 };
 use crate::validate::{Violation, validate};
 
@@ -187,21 +187,41 @@ impl ScoreBuilder {
             .flat_map(|p| score.part_data[p].staves.iter().copied())
             .collect();
         let measures: Vec<_> = score.measures.iter().copied().collect();
+        if staves.len().saturating_mul(measures.len()) > MAX_STAFF_MEASURES {
+            return Err(vec![Violation {
+                message: format!(
+                    "{} staves of {} measures is more than {MAX_STAFF_MEASURES} staff-measures",
+                    staves.len(),
+                    measures.len()
+                ),
+                location: vec![],
+            }]);
+        }
+        // One pass over the measures for their shapes, so filling is linear.
+        let shapes: Vec<BarShape> = score
+            .measure_shapes()
+            .into_iter()
+            .enumerate()
+            .map(|(index, (time, len))| BarShape::with_time(score, index, time, len))
+            .collect();
         for &staff in &staves {
-            for (index, &measure) in measures.iter().enumerate() {
+            for (&measure, &shape) in measures.iter().zip(&shapes) {
                 let voices: Vec<u8> = {
                     let sm = score.staff_measure_mut(staff, measure);
                     sm.voices.entry(1).or_default();
                     sm.voices.keys().copied().collect()
                 };
-                let bar = score.measure_length(index);
                 for voice in voices {
                     let kept = slots(score, staff, measure, voice)
                         .into_iter()
                         .map(|s| (s.start, s.id))
                         .collect();
-                    if let Err(e) = rebuild_voice(score, &mut ids, staff, measure, voice, kept, bar)
-                    {
+                    let loc = EventLoc {
+                        staff,
+                        measure,
+                        voice,
+                    };
+                    if let Err(e) = rebuild_voice_in(score, &mut ids, loc, kept, shape) {
                         return Err(vec![Violation {
                             message: e.message,
                             location: vec![AnyId::Staff(staff), AnyId::Measure(measure)],

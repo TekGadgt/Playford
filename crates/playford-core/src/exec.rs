@@ -160,6 +160,14 @@ fn add_part(
             "a score can have at most {MAX_PARTS} parts"
         )));
     }
+    let new_staves = staves.as_ref().map_or(1, Vec::len);
+    if (score.staves.len() + new_staves).saturating_mul(score.measure_count()) > MAX_STAFF_MEASURES
+    {
+        return Err(CommandError::invalid(format!(
+            "a score can have at most {MAX_STAFF_MEASURES} staff-measures (staves times measures)"
+        ))
+        .hint("this score is already very large; remove measures or parts first"));
+    }
     let name = name.trim();
     if name.is_empty() {
         return Err(CommandError::invalid("a part needs a name"));
@@ -256,6 +264,16 @@ fn insert_measures(
     if count == 0 || count > MAX_INSERT {
         return Err(CommandError::invalid(format!(
             "count must be from 1 to {MAX_INSERT}"
+        )));
+    }
+    if score
+        .staves
+        .len()
+        .saturating_mul(score.measure_count() + count as usize)
+        > MAX_STAFF_MEASURES
+    {
+        return Err(CommandError::invalid(format!(
+            "a score can have at most {MAX_STAFF_MEASURES} staff-measures (staves times measures)"
         )));
     }
     let index = match before {

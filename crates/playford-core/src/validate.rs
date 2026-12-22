@@ -184,6 +184,7 @@ fn check_content(c: &mut Checker) {
     let s = c.score;
     let mut placed: HashMap<EventId, EventLoc> = HashMap::new();
     let staff_ids: Vec<StaffId> = s.staves().map(|st| st.id).collect();
+    let shapes = s.measure_shapes();
     for sid in &staff_ids {
         for (i, mid) in s.measures.iter().enumerate() {
             let Some(sm) = s.staff_measure(*sid, *mid) else {
@@ -199,7 +200,7 @@ fn check_content(c: &mut Checker) {
                     [AnyId::Staff(*sid), AnyId::Measure(*mid)],
                 );
             }
-            let expected = s.measure_length(i);
+            let expected = shapes[i].1;
             for (v, events) in &sm.voices {
                 if !(1..=MAX_VOICES).contains(v) {
                     c.fail(
