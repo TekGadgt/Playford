@@ -27,6 +27,10 @@ pub const MAX_MEASURES: usize = 10_000;
 /// each hold at least a rest. Generous for any real score (100 staves of 10,000 bars).
 pub const MAX_STAFF_MEASURES: usize = 1_000_000;
 
+/// Most events (notes, chords and rests) a score may hold. Far above any real score,
+/// but it bounds memory: every path that fills bars with rests checks it.
+pub const MAX_EVENTS: usize = 2_000_000;
+
 /// Most parts a score may have.
 pub const MAX_PARTS: usize = 256;
 

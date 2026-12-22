@@ -292,6 +292,9 @@ pub(crate) fn rebuild_voice_in(
                             order.push_back(id);
                         }
                         None => {
+                            if score.events.len() >= MAX_EVENTS {
+                                return Err(too_many_events());
+                            }
                             let r = rest(ids, v);
                             order.push_back(r.id);
                             score.put_event(r, loc);
@@ -312,6 +315,11 @@ pub(crate) fn rebuild_voice_in(
         .voices
         .insert(voice, order);
     Ok(())
+}
+
+pub(crate) fn too_many_events() -> CommandError {
+    CommandError::invalid(format!("a score can hold at most {MAX_EVENTS} events"))
+        .hint("this score is already very large; remove measures or parts first")
 }
 
 /// Regroups the filler rests of the voice holding `event`, unless it is inside a

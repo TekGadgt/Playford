@@ -119,6 +119,11 @@ impl Document {
                 }
             }
         }
+        if work.event_count() > crate::model::MAX_EVENTS {
+            let mut e = crate::edit::too_many_events();
+            e.command_index = tx.commands.len().checked_sub(1);
+            return Err(e);
+        }
         let mut problems = validate(&work);
         if work.max_id() >= self.ids.peek() {
             problems.push(crate::validate::Violation {

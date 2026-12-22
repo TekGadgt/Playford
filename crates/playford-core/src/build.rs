@@ -11,8 +11,8 @@ use crate::document::Document;
 use crate::edit::{BarShape, rebuild_voice_in, slots};
 use crate::ids::{AnyId, IdAllocator};
 use crate::model::{
-    Event, EventLoc, MAX_MEASURES, MAX_PARTS, MAX_STAFF_MEASURES, MAX_VOICES, Measure, Metadata,
-    Part, Score, Staff, Tuplet,
+    Event, EventLoc, MAX_EVENTS, MAX_MEASURES, MAX_PARTS, MAX_STAFF_MEASURES, MAX_VOICES, Measure,
+    Metadata, Part, Score, Staff, Tuplet,
 };
 use crate::validate::{Violation, validate};
 
@@ -25,6 +25,7 @@ pub struct ScoreBuilder {
     score: Score,
     used: HashSet<u64>,
     errors: Vec<Violation>,
+    over_event_cap: bool,
 }
 
 impl ScoreBuilder {
@@ -139,6 +140,16 @@ impl ScoreBuilder {
     /// Appends an event to a voice. If the event is in a tuplet, add the tuplet too
     /// (before or after).
     pub fn add_event(&mut self, loc: EventLoc, event: Event) {
+        if self.score.events.len() >= MAX_EVENTS {
+            if !self.over_event_cap {
+                self.over_event_cap = true;
+                self.fail(
+                    format!("a score may hold at most {MAX_EVENTS} events"),
+                    vec![],
+                );
+            }
+            return;
+        }
         if !self.check_loc(loc) || !self.claim(AnyId::Event(event.id), event.id.0) {
             return;
         }

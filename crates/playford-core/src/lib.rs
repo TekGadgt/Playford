@@ -33,8 +33,9 @@ pub use error::{CommandError, ErrorCode};
 pub use fraction::{Fraction, ParseFractionError};
 pub use ids::{AnyId, EventId, IdAllocator, MeasureId, NoteId, PartId, StaffId, TupletId};
 pub use model::{
-    DEFAULT_KEY, DEFAULT_TIME, Event, EventKind, EventLoc, MAX_MEASURES, MAX_PARTS, MAX_VOICES,
-    Measure, Metadata, Note, Part, Score, Staff, StaffMeasure, Tuplet,
+    DEFAULT_KEY, DEFAULT_TIME, Event, EventKind, EventLoc, MAX_EVENTS, MAX_MEASURES, MAX_PARTS,
+    MAX_STAFF_MEASURES, MAX_VOICES, Measure, Metadata, Note, Part, Score, Staff, StaffMeasure,
+    Tuplet,
 };
 pub use pitch::{ParsePitchError, SpelledPitch, Step};
 pub use validate::{Violation, validate};

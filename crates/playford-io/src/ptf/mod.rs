@@ -91,9 +91,9 @@ pub(crate) const MAX_ERRORS: usize = 100;
 /// The largest ID PTF reads (2^53, so IDs stay exact as JSON numbers).
 pub(crate) const MAX_ID: u64 = 1 << 53;
 
-/// The largest next ID a loaded document may have. The 2^52 IDs between this and
-/// [`MAX_ID`] can never be used up, so a document that loads always saves as one that
-/// loads again.
+/// Past this next ID, a loaded document's IDs are renumbered from 1. Below it, the
+/// 2^52 IDs up to [`MAX_ID`] can never be used up, so a document that loads always
+/// saves as one that loads again.
 pub(crate) const MAX_LOADED_ID: u64 = 1 << 52;
 
 /// The largest document PTF accepts, in bytes.

@@ -66,6 +66,9 @@ impl Source {
 struct Loader {
     errors: Vec<PtfError>,
     fresh: IdAllocator,
+    /// Set when the document's IDs are so large that new IDs could pass the largest ID
+    /// PTF reads: every ID is then renumbered from 1, consistently.
+    renumber: Option<HashMap<u64, u64>>,
 }
 
 impl Loader {
@@ -82,8 +85,16 @@ impl Loader {
         new: fn(&mut IdAllocator) -> T,
     ) -> T {
         match given {
-            Some(raw) => make(raw),
+            Some(raw) => make(self.raw(raw)),
             None => new(&mut self.fresh),
+        }
+    }
+
+    /// An ID as written in the text, renumbered if needed.
+    fn raw(&mut self, raw: u64) -> u64 {
+        match &mut self.renumber {
+            None => raw,
+            Some(map) => *map.entry(raw).or_insert_with(|| self.fresh.event().raw()),
         }
     }
 }
@@ -91,14 +102,14 @@ impl Loader {
 /// Loads a parsed document. See [`load`].
 pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
     let start = (ast.max_id + 1).max(ast.next_id.unwrap_or(1));
-    if start > MAX_LOADED_ID {
-        return Err(vec![PtfError::general(format!(
-            "IDs and next-id must stay below {MAX_LOADED_ID}, so new IDs never pass the largest ID PTF can read"
-        ))]);
-    }
+    // Ordinary documents never get near the limit; only a hand-made file does. Its IDs
+    // are renumbered so the loaded document has room to grow and always saves as a
+    // document that loads again.
+    let renumber = start > MAX_LOADED_ID;
     let mut l = Loader {
         errors: Vec::new(),
-        fresh: IdAllocator::starting_at(start),
+        fresh: IdAllocator::starting_at(if renumber { 1 } else { start }),
+        renumber: renumber.then(HashMap::new),
     };
     let mut builder = ScoreBuilder::new();
     builder.set_metadata(Metadata {
@@ -379,7 +390,7 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
                         .hint("write the rests out, each with its ID")
                         .bar(number));
                     }
-                    slots.insert(key3, Slot::Rests(*id));
+                    slots.insert(key3, Slot::Rests(id.map(|r| l.raw(r))));
                 }
                 BarContent::Items(items) => {
                     let before = l.errors.len();
@@ -735,7 +746,7 @@ fn make_event(
                 tie_to: None,
             };
             if e.tie {
-                tie(&note, e.tie_to, e.span);
+                tie(&note, e.tie_to.map(|r| l.raw(r)), e.span);
             }
             (
                 EventKind::Pitched {
@@ -763,7 +774,7 @@ fn make_event(
                     tie_to: None,
                 };
                 if e.tie || n.tie {
-                    tie(&note, n.tie_to, n.span);
+                    tie(&note, n.tie_to.map(|r| l.raw(r)), n.span);
                 }
                 notes.push_back(note);
             }

@@ -373,8 +373,46 @@ fn tiny_documents_cannot_ask_for_huge_scores() {
 }
 
 #[test]
-fn loaded_ids_leave_headroom() {
-    let errs = errors("next-id 4503599627370497");
-    assert!(errs[0].message.contains("must stay below"));
-    load("next-id 4503599627370496");
+fn documents_at_the_id_limit_are_renumbered_and_reload() {
+    let top = 1u64 << 53;
+    let text = format!(
+        "next-id {top}\npart a \"A\" @p{}\na 1-2: | C4:1~@e{}n{} | C4:1@e{}n{} |",
+        top - 5,
+        top - 4,
+        top - 3,
+        top - 2,
+        top - 1
+    );
+    let mut doc = load(&text);
+    assert!(doc.next_id() < 100, "renumbered from 1");
+    let s = doc.score();
+    let staff = s.staves().next().unwrap().id;
+    let first = s.voice(staff, s.measure_id_at(0).unwrap(), 1).unwrap()[0];
+    assert!(
+        s.event(first)
+            .unwrap()
+            .notes()
+            .next()
+            .unwrap()
+            .tie_to
+            .is_some()
+    );
+    // Edit, save, reload.
+    let tx = Transaction::single(
+        serde_json::from_value(
+            serde_json::json!({"command": "set_pitch", "note": {"event": first}, "pitch": "B#3"}),
+        )
+        .unwrap(),
+    );
+    doc.apply(&tx).unwrap();
+    let again = load(&ptf::save(&doc));
+    assert_eq!(again.score(), doc.score());
+
+    // At the threshold nothing is renumbered; the new part takes it past, so the
+    // saved copy is renumbered on reload, and loads.
+    let doc = load("next-id 4503599627370496\npart a \"A\"\na 1: | C4:1 |");
+    assert!(doc.next_id() > 1 << 52);
+    let again = load(&ptf::save(&doc));
+    assert!(again.next_id() < 100);
+    assert_eq!(plain(again.score()), plain(doc.score()));
 }
