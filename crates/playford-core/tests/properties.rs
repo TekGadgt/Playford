@@ -420,6 +420,15 @@ proptest! {
                     let before = doc.score().clone();
                     match doc.apply(&tx) {
                         Ok(_) => {
+                            // The diff is symmetric: what one direction adds, the other removes.
+                            let forward = diff(&before, doc.score()).counts();
+                            let backward = diff(doc.score(), &before).counts();
+                            for (add, remove) in [("events_added", "events_removed"), ("parts_added", "parts_removed"),
+                                ("measures_added", "measures_removed"), ("tuplets_added", "tuplets_removed")] {
+                                prop_assert_eq!(forward.get(add), backward.get(remove));
+                                prop_assert_eq!(forward.get(remove), backward.get(add));
+                            }
+                            prop_assert_eq!(forward.get("events_changed"), backward.get("events_changed"));
                             undo_model.push(before);
                             redo_model.clear();
                         }

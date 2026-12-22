@@ -1,7 +1,7 @@
 //! The command schema is the AI tool definition set (DESIGN §4.1). A snapshot makes
 //! every change to it visible in review.
 
-use playford_core::{command_schema, transaction_schema};
+use playford_core::{command_schema, diff_schema, transaction_schema};
 
 #[test]
 fn command_schema_snapshot() {
@@ -37,4 +37,9 @@ fn transaction_schema_includes_every_command() {
             "schema is missing {name}"
         );
     }
+}
+
+#[test]
+fn diff_schema_snapshot() {
+    insta::assert_json_snapshot!("diff_schema", diff_schema());
 }

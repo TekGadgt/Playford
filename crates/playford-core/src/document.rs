@@ -221,6 +221,13 @@ impl Document {
         self.previews.get(&id)
     }
 
+    /// What accepting a preview would change, compared with the current score.
+    pub fn diff_preview(&self, id: PreviewId) -> Option<crate::diff::ScoreDiff> {
+        self.previews
+            .get(&id)
+            .map(|p| crate::diff::diff(&self.score, &p.score))
+    }
+
     /// Whether a preview can still be accepted.
     pub fn is_current(&self, id: PreviewId) -> bool {
         self.previews

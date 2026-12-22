@@ -4,7 +4,7 @@ Playford is an open-source desktop notation editor (scorewriter) written in Rust
 
 The guiding rule: **the human editor and AI agents use the same core, through the same API.** Anything a person can do with the mouse, keyboard or voice, an AI can do through the same commands, and the reverse.
 
-Status: M1 in progress. Done: model, stable IDs, command enum and schema, validation, transactions, undo, previews, tuplets, rest normalization and rebarring. Not yet supported: nested tuplets, and inserting or deleting time. Last updated 2026-12-22.
+Status: M1 in progress. Done: model, stable IDs, command enum and schema, validation, transactions, undo, previews, tuplets, rest normalization, rebarring and the semantic diff. Not yet supported: nested tuplets, and inserting or deleting time. Last updated 2026-12-22.
 
 ---
 
@@ -119,7 +119,8 @@ These errors go back to the model as-is during AI repair loops (see §7).
 - A **transaction** is a list of commands that succeeds or fails as a whole.
 - The score is built from persistent data structures (for example the `im` crate), so taking a snapshot costs almost nothing. Undo and redo keep a stack of snapshots. No inverse commands are needed.
 - Lengthening a note may only consume following rests by default; if notes are in the way the command fails with a hint. An `overwrite` flag gives the usual scorewriter behaviour of replacing them.
-- An **AI preview** runs a transaction on a forked snapshot. The core computes a semantic diff between the current score and the fork: notes added, removed or changed, by ID. The UI shows the diff, and screen readers announce it. Accepting the preview swaps the fork in as one undo step. Rejecting it throws the fork away.
+- An **AI preview** runs a transaction on a forked snapshot. The core computes a semantic diff between the current score and the fork: notes added, removed or changed, by ID. The UI shows the diff, and screen readers announce it. Accepting the preview swaps the fork in as one undo step.
+- The **semantic diff** lists parts, measures, tuplets and events added, removed or changed, by ID, with before and after snapshots of each changed event and a readable position ("bar 3, beat 2"). Filler rests are invisible to it, so deleting a note is one removal and regrouping rests is no change. Positions are compared by measure ID and offset, so inserting a bar does not make later music look moved. Diffs serialize to JSON with their own schema, for models. Rejecting it throws the fork away.
 - Several **candidate previews** can be open against the same score at once, for features that offer alternatives (§7.4). Accepting one discards the others. A preview whose base score has changed since it was made is out of date and cannot be accepted.
 
 ### 4.5 Fast note entry (editor, M3)
@@ -316,13 +317,12 @@ playford/
 
 **M1: Core.** Data model, IDs, command enum and validation, transactions and undo with snapshots, semantic diff, text-format parser and writer, verbal descriptions and navigation, and a CLI to load, run commands, print and save. Property tests check that the score always stays valid.
 
-Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests, tuplets (create, remove, and editing inside them; nested tuplets are not supported yet), rest normalization (§3.5), and rebarring (§3.6). Remaining M1 work, in rough order:
+Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests, tuplets (create, remove, and editing inside them; nested tuplets are not supported yet), rest normalization (§3.5), rebarring (§3.6), and the semantic diff (§4.4). Remaining M1 work, in rough order:
 
-1. **Semantic diff** between two scores, by ID.
-2. **Text format (PTF)** parser and writer in `playford-io`.
-3. **Verbal descriptions and navigation,** including the caret for fast entry.
-4. **CLI** to load, run commands, print and save.
-5. **Insert and delete time:** add or remove time at a position in one voice or all staves, pushing later music along and re-flowing it with the rebarring engine. Needed for insert mode in fast entry (§4.5).
+1. **Text format (PTF)** parser and writer in `playford-io`.
+2. **Verbal descriptions and navigation,** including the caret for fast entry.
+3. **CLI** to load, run commands, print and save.
+4. **Insert and delete time:** add or remove time at a position in one voice or all staves, pushing later music along and re-flowing it with the rebarring engine. Needed for insert mode in fast entry (§4.5).
 
 **M2: Theory and AI.** The theory engine; MusicXML import and export and MIDI export; the provider trait with Anthropic and OpenAI adapters; the feature registry; harmonic analysis; harmonic generation; part and full-score generation; suggest a few measures; and the MCP server. All of it can be used from the CLI.
 

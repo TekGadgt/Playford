@@ -5,6 +5,7 @@
 //! `docs/DESIGN.md` for the design.
 
 mod command;
+mod diff;
 mod document;
 mod edit;
 mod error;
@@ -22,6 +23,7 @@ pub use command::{
     Command, CommandOutput, EventRef, InsertPoint, MeasureRef, NoteRef, PartRef, Position,
     StaffRef, Transaction, TupletRef, command_schema, transaction_schema,
 };
+pub use diff::{Change, EventInfo, MeasureInfo, NoteInfo, PartInfo, ScoreDiff, diff, diff_schema};
 pub use document::{Applied, Document, Preview, PreviewId};
 #[doc(hidden)]
 pub use edit::unnormalized_voices;

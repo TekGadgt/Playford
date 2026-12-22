@@ -1,0 +1,722 @@
+---
+source: crates/playford-core/tests/schema.rs
+expression: diff_schema()
+---
+{
+  "$defs": {
+    "BaseValue": {
+      "description": "The undotted written value of a note or rest.",
+      "enum": [
+        "breve",
+        "whole",
+        "half",
+        "quarter",
+        "eighth",
+        "16th",
+        "32nd",
+        "64th",
+        "128th"
+      ],
+      "type": "string"
+    },
+    "Change": {
+      "oneOf": [
+        {
+          "properties": {
+            "after": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "before": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "change": {
+              "const": "metadata",
+              "type": "string"
+            },
+            "field": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "change",
+            "field"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/PartInfo"
+            },
+            "change": {
+              "const": "part_added",
+              "type": "string"
+            },
+            "part": {
+              "$ref": "#/$defs/PartId"
+            }
+          },
+          "required": [
+            "change",
+            "part",
+            "after"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "before": {
+              "$ref": "#/$defs/PartInfo"
+            },
+            "change": {
+              "const": "part_removed",
+              "type": "string"
+            },
+            "part": {
+              "$ref": "#/$defs/PartId"
+            }
+          },
+          "required": [
+            "change",
+            "part",
+            "before"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/PartInfo"
+            },
+            "before": {
+              "$ref": "#/$defs/PartInfo"
+            },
+            "change": {
+              "const": "part_changed",
+              "type": "string"
+            },
+            "part": {
+              "$ref": "#/$defs/PartId"
+            }
+          },
+          "required": [
+            "change",
+            "part",
+            "before",
+            "after"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/MeasureInfo"
+            },
+            "change": {
+              "const": "measure_added",
+              "type": "string"
+            },
+            "measure": {
+              "$ref": "#/$defs/MeasureId"
+            }
+          },
+          "required": [
+            "change",
+            "measure",
+            "after"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "before": {
+              "$ref": "#/$defs/MeasureInfo"
+            },
+            "change": {
+              "const": "measure_removed",
+              "type": "string"
+            },
+            "measure": {
+              "$ref": "#/$defs/MeasureId"
+            }
+          },
+          "required": [
+            "change",
+            "measure",
+            "before"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The kind, or an explicit time or key signature change, differs.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/MeasureInfo"
+            },
+            "before": {
+              "$ref": "#/$defs/MeasureInfo"
+            },
+            "change": {
+              "const": "measure_changed",
+              "type": "string"
+            },
+            "measure": {
+              "$ref": "#/$defs/MeasureId"
+            }
+          },
+          "required": [
+            "change",
+            "measure",
+            "before",
+            "after"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "actual": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "change": {
+              "const": "tuplet_added",
+              "type": "string"
+            },
+            "normal": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tuplet": {
+              "$ref": "#/$defs/TupletId"
+            },
+            "unit": {
+              "$ref": "#/$defs/NoteValue"
+            }
+          },
+          "required": [
+            "change",
+            "tuplet",
+            "actual",
+            "normal",
+            "unit"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "actual": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "change": {
+              "const": "tuplet_removed",
+              "type": "string"
+            },
+            "normal": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tuplet": {
+              "$ref": "#/$defs/TupletId"
+            },
+            "unit": {
+              "$ref": "#/$defs/NoteValue"
+            }
+          },
+          "required": [
+            "change",
+            "tuplet",
+            "actual",
+            "normal",
+            "unit"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/EventInfo"
+            },
+            "change": {
+              "const": "event_added",
+              "type": "string"
+            },
+            "event": {
+              "$ref": "#/$defs/EventId"
+            }
+          },
+          "required": [
+            "change",
+            "event",
+            "after"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "before": {
+              "$ref": "#/$defs/EventInfo"
+            },
+            "change": {
+              "const": "event_removed",
+              "type": "string"
+            },
+            "event": {
+              "$ref": "#/$defs/EventId"
+            }
+          },
+          "required": [
+            "change",
+            "event",
+            "before"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Anything about the event differs: place, value, tuplet, notes, pitches or ties.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/EventInfo"
+            },
+            "before": {
+              "$ref": "#/$defs/EventInfo"
+            },
+            "change": {
+              "const": "event_changed",
+              "type": "string"
+            },
+            "event": {
+              "$ref": "#/$defs/EventId"
+            }
+          },
+          "required": [
+            "change",
+            "event",
+            "before",
+            "after"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Clef": {
+      "oneOf": [
+        {
+          "enum": [
+            "treble",
+            "bass",
+            "alto",
+            "tenor",
+            "percussion"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "treble8vb",
+          "description": "Treble clef sounding an octave lower (tenor voice, guitar).",
+          "type": "string"
+        }
+      ]
+    },
+    "EventId": {
+      "description": "A rest or a pitched event (one or more notes sounding together).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "EventInfo": {
+      "description": "An event as it is in one score.",
+      "properties": {
+        "measure": {
+          "$ref": "#/$defs/MeasureId"
+        },
+        "notes": {
+          "description": "Notes, low to high. Empty for a rest.",
+          "items": {
+            "$ref": "#/$defs/NoteInfo"
+          },
+          "type": "array"
+        },
+        "offset": {
+          "$ref": "#/$defs/Fraction",
+          "description": "Offset from the start of the measure, in whole notes."
+        },
+        "part": {
+          "$ref": "#/$defs/PartId"
+        },
+        "position": {
+          "description": "Readable position in its score, e.g. \"bar 3, beat 2\". Not compared.",
+          "type": "string"
+        },
+        "staff": {
+          "$ref": "#/$defs/StaffId"
+        },
+        "tuplet": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TupletId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "$ref": "#/$defs/NoteValue"
+        },
+        "voice": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "part",
+        "staff",
+        "measure",
+        "voice",
+        "offset",
+        "position",
+        "value",
+        "notes"
+      ],
+      "type": "object"
+    },
+    "Fraction": {
+      "description": "An exact fraction of a whole note, e.g. \"1/4\" for a quarter note or \"3/8\".",
+      "pattern": "^-?[0-9]+(/[0-9]+)?$",
+      "type": "string"
+    },
+    "KeySignature": {
+      "description": "A key signature as a count of sharps (positive) or flats (negative).",
+      "properties": {
+        "fifths": {
+          "description": "-7 (seven flats) to 7 (seven sharps).",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128,
+          "type": "integer"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "fifths"
+      ],
+      "type": "object"
+    },
+    "MeasureId": {
+      "description": "A column of the shared measure grid.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "MeasureInfo": {
+      "properties": {
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeySignature"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/MeasureKind"
+        },
+        "number": {
+          "description": "Bar number as shown (a pickup is bar 0).",
+          "format": "int64",
+          "type": "integer"
+        },
+        "time": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeSignature"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "number",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "MeasureKind": {
+      "description": "What length a measure must have (DESIGN §3.5).",
+      "oneOf": [
+        {
+          "description": "Exactly the length of the current time signature.",
+          "properties": {
+            "kind": {
+              "const": "regular",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A pickup (anacrusis). Only allowed as the first measure; shorter than a full bar.",
+          "properties": {
+            "kind": {
+              "const": "pickup",
+              "type": "string"
+            },
+            "length": {
+              "$ref": "#/$defs/Fraction"
+            }
+          },
+          "required": [
+            "kind",
+            "length"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A deliberately irregular bar of the given length.",
+          "properties": {
+            "kind": {
+              "const": "irregular",
+              "type": "string"
+            },
+            "length": {
+              "$ref": "#/$defs/Fraction"
+            }
+          },
+          "required": [
+            "kind",
+            "length"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A cadenza or free-time bar of the given length; beats are not counted metrically.",
+          "properties": {
+            "kind": {
+              "const": "free",
+              "type": "string"
+            },
+            "length": {
+              "$ref": "#/$defs/Fraction"
+            }
+          },
+          "required": [
+            "kind",
+            "length"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Mode": {
+      "enum": [
+        "major",
+        "minor"
+      ],
+      "type": "string"
+    },
+    "NoteId": {
+      "description": "One note inside a pitched event.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "NoteInfo": {
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/NoteId"
+        },
+        "pitch": {
+          "$ref": "#/$defs/Pitch"
+        },
+        "tie_to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NoteId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "pitch"
+      ],
+      "type": "object"
+    },
+    "NoteValue": {
+      "description": "A written note value: base value plus dots. Tuplets scale this (see the model).",
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/BaseValue"
+        },
+        "dots": {
+          "description": "Number of augmentation dots, 0 to 3.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "base"
+      ],
+      "type": "object"
+    },
+    "PartId": {
+      "description": "A part (one instrument or player).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "PartInfo": {
+      "properties": {
+        "clefs": {
+          "description": "Clefs of the part's staves, top to bottom.",
+          "items": {
+            "$ref": "#/$defs/Clef"
+          },
+          "type": "array"
+        },
+        "index": {
+          "description": "Position in the score, from 0 at the top.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "instrument": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "transposition": {
+          "$ref": "#/$defs/Transposition"
+        }
+      },
+      "required": [
+        "name",
+        "transposition",
+        "clefs",
+        "index"
+      ],
+      "type": "object"
+    },
+    "Pitch": {
+      "description": "A spelled concert pitch: letter, optional # / ## / b / bb, and octave, where middle C is C4. Examples: \"C4\", \"F#5\", \"Bb3\".",
+      "pattern": "^[A-G](##|#|bb|b)?-?[0-9]$",
+      "type": "string"
+    },
+    "StaffId": {
+      "description": "One staff of a part.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "TimeSignature": {
+      "description": "A time signature. Only simple numerator/denominator meters for now.",
+      "properties": {
+        "denominator": {
+          "description": "A power of two: 1, 2, 4, 8, 16, 32 or 64.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "numerator": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "numerator",
+        "denominator"
+      ],
+      "type": "object"
+    },
+    "Transposition": {
+      "description": "How a part's written pitch relates to concert pitch:\nwritten = concert + this interval.\nA B♭ clarinet is `{ diatonic: 1, chromatic: 2 }` (written a major second higher).",
+      "properties": {
+        "chromatic": {
+          "description": "Change in semitones.",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128,
+          "type": "integer"
+        },
+        "diatonic": {
+          "description": "Change in staff steps.",
+          "format": "int8",
+          "maximum": 127,
+          "minimum": -128,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "diatonic",
+        "chromatic"
+      ],
+      "type": "object"
+    },
+    "TupletId": {
+      "description": "A tuplet group.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The musical differences between two scores, in score order.",
+  "properties": {
+    "changes": {
+      "items": {
+        "$ref": "#/$defs/Change"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "changes"
+  ],
+  "title": "ScoreDiff",
+  "type": "object"
+}
