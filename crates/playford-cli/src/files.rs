@@ -45,7 +45,35 @@ pub fn load(path: &str) -> Result<Document, Failure> {
 /// half-written score. The temporary file has an unpredictable name and is created
 /// exclusively (never following a symlink), and it takes the target's permissions.
 pub fn save(doc: &Document, path: &str) -> Result<(), Failure> {
-    let text = ptf::save(doc);
+    write_text(path, &ptf::save(doc))
+}
+
+/// The score as MusicXML, written to `out` (or, by default, next to `path` with a
+/// `.musicxml` extension). Returns where it went. Refuses to write over the score.
+pub fn export(doc: &Document, path: &str, out: Option<&str>) -> Result<String, Failure> {
+    let xml = playford_io::musicxml::export(doc.score())
+        .map_err(|e| Failure(format!("{path}: cannot export: {e}")))?;
+    let out = match out {
+        Some(o) => o.to_string(),
+        None => Path::new(path)
+            .with_extension("musicxml")
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let same = |a: &str, b: &str| {
+        a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+    };
+    if out != "-" && same(&out, path) {
+        return Err(Failure(format!(
+            "{out}: that is the score itself; choose another file with -o"
+        )));
+    }
+    write_text(&out, &xml)?;
+    Ok(out)
+}
+
+/// Writes text to a file atomically (or to standard output for `-`).
+pub fn write_text(path: &str, text: &str) -> Result<(), Failure> {
     if path == "-" {
         io::stdout().write_all(text.as_bytes())?;
         return Ok(());

@@ -27,6 +27,7 @@ Commands:
   history              list the steps that can be undone and redone
   check                validate the score and count what is in it
   save [FILE]          save (to FILE, which becomes the file being edited)
+  export [FILE]        write the score as MusicXML (default: its name, .musicxml)
   quit                 leave; asks again if there are unsaved changes
   help                 this list";
 
@@ -273,6 +274,11 @@ impl Session {
                 files::save(&self.doc, &self.path)?;
                 self.saved_version = self.doc.version();
                 println!("saved {}", self.path);
+            }
+            "export" => {
+                let out = (!arg.is_empty()).then_some(arg);
+                let out = files::export(&self.doc, &self.path, out)?;
+                println!("wrote {out}");
             }
             "quit" | "exit" | "q" => {
                 if self.dirty() && !self.quit_warned && input.interactive {

@@ -88,6 +88,14 @@ enum Cmd {
     },
     /// Check that a score loads and is valid.
     Check { path: String },
+    /// Write a score as MusicXML 4.0, for other notation programs.
+    Export {
+        path: String,
+        /// Where to write it (- for standard output). The default is the score's
+        /// name with a .musicxml extension.
+        #[arg(short, long)]
+        output: Option<String>,
+    },
     /// Edit a score interactively, with undo and previews. Also reads a script of
     /// shell commands from standard input. Type `help` inside for the commands.
     Shell { path: String },
@@ -332,6 +340,14 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             doc.apply(&ch.transaction)
                 .map_err(|e| Failure(report::ptf_error(&chunk, &ch.locate(&e))))?;
             finish(&path, &before, &doc, &out)
+        }
+        Cmd::Export { path, output } => {
+            let doc = files::load(&path)?;
+            let out = files::export(&doc, &path, output.as_deref())?;
+            if out != "-" {
+                println!("wrote {out}");
+            }
+            Ok(())
         }
         Cmd::Check { path } => {
             let doc = files::load(&path)?;

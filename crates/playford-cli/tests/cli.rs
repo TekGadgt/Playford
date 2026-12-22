@@ -312,3 +312,29 @@ fn shell_escapes_control_characters_in_errors() {
     assert!(err.contains("\\u{1b}"), "{err}");
     assert!(err.contains("control character"), "{err}");
 }
+
+#[test]
+fn export_writes_musicxml_next_to_the_score() {
+    let d = dir();
+    new_song(&d);
+    let out = ok(&["export", "song.ptf"], &d);
+    assert!(out.contains("wrote song.musicxml"), "{out}");
+    let xml = std::fs::read_to_string(d.join("song.musicxml")).unwrap();
+    assert!(xml.contains("<part-name>Flute</part-name>"), "{xml}");
+    // Never over the score itself.
+    let err = Command::new(env!("CARGO_BIN_EXE_playford"))
+        .args(["export", "song.ptf", "-o", "./song.ptf"])
+        .current_dir(&*d)
+        .output()
+        .unwrap();
+    assert!(!err.status.success());
+    assert!(
+        std::fs::read_to_string(d.join("song.ptf"))
+            .unwrap()
+            .starts_with("ptf 1")
+    );
+    let (ok, out, err) = shell("export other.xml\n", &d);
+    assert!(ok, "{err}");
+    assert!(out.contains("wrote other.xml"), "{out}");
+    assert!(d.join("other.xml").exists());
+}
