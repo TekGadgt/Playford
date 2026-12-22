@@ -333,6 +333,13 @@ Done so far: model, IDs, commands and schema, validation, transactions, undo, pr
 2. **CLI** to load, run commands, print and save.
 3. **Clef changes** anywhere in a staff, including mid-bar (a bassoon moving into tenor clef), written inline in PTF; and **slurs**, the first spanner kind (§3.7).
 4. **Insert and delete time:** add or remove time at a position in one voice or all staves, pushing later music along and re-flowing it with the rebarring engine. Needed for insert mode in fast entry (§4.5).
+5. **Structural changes in PTF chunks.** Chunks can now only replace music in existing bars. Lift that, keeping global lines as the single source, by turning a chunk's structural differences into ordinary commands that run first in the same transaction:
+    - bars past the end of the score, or bars marked as inserted, become `insert_measures` (needed by "suggest a few measures", §7.4);
+    - parts the score lacks become `add_part` (needed by part and full-score generation, §7.3);
+    - time signature, key and bar-kind cells that differ from the score become `set_time_signature`, `set_key_signature` and `set_measure_kind`, with rebarring settled before the music lines are applied;
+    - an event ID moved to another staff or voice becomes a move rather than an error.
+
+    This must be done before the M2 AI features that add bars or parts.
 
 **M2: Theory and AI.** The theory engine; MusicXML import and export and MIDI export; the provider trait with Anthropic and OpenAI adapters; the feature registry; harmonic analysis; harmonic generation; part and full-score generation; suggest a few measures; and the MCP server. All of it can be used from the CLI.
 
