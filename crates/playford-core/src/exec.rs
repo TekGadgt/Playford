@@ -155,6 +155,11 @@ fn add_part(
     transposition: &Option<Transposition>,
     before: &Option<PartRef>,
 ) -> Result<Vec<AnyId>, CommandError> {
+    if score.part_count() >= MAX_PARTS {
+        return Err(CommandError::invalid(format!(
+            "a score can have at most {MAX_PARTS} parts"
+        )));
+    }
     let name = name.trim();
     if name.is_empty() {
         return Err(CommandError::invalid("a part needs a name"));
@@ -242,6 +247,12 @@ fn insert_measures(
     before: Option<&MeasureRef>,
     count: u32,
 ) -> Result<Vec<AnyId>, CommandError> {
+    if score.measure_count() + count as usize > MAX_MEASURES {
+        return Err(CommandError::invalid(format!(
+            "a score can have at most {MAX_MEASURES} measures; it has {}",
+            score.measure_count()
+        )));
+    }
     if count == 0 || count > MAX_INSERT {
         return Err(CommandError::invalid(format!(
             "count must be from 1 to {MAX_INSERT}"

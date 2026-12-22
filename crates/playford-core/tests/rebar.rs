@@ -242,3 +242,43 @@ fn split_rests_stay_rests_without_ties() {
     write_split(&mut doc, 1, "3", json!({"base": "whole"}), &[]).unwrap();
     assert_eq!(bars(&doc), ["C5:h r:h", "r:h r:h"]);
 }
+
+#[test]
+fn meter_changes_cannot_grow_the_score_without_bound() {
+    let mut doc = doc_with(&["Flute"], 200);
+    write(&mut doc, 200, "4", q(), &["C5"]);
+    let before = doc.score().clone();
+    // 200 bars of 4/4 in 1/64 would need 51,200 bars.
+    let err = meter(&mut doc, 1, 1, 64).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains(&MAX_MEASURES.to_string()));
+    assert_eq!(doc.score(), &before);
+}
+
+#[test]
+fn inserting_measures_is_capped_in_total() {
+    let mut doc = doc_with(&["Flute"], 0);
+    run(
+        &mut doc,
+        json!({"command": "insert_measures", "count": 10000}),
+    );
+    let err = try_run(&mut doc, json!({"command": "insert_measures", "count": 1})).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+}
+
+#[test]
+fn parts_are_capped() {
+    let mut doc = Document::new();
+    for i in 0..MAX_PARTS {
+        run(
+            &mut doc,
+            json!({"command": "add_part", "name": format!("P{i}")}),
+        );
+    }
+    let err = try_run(
+        &mut doc,
+        json!({"command": "add_part", "name": "One too many"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+}

@@ -19,6 +19,13 @@ pub const DEFAULT_TIME: TimeSignature = TimeSignature::new(4, 4);
 /// Key signature used when a score has no measures yet and measures are added.
 pub const DEFAULT_KEY: KeySignature = KeySignature::new(0, Some(Mode::Major));
 
+/// Most measures a score may have. Commands that would exceed it fail, so no input,
+/// however hostile, can make a score grow without bound.
+pub const MAX_MEASURES: usize = 10_000;
+
+/// Most parts a score may have.
+pub const MAX_PARTS: usize = 256;
+
 /// Voices are numbered 1 to this per staff.
 pub const MAX_VOICES: u8 = 4;
 

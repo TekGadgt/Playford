@@ -144,6 +144,12 @@ pub(crate) fn rebar_run(
         .unwrap_or(Fraction::ZERO);
     let q = content_end / new_len;
     let bars = ((q.floor() + i64::from(!q.is_integer())) as usize).max(count);
+    if score.measure_count() - count + bars > MAX_MEASURES {
+        return Err(CommandError::invalid(format!(
+            "the new meter would need {bars} bars here, taking the score past {MAX_MEASURES} measures"
+        ))
+        .hint("choose a longer meter, or shorten the score first"));
+    }
 
     // 2. Plan where everything goes. Nothing is changed until the plan succeeds.
     let mut plan: BTreeMap<(StaffId, usize, u8), Vec<(Fraction, EventId)>> = BTreeMap::new();
