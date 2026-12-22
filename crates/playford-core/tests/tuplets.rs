@@ -108,7 +108,7 @@ fn removing_a_tuplet_leaves_rests() {
         &mut doc,
         json!({"command": "remove_tuplet", "tuplet": {"event": created(&a)}}),
     );
-    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:q r:q r:h");
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:w");
 }
 
 #[test]

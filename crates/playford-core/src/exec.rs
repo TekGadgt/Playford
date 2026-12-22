@@ -88,14 +88,16 @@ pub(crate) fn execute(
         }
         Command::AddNote { event, pitch } => add_note(score, ids, event, *pitch)?,
         Command::RemoveNote { note } => {
-            remove_note(score, note)?;
+            remove_note(score, ids, note)?;
             Vec::new()
         }
         Command::DeleteEvent { event } => {
             let id = resolve::event(score, event)?;
             let mut ev = score.events[&id].clone();
             ev.kind = EventKind::Rest;
+            ev.explicit = false;
             score.update_event(ev);
+            edit::normalize_around(score, ids, id)?;
             Vec::new()
         }
         Command::Tie { note } => {
@@ -391,6 +393,10 @@ fn set_time_signature(
             for sid in &staves {
                 fill_with_rests(score, ids, *sid, m, bar)?;
             }
+        } else {
+            // Same length, but rests are grouped by the new meter's beats.
+            let len = score.measure_length(i);
+            resize_measure(score, ids, i, len)?;
         }
     }
     Ok(())
@@ -484,11 +490,13 @@ fn write_event(
             .collect();
         EventKind::Pitched { notes }
     };
+    let explicit = pitches.is_empty();
     let ev = Event {
         id,
         value,
         tuplet: None,
         kind,
+        explicit,
     };
     // A voice other than 1 that does not exist yet in this bar is created full of rests.
     place(score, ids, &at, ev, overwrite)?;
@@ -572,7 +580,8 @@ fn add_note(
         EventKind::Rest => {
             ev.kind = EventKind::Pitched {
                 notes: Vector::unit(note),
-            }
+            };
+            ev.explicit = false;
         }
         EventKind::Pitched { notes } => {
             // Keep chords ordered from low to high.
@@ -590,17 +599,27 @@ fn add_note(
     Ok(vec![AnyId::Note(nid)])
 }
 
-fn remove_note(score: &mut Score, note: &NoteRef) -> Result<(), CommandError> {
+fn remove_note(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    note: &NoteRef,
+) -> Result<(), CommandError> {
     let id = resolve::note(score, note)?;
     let eid = score.note_event(id).expect("resolved note exists");
     let mut ev = score.events[&eid].clone();
+    let mut now_rest = false;
     if let EventKind::Pitched { notes } = &mut ev.kind {
         notes.retain(|n| n.id != id);
         if notes.is_empty() {
             ev.kind = EventKind::Rest;
+            ev.explicit = false;
+            now_rest = true;
         }
     }
     score.update_event(ev);
+    if now_rest {
+        edit::normalize_around(score, ids, eid)?;
+    }
     Ok(())
 }
 

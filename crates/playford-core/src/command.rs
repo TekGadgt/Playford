@@ -203,7 +203,8 @@ pub enum Command {
     WriteEvent {
         at: InsertPoint,
         value: NoteValue,
-        /// Concert pitches. An empty list writes a rest; several write a chord.
+        /// Concert pitches. An empty list writes a rest, which is kept exactly as written;
+        /// several pitches write a chord.
         #[serde(default)]
         pitches: Vec<SpelledPitch>,
         /// Replace notes in the way instead of failing.
@@ -226,9 +227,11 @@ pub enum Command {
         event: EventRef,
         pitch: SpelledPitch,
     },
-    /// Remove one note. Removing the last note turns the event into a rest.
+    /// Remove one note. Removing the last note turns the event into a rest, which is
+    /// regrouped with neighbouring rests by the meter.
     RemoveNote { note: NoteRef },
-    /// Turn an event into a rest of the same length, keeping its ID.
+    /// Turn an event into a rest. The rest is regrouped with neighbouring rests by the
+    /// meter, so the event keeps its ID only if the rest it leaves is unchanged.
     DeleteEvent { event: EventRef },
     /// Tie a note to the note of the same pitch in the next event of its voice.
     Tie { note: NoteRef },

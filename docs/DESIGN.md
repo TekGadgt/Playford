@@ -4,7 +4,7 @@ Playford is an open-source desktop notation editor (scorewriter) written in Rust
 
 The guiding rule: **the human editor and AI agents use the same core, through the same API.** Anything a person can do with the mouse, keyboard or voice, an AI can do through the same commands, and the reverse.
 
-Status: M1 in progress. Done: model, stable IDs, command enum and schema, validation, transactions, undo, previews and tuplets. Not yet supported: rebarring bars that contain notes, and nested tuplets. Last updated 2026-12-22.
+Status: M1 in progress. Done: model, stable IDs, command enum and schema, validation, transactions, undo, previews, tuplets and rest normalization. Not yet supported: rebarring bars that contain notes, and nested tuplets. Last updated 2026-12-22.
 
 ---
 
@@ -50,7 +50,7 @@ Score
  └─ Annotation layers  (harmony layer, analysis results, comments), attached by ID or time span
 ```
 
-A single note and a chord are the same type: a **pitched event** holding one or more notes. Duration, tuplet, stem, articulations and beaming belong to the event. Pitch, tie, accidental and notehead belong to each note. Adding a pitch to a note, or removing one from a chord, never replaces the event, so IDs held by analysis, ties, selection and AI edits stay valid. Removing the last note of an event turns it into a rest.
+A single note and a chord are the same type: a **pitched event** holding one or more notes. Duration, tuplet, stem, articulations and beaming belong to the event. Pitch, tie, accidental and notehead belong to each note. Adding a pitch to a note, or removing one from a chord, never replaces the event, so IDs held by analysis, ties, selection and AI edits stay valid. Removing the last note of an event turns it into a rest, which is then regrouped with its neighbours (§3.5).
 
 The meaning of the music (the semantic model) is stored separately from where things appear on the page (the layout model). Analysis and AI only ever look at the semantic model.
 
@@ -73,6 +73,8 @@ The rule is that **empty space in a bar is rests**. Entering a note replaces par
 - pickup bars (anacrusis)
 - cadenzas or free-time bars
 - deliberately irregular bars
+
+Rests that Playford fills in are **filler**: after every edit they are regrouped by the meter's conventions. An empty bar gets one rest when a single value fits it; otherwise rests do not cross a beat, except a rest filling half the bar in meters with an even number of beats, four or more (4/4, 12/8); a whole beat gets one rest (dotted in compound meters); and within a beat each rest starts on a multiple of its own length. A pickup bar is counted from the end of a full bar. Rests a user or model writes on purpose are **explicit** and kept exactly as written; rests inside tuplets are left alone. A filler rest that comes out unchanged keeps its ID. A bar that holds only rests is a semantic fact; drawing it as a single bar rest (for example in 5/4) is the renderer's job.
 
 The validator checks every invariant after each transaction. Property tests run random command sequences and assert that the score never ends up invalid.
 
@@ -308,14 +310,13 @@ playford/
 
 **M1: Core.** Data model, IDs, command enum and validation, transactions and undo with snapshots, semantic diff, text-format parser and writer, verbal descriptions and navigation, and a CLI to load, run commands, print and save. Property tests check that the score always stays valid.
 
-Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests, and tuplets (create, remove, and editing inside them; nested tuplets are not supported yet). Remaining M1 work, in rough order:
+Done so far: model, IDs, commands and schema, validation, transactions, undo, previews, property tests, tuplets (create, remove, and editing inside them; nested tuplets are not supported yet), and rest normalization (§3.5). Remaining M1 work, in rough order:
 
-1. **Rest normalization:** after an edit, rests that Playford filled in are regrouped by the meter's conventions: adjacent rests merged, a whole-bar rest for an empty bar, rests that show the beat (for example in compound meters). Rests a user or model wrote on purpose are kept as written, so rests need an "explicit" flag.
-2. **Rebarring:** changing the time signature of bars that contain notes, and inserting or removing time in the middle of music. Notes re-flow into the new bars, and notes that cross a bar line are split into tied notes. The same machinery lets `write_event` optionally split a long note across a bar line, and powers insert mode in fast entry (§4.5).
-3. **Semantic diff** between two scores, by ID.
-4. **Text format (PTF)** parser and writer in `playford-io`.
-5. **Verbal descriptions and navigation,** including the caret for fast entry.
-6. **CLI** to load, run commands, print and save.
+1. **Rebarring:** changing the time signature of bars that contain notes, and inserting or removing time in the middle of music. Notes re-flow into the new bars, and notes that cross a bar line are split into tied notes. The same machinery lets `write_event` optionally split a long note across a bar line, and powers insert mode in fast entry (§4.5).
+2. **Semantic diff** between two scores, by ID.
+3. **Text format (PTF)** parser and writer in `playford-io`.
+4. **Verbal descriptions and navigation,** including the caret for fast entry.
+5. **CLI** to load, run commands, print and save.
 
 **M2: Theory and AI.** The theory engine; MusicXML import and export and MIDI export; the provider trait with Anthropic and OpenAI adapters; the feature registry; harmonic analysis; harmonic generation; part and full-score generation; suggest a few measures; and the MCP server. All of it can be used from the CLI.
 

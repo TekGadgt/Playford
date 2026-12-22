@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 378dd1555d253f248a09908aaba336c594a2b42d3a8c00b98bd4ccd86cca6c5f # shrinks to ops = [RemoveTuplet { pick: 0 }, RemoveMeasures { at: 0, count: 1 }, Kind { at: 0, kind: 2, sixteenths: 9 }, CreateTuplet { staff: 245, measure: 10434490691912741268, step: 12, kind: 0, overwrite: true }, CreateTuplet { staff: 4539429406568581862, measure: 1997827531533998966, step: 13, kind: 3, overwrite: false }, TimeSig { at: 3813129038238279678, num: 5, den: 4 }]

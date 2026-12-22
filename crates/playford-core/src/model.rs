@@ -86,6 +86,10 @@ pub struct Event {
     pub value: NoteValue,
     pub tuplet: Option<TupletId>,
     pub kind: EventKind,
+    /// For rests: written on purpose, so kept exactly as written. Other rests are
+    /// filler that Playford regroups by the meter after every edit. Always false for
+    /// notes and chords.
+    pub explicit: bool,
 }
 
 impl Event {

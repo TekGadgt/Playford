@@ -154,6 +154,10 @@ fn adding_and_removing_notes_keeps_the_event_id() {
     let e = created(&a);
     run(
         &mut doc,
+        json!({"command": "write_event", "at": pos("Piano", 1, "2"), "value": q(), "pitches": ["D5"]}),
+    );
+    run(
+        &mut doc,
         json!({"command": "add_note", "event": {"event": e}, "pitch": "G4"}),
     );
     run(
@@ -162,7 +166,7 @@ fn adding_and_removing_notes_keeps_the_event_id() {
     );
     assert_eq!(
         voice_text(doc.score(), "Piano", 1, 1),
-        "C4+E4+G4:q r:q r:h",
+        "C4+E4+G4:q D5:q r:h",
         "chords are kept low to high"
     );
 
@@ -172,7 +176,7 @@ fn adding_and_removing_notes_keeps_the_event_id() {
             json!({"command": "remove_note", "note": {"event": e, "pitch": p}}),
         );
     }
-    assert_eq!(voice_text(doc.score(), "Piano", 1, 1), "r:q r:q r:h");
+    assert_eq!(voice_text(doc.score(), "Piano", 1, 1), "r:q D5:q r:h");
     assert!(doc.score().event(EventId(e)).unwrap().is_rest());
 
     // A rest becomes a note again with the same ID.
@@ -180,7 +184,7 @@ fn adding_and_removing_notes_keeps_the_event_id() {
         &mut doc,
         json!({"command": "add_note", "event": {"event": e}, "pitch": "A4"}),
     );
-    assert_eq!(voice_text(doc.score(), "Piano", 1, 1), "A4:q r:q r:h");
+    assert_eq!(voice_text(doc.score(), "Piano", 1, 1), "A4:q D5:q r:h");
 }
 
 #[test]
@@ -231,7 +235,7 @@ fn positions_must_land_on_an_event_start() {
         &mut doc,
         json!({"command": "delete_event", "event": pos("Flute", 1, "1")}),
     );
-    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:h r:h");
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:w");
 }
 
 #[test]
@@ -359,7 +363,7 @@ fn compound_meters_count_dotted_beats() {
         &mut doc,
         json!({"command": "write_event", "at": pos("Flute", 1, "2"), "value": {"base": "eighth"}, "pitches": ["G4"]}),
     );
-    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:q r:8 G4:8 r:q");
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "r:q. G4:8 r:8 r:8");
 }
 
 #[test]

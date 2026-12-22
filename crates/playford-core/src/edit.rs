@@ -48,7 +48,81 @@ pub(crate) fn rest(ids: &mut IdAllocator, value: NoteValue) -> Event {
         value,
         tuplet: None,
         kind: EventKind::Rest,
+        explicit: false,
     }
+}
+
+/// Filler rests for `[from, to)` in a measure of length `len`, grouped by the meter:
+///
+/// - an empty measure gets one rest if a single value fits it exactly;
+/// - otherwise rests do not cross a beat, except that a rest may fill half the bar in
+///   meters with an even number of beats, four or more (4/4, 12/8);
+/// - a whole beat gets one rest (a dotted rest in compound meters);
+/// - within a beat, each rest starts on a multiple of its own length from the beat.
+///
+/// `phase` shifts metric positions: a pickup bar is counted from the end of a full bar.
+pub(crate) fn metric_rests(
+    time: TimeSignature,
+    len: Fraction,
+    phase: Fraction,
+    from: Fraction,
+    to: Fraction,
+) -> Result<Vec<NoteValue>, CommandError> {
+    if from.is_zero()
+        && to == len
+        && let Some(v) = NoteValue::from_length(len)
+    {
+        return Ok(vec![v]);
+    }
+    let beat = time.beat_length();
+    let beats = time.bar_length() / beat;
+    let half_bar = (beats.is_integer() && beats.numer() >= 4 && beats.numer() % 2 == 0)
+        .then(|| time.bar_length() / Fraction::from_int(2));
+    let mut out = Vec::new();
+    let mut p = from;
+    while p < to {
+        let m = p + phase;
+        let beat_start = beat * Fraction::from_int((m / beat).floor());
+        let rel = m - beat_start;
+        if rel.is_zero() {
+            if let Some(g) = half_bar
+                && m.is_multiple_of(g)
+                && p + g <= to
+                && let Some(v) = NoteValue::from_length(g)
+            {
+                out.push(v);
+                p += g;
+                continue;
+            }
+            if p + beat <= to
+                && let Some(v) = NoteValue::from_length(beat)
+            {
+                out.push(v);
+                p += beat;
+                continue;
+            }
+        }
+        // Part of a beat: fill to the end of the beat (or the gap) with aligned rests.
+        let seg_end = (beat_start + beat - phase).min(to);
+        while p < seg_end {
+            let r = seg_end - p;
+            let rel = p + phase - beat_start;
+            let v = BaseValue::ALL
+                .iter()
+                .find(|b| b.length() <= r && rel.is_multiple_of(b.length()))
+                .map(|b| NoteValue::plain(*b))
+                .or_else(|| NoteValue::from_length(r))
+                .ok_or_else(|| {
+                    CommandError::new(
+                        ErrorCode::Unsupported,
+                        format!("cannot fill a gap of {r} with rests at offset {p}"),
+                    )
+                })?;
+            out.push(v);
+            p += v.length();
+        }
+    }
+    Ok(out)
 }
 
 /// Rest values that fill `[start, start + len)` of a bar of length `bar`, written so
@@ -86,57 +160,171 @@ pub(crate) fn rest_values(
     Ok(out)
 }
 
-/// Sets a voice to the given events (by start offset), filling every gap with new
-/// rests. The events must already have records; rests are created here.
+/// Sets a voice to the given events (by start offset), then remakes its filler rests:
+/// filler rests passed in `kept` are dropped and every gap is filled with rests grouped
+/// by the meter (see [`metric_rests`]). A filler rest that comes out with the same start
+/// and value keeps its ID. Explicit rests, notes and tuplet members stay as they are.
+/// The events in `kept` must already have records.
 pub(crate) fn rebuild_voice(
     score: &mut Score,
     ids: &mut IdAllocator,
     staff: StaffId,
     measure: MeasureId,
     voice: u8,
-    mut kept: Vec<(Fraction, EventId)>,
+    kept: Vec<(Fraction, EventId)>,
     bar: Fraction,
 ) -> Result<(), CommandError> {
-    kept.sort_by_key(|(start, _)| *start);
+    let index = score.measure_index(measure).expect("measure exists");
+    let time = score.time_signature_at(index);
+    let phase = match score.measure_data[&measure].kind {
+        MeasureKind::Pickup { length } => time.bar_length() - length,
+        _ => Fraction::ZERO,
+    };
+    let (old_fillers, mut fixed): (Vec<_>, Vec<_>) = kept.into_iter().partition(|(_, id)| {
+        let ev = &score.events[id];
+        ev.is_rest() && !ev.explicit && ev.tuplet.is_none()
+    });
+    fixed.sort_by_key(|(start, _)| *start);
     let loc = EventLoc {
         staff,
         measure,
         voice,
     };
     let mut order = Vector::new();
+    let mut reused = Vec::new();
     let mut pos = Fraction::ZERO;
-    let mut fill =
-        |score: &mut Score, order: &mut Vector<EventId>, from: Fraction, to: Fraction| {
-            for v in rest_values(from, to - from, bar)? {
-                let r = rest(ids, v);
-                order.push_back(r.id);
-                score.put_event(r, loc);
-            }
-            Ok::<(), CommandError>(())
-        };
-    for (start, id) in kept {
-        if start < pos {
+    let mut gaps = Vec::new();
+    for (start, id) in &fixed {
+        if *start < pos {
             return Err(CommandError::new(
                 ErrorCode::Internal,
                 format!("events overlap in staff {staff}, measure {measure}, voice {voice}"),
             ));
         }
-        if start > pos {
-            fill(score, &mut order, pos, start)?;
+        if *start > pos {
+            gaps.push((pos, *start));
         }
-        order.push_back(id);
-        let ev = score.events[&id].clone();
-        pos = start + score.event_duration(&ev);
-        score.put_event(ev, loc);
+        pos = *start + score.event_duration(&score.events[id]);
     }
     if pos < bar {
-        fill(score, &mut order, pos, bar)?;
+        gaps.push((pos, bar));
+    }
+
+    // Walk events and gaps in order, filling gaps with grouped rests.
+    let mut fixed_iter = fixed.into_iter().peekable();
+    let mut gap_iter = gaps.into_iter().peekable();
+    loop {
+        let next_fixed = fixed_iter.peek().map(|(s, _)| *s);
+        let next_gap = gap_iter.peek().map(|(s, _)| *s);
+        match (next_fixed, next_gap) {
+            (None, None) => break,
+            (Some(f), g) if g.is_none_or(|g| f < g) => {
+                let (_, id) = fixed_iter.next().expect("peeked");
+                order.push_back(id);
+                let ev = score.events[&id].clone();
+                score.put_event(ev, loc);
+            }
+            _ => {
+                let (from, to) = gap_iter.next().expect("peeked");
+                let mut p = from;
+                for v in metric_rests(time, bar, phase, from, to)? {
+                    let same = old_fillers
+                        .iter()
+                        .find(|(s, id)| *s == p && score.events[id].value == v)
+                        .map(|(_, id)| *id);
+                    match same {
+                        Some(id) => {
+                            reused.push(id);
+                            order.push_back(id);
+                        }
+                        None => {
+                            let r = rest(ids, v);
+                            order.push_back(r.id);
+                            score.put_event(r, loc);
+                        }
+                    }
+                    p += v.length();
+                }
+            }
+        }
+    }
+    for (_, id) in old_fillers {
+        if !reused.contains(&id) {
+            score.drop_event(id);
+        }
     }
     score
         .staff_measure_mut(staff, measure)
         .voices
         .insert(voice, order);
     Ok(())
+}
+
+/// Regroups the filler rests of the voice holding `event`, unless it is inside a
+/// tuplet (rests inside tuplets are left as they are).
+pub(crate) fn normalize_around(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    event: EventId,
+) -> Result<(), CommandError> {
+    if score.events[&event].tuplet.is_some() {
+        return Ok(());
+    }
+    let loc = score.event_loc(event).expect("event is placed");
+    let index = score.measure_index(loc.measure).expect("measure exists");
+    let bar = score.measure_length(index);
+    let kept = slots(score, loc.staff, loc.measure, loc.voice)
+        .into_iter()
+        .map(|s| (s.start, s.id))
+        .collect();
+    rebuild_voice(score, ids, loc.staff, loc.measure, loc.voice, kept, bar)
+}
+
+/// Voices whose filler rests are not grouped the way [`rebuild_voice`] would group
+/// them. Always empty after a command; used by tests to check that.
+#[doc(hidden)]
+pub fn unnormalized_voices(score: &Score) -> Vec<(StaffId, MeasureId, u8)> {
+    let mut out = Vec::new();
+    for staff in score.staves().map(|s| s.id) {
+        for (index, measure) in score.measures.iter().enumerate() {
+            let time = score.time_signature_at(index);
+            let len = score.measure_length(index);
+            let phase = match score.measure_data[measure].kind {
+                MeasureKind::Pickup { length } => time.bar_length() - length,
+                _ => Fraction::ZERO,
+            };
+            let Some(sm) = score.staff_measure(staff, *measure) else {
+                continue;
+            };
+            for voice in sm.voices.keys() {
+                let all = slots(score, staff, *measure, *voice);
+                // Runs of consecutive filler rests and the values they hold.
+                let mut runs: Vec<(Fraction, Fraction, Vec<NoteValue>)> = Vec::new();
+                let mut open = false;
+                for s in &all {
+                    let ev = &score.events[&s.id];
+                    if ev.is_rest() && !ev.explicit && ev.tuplet.is_none() {
+                        if !open {
+                            runs.push((s.start, s.start, Vec::new()));
+                            open = true;
+                        }
+                        let run = runs.last_mut().expect("open run");
+                        run.1 = s.end;
+                        run.2.push(ev.value);
+                    } else {
+                        open = false;
+                    }
+                }
+                let ok = runs.iter().all(|(from, to, values)| {
+                    metric_rests(time, len, phase, *from, *to).is_ok_and(|want| &want == values)
+                });
+                if !ok {
+                    out.push((staff, *measure, *voice));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Fills one staff in one measure with a single voice of rests.

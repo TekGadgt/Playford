@@ -801,7 +801,7 @@ expression: command_schema()
         },
         "pitches": {
           "default": [],
-          "description": "Concert pitches. An empty list writes a rest; several write a chord.",
+          "description": "Concert pitches. An empty list writes a rest, which is kept exactly as written;\nseveral pitches write a chord.",
           "items": {
             "$ref": "#/$defs/Pitch"
           },
@@ -885,7 +885,7 @@ expression: command_schema()
       "type": "object"
     },
     {
-      "description": "Remove one note. Removing the last note turns the event into a rest.",
+      "description": "Remove one note. Removing the last note turns the event into a rest, which is\nregrouped with neighbouring rests by the meter.",
       "properties": {
         "command": {
           "const": "remove_note",
@@ -902,7 +902,7 @@ expression: command_schema()
       "type": "object"
     },
     {
-      "description": "Turn an event into a rest of the same length, keeping its ID.",
+      "description": "Turn an event into a rest. The rest is regrouped with neighbouring rests by the\nmeter, so the event keeps its ID only if the rest it leaves is unchanged.",
       "properties": {
         "command": {
           "const": "delete_event",

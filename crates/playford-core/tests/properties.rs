@@ -431,6 +431,8 @@ proptest! {
             let problems = validate(doc.score());
             prop_assert!(problems.is_empty(), "invalid after {:?}: {:?}", op, problems);
             prop_assert!(doc.score().max_id() < doc.next_id());
+            let messy = unnormalized_voices(doc.score());
+            prop_assert!(messy.is_empty(), "rests not grouped after {:?}: {:?}", op, messy);
         }
 
         // Undo everything this test did, then redo it all.

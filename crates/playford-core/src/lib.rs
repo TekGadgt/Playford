@@ -22,6 +22,8 @@ pub use command::{
     StaffRef, Transaction, TupletRef, command_schema, transaction_schema,
 };
 pub use document::{Applied, Document, Preview, PreviewId};
+#[doc(hidden)]
+pub use edit::unnormalized_voices;
 pub use error::{CommandError, ErrorCode};
 pub use fraction::{Fraction, ParseFractionError};
 pub use ids::{AnyId, EventId, IdAllocator, MeasureId, NoteId, PartId, StaffId, TupletId};
