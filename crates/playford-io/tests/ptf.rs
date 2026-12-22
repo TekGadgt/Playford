@@ -226,14 +226,90 @@ fn echoes_that_disagree_name_the_global_line() {
     assert!(errs[0].hint.as_ref().unwrap().contains("default"));
 }
 
+const BASSOON: &str = r#"ptf 1
+part bsn "Bassoon" clefs bass
+part pno "Piano" clefs treble bass
+global 1-4: | time 4/4 | | | |
+bsn 1-4:  | D3:4 {clef tenor} D4:4 E4:2 | F4:1 | {clef bass} [3:2/4 C3:4 {clef tenor} D4:4 E4:4] F4:2 | {clef tenor} G4:1 |
+pno.1 1-4: | R | R | R | R |
+pno.2 1-4: | C3:2 C3:2 | R | {clef treble} R | R |
+pno.2/v2 1-4: | | E2:4 {clef treble} G4:4 r:2 | | |
+"#;
+
 #[test]
-fn clef_changes_are_not_in_the_model_yet() {
-    let errs = errors("part a \"A\" clefs bass\na 1: | {clef tenor} C4:1 |");
-    assert!(errs[0].message.contains("not supported yet"));
-    let errs = errors("part a \"A\" clefs bass\na 1: | C4:2 {clef tenor} C4:2 |");
-    assert!(errs[0].message.contains("inside a bar"));
-    let errs = errors("part a \"A\"\na 1: | C4:2 {time 4/4} C4:2 |");
-    assert!(errs[0].message.contains("must open the bar"));
+fn clef_changes_go_anywhere_in_a_bar() {
+    let doc = load(BASSOON);
+    // Clefs that restate the clef in force (bassoon bar 4, piano bar 3) are dropped.
+    insta::assert_snapshot!(plain(doc.score()), @r#"
+    ptf 1
+
+    part bassoon "Bassoon" clefs bass
+    part piano "Piano" clefs treble bass
+
+    global 1-4:     | time 4/4 key C major | | | |
+    bassoon 1-4:    | D3:4 {clef tenor} D4:4 E4:2 | F4:1 | {clef bass} [3:2/4 C3:4 {clef tenor} D4:4 E4:4] F4:2 | G4:1 |
+    piano.1 1-4:    | R | R | R | R |
+    piano.2 1-4:    | C3:2 C3:2 | R | R | R |
+    piano.2/v2 1-4: | | E2:4 {clef treble} G4:4 r:2 | | |
+    "#);
+    let s = doc.score();
+    let bsn = s.staves().next().unwrap().id;
+    assert_eq!(s.clef_at(bsn, 1, Fraction::ZERO), Clef::Tenor);
+    // Bar 3: bass from the start, tenor from the second triplet quarter.
+    assert_eq!(s.clef_at(bsn, 2, Fraction::ZERO), Clef::Bass);
+    assert_eq!(s.clef_at(bsn, 2, Fraction::new(1, 6)), Clef::Tenor);
+    // Losslessly through the native format.
+    let again = ptf::load(&ptf::save(&doc)).unwrap();
+    assert_eq!(again.score(), doc.score());
+}
+
+#[test]
+fn a_chunk_restates_the_clef_in_force() {
+    let doc = load(BASSOON);
+    let chunk = ptf::write(
+        doc.score(),
+        &WriteOptions {
+            measures: Some(1..2),
+            ..WriteOptions::default()
+        },
+    );
+    // The bassoon went into tenor clef in bar 1, so bar 2 says so. The piano's left
+    // hand is still in its opening bass clef at the start of bar 2: nothing to restate.
+    assert!(
+        chunk.contains("bassoon 2:    | {clef tenor} F4:1 |"),
+        "{chunk}"
+    );
+    assert!(chunk.contains("piano.2 2:    | R |"), "{chunk}");
+}
+
+#[test]
+fn clef_mistakes_are_reported() {
+    let cases = [
+        (
+            "part a \"A\" clefs bass\na 1: | {clef tenor} C4:1 |",
+            "starts in bass clef",
+        ),
+        (
+            "part a \"A\"\na 1: | C4:1 {clef bass} |",
+            "cannot end a bar",
+        ),
+        (
+            "part a \"A\"\na 1: | C4:2 {clef bass} C4:2 |\na/v2 1: | C4:2 {clef tenor} C4:2 |",
+            "disagrees with the bass clef",
+        ),
+        (
+            "part a \"A\"\na 1: | C4:2 {time 4/4} C4:2 |",
+            "must open the bar",
+        ),
+        (
+            "part a \"A\"\na 1: | [3:2/8 C4:8 {key C} D4:8 E4:8] r:4 r:2 |",
+            "only a clef change",
+        ),
+    ];
+    for (text, want) in cases {
+        let errs = errors(text);
+        assert!(errs[0].message.contains(want), "{text}: {errs:?}");
+    }
 }
 
 #[test]

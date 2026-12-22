@@ -3,19 +3,31 @@
 //! A chunk holds some bars of some staves and voices. It is checked against the score
 //! (bar numbers, measure IDs, global cells and echoes must agree with it) and turned
 //! into one transaction: a `replace_bars` command per music line, plus `set_metadata`
-//! if the title or composer changed. The transaction runs like any other edit, usually
+//! if the title or composer changed. A chunk states every clef change in the bars its
+//! voice-1 lines cover: those bars' clef changes are cleared before the music is
+//! replaced and set from the chunk after (two `replace_clefs` commands per run). The transaction runs like any other edit, usually
 //! as a preview, so it is validated, undoable and diffable.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use playford_core::{
-    BarItem, Command, CommandError, Document, EventId, EventSpec, KeySignature, MeasureKind,
-    MeasureRef, NoteId, NoteSpec, NoteValue, PartId, PreviewId, Score, StaffRef, Transaction,
-    TupletId, TupletSpec,
+    BarItem, Clef, ClefChangeSpec, Command, CommandError, Document, EventId, EventSpec, Fraction,
+    KeySignature, MeasureKind, MeasureRef, NoteId, NoteSpec, NoteValue, PartId, PreviewId, Score,
+    StaffId, StaffRef, Transaction, TupletId, TupletSpec,
 };
 
 use super::ast::*;
 use super::parse::{clef_name, key_text, parse};
+
+/// A clef written in a chunk.
+struct Mark {
+    staff: StaffId,
+    index: usize,
+    offset: Fraction,
+    clef: Clef,
+    span: Span,
+    bar: i64,
+}
 use super::{MAX_ERRORS, PtfError};
 
 /// A chunk as a transaction, with the line each command came from.
@@ -222,6 +234,10 @@ impl Checker<'_> {
 
         // Music lines.
         let mut covered: HashMap<(u64, u8, usize), usize> = HashMap::new();
+        let mut marks: Vec<Mark> = Vec::new();
+        // Bars of each staff whose voice-1 line the chunk has, and the first such line.
+        let mut voice_one: HashMap<StaffId, (BTreeSet<usize>, usize)> = HashMap::new();
+        let clear_at = commands.len();
         for line in &ast.lines {
             let Some(&pid) = parts.get(line.alias.as_str()) else {
                 if !ast.parts.iter().any(|p| p.alias == line.alias) {
@@ -250,7 +266,6 @@ impl Checker<'_> {
                 ));
                 continue;
             };
-            let clef = score.staff(staff).expect("staff").clef;
             let before = self.errors.len();
             let mut bars = Vec::new();
             let mut first_index = None;
@@ -266,8 +281,30 @@ impl Checker<'_> {
                             .bar(number),
                     );
                 }
-                self.echoes(bar, number, i, clef);
-                bars.push(self.bar(bar, number, i, line.voice));
+                self.echoes(bar, number, i);
+                if line.voice == 1 {
+                    voice_one
+                        .entry(staff)
+                        .or_insert_with(|| (BTreeSet::new(), line.span.line))
+                        .0
+                        .insert(i);
+                }
+                let mut mark = |offset: Fraction, clef: Clef, span: Span| {
+                    marks.push(Mark {
+                        staff,
+                        index: i,
+                        offset,
+                        clef,
+                        span,
+                        bar: number,
+                    })
+                };
+                for echo in &bar.echoes {
+                    if let Echo::Clef(c, s) = echo {
+                        mark(Fraction::ZERO, *c, *s);
+                    }
+                }
+                bars.push(self.bar(bar, number, i, line.voice, &mut mark));
             }
             if self.errors.len() == before
                 && let Some(i) = first_index
@@ -283,6 +320,7 @@ impl Checker<'_> {
                 lines.push(line.span.line);
             }
         }
+        self.clefs(marks, voice_one, clear_at, &mut commands, &mut lines);
         let bars: Vec<i64> = ast
             .lines
             .iter()
@@ -299,7 +337,128 @@ impl Checker<'_> {
         }
     }
 
-    fn echoes(&mut self, bar: &Bar, number: i64, i: usize, clef: playford_core::Clef) {
+    /// Checks the chunk's clefs and adds the commands that set them: for each run of
+    /// bars of a staff whose voice-1 line is in the chunk, one `replace_clefs` that
+    /// clears the run (inserted at `clear_at`, before the music is replaced) and one
+    /// at the end that sets the chunk's clefs.
+    fn clefs(
+        &mut self,
+        mut marks: Vec<Mark>,
+        voice_one: HashMap<StaffId, (BTreeSet<usize>, usize)>,
+        clear_at: usize,
+        commands: &mut Vec<Command>,
+        lines: &mut Vec<usize>,
+    ) {
+        let score = self.score;
+        marks.sort_by_key(|m| (m.staff, m.index, m.offset));
+        let mut kept: Vec<&Mark> = Vec::new();
+        for m in &marks {
+            if m.offset >= score.measure_length(m.index) {
+                self.err(
+                    PtfError::at(m.span.line, m.span.col, "a clef change cannot end a bar")
+                        .hint("put it at the start of the next bar")
+                        .bar(m.bar),
+                );
+                continue;
+            }
+            if !voice_one
+                .get(&m.staff)
+                .is_some_and(|(bars, _)| bars.contains(&m.index))
+            {
+                self.err(
+                    PtfError::at(
+                        m.span.line,
+                        m.span.col,
+                        format!("a chunk can change clefs only in bars where it has the staff's voice 1 (bar {})", m.bar),
+                    )
+                    .bar(m.bar),
+                );
+                continue;
+            }
+            if let Some(p) = kept.last()
+                && (p.staff, p.index, p.offset) == (m.staff, m.index, m.offset)
+            {
+                if p.clef != m.clef {
+                    self.err(
+                        PtfError::at(
+                            m.span.line,
+                            m.span.col,
+                            format!(
+                                "this clef ({}) disagrees with the {} clef written for the same place on line {}",
+                                clef_name(m.clef),
+                                clef_name(p.clef),
+                                p.span.line
+                            ),
+                        )
+                        .bar(m.bar),
+                    );
+                }
+                continue;
+            }
+            kept.push(m);
+        }
+        let mut staves: Vec<&StaffId> = voice_one.keys().collect();
+        staves.sort();
+        let mut clears: Vec<(Command, usize)> = Vec::new();
+        for staff in staves {
+            let (bars, line) = &voice_one[staff];
+            // Runs of consecutive bars.
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            for &i in bars {
+                match runs.last_mut() {
+                    Some((_, end)) if *end == i => *end = i + 1,
+                    _ => runs.push((i, i + 1)),
+                }
+            }
+            for (a, b) in runs {
+                let run = |changes| Command::ReplaceClefs {
+                    staff: StaffRef::Id { id: *staff },
+                    from: MeasureRef::Id {
+                        id: score.measure_id_at(a).expect("index"),
+                    },
+                    count: (b - a) as u32,
+                    changes,
+                };
+                let has_changes = (a..b).any(|i| {
+                    score
+                        .clef_changes(*staff, score.measure_id_at(i).expect("index"))
+                        .next()
+                        .is_some()
+                });
+                if has_changes {
+                    clears.push((run(Vec::new()), *line));
+                }
+                let here: Vec<&&Mark> = kept
+                    .iter()
+                    .filter(|m| m.staff == *staff && (a..b).contains(&m.index))
+                    .collect();
+                if let Some(first) = here.first() {
+                    let specs = here
+                        .iter()
+                        .map(|m| ClefChangeSpec {
+                            measure: MeasureRef::Id {
+                                id: score.measure_id_at(m.index).expect("index"),
+                            },
+                            beat: Some(playford_core::beat_text(
+                                score.time_signature_at(m.index),
+                                m.offset,
+                            )),
+                            clef: m.clef,
+                        })
+                        .collect();
+                    commands.push(run(specs));
+                    lines.push(first.span.line);
+                }
+            }
+        }
+        // The clears go before the music is replaced.
+        for (k, (c, l)) in clears.into_iter().enumerate() {
+            commands.insert(clear_at + k, c);
+            lines.insert(clear_at + k, l);
+        }
+    }
+
+    fn echoes(&mut self, bar: &Bar, number: i64, i: usize) {
         let score = self.score;
         for echo in &bar.echoes {
             match *echo {
@@ -331,17 +490,6 @@ impl Checker<'_> {
                     .hint("echoes only check the bar against the score")
                     .bar(number),
                 ),
-                Echo::Clef(c, s) if c != clef => self.err(
-                    PtfError::at(
-                        s.line,
-                        s.col,
-                        format!(
-                            "clef changes are not supported yet; this staff is in {} clef",
-                            clef_name(clef)
-                        ),
-                    )
-                    .bar(number),
-                ),
                 _ => {}
             }
         }
@@ -349,7 +497,14 @@ impl Checker<'_> {
 
     /// One bar as replace_bars items; `None` inside means the voice is left out.
     /// Returns `None` (outer) after reporting an error.
-    fn bar(&mut self, bar: &Bar, number: i64, i: usize, voice: u8) -> Option<Option<Vec<BarItem>>> {
+    fn bar(
+        &mut self,
+        bar: &Bar,
+        number: i64,
+        i: usize,
+        voice: u8,
+        mark: &mut dyn FnMut(Fraction, Clef, Span),
+    ) -> Option<Option<Vec<BarItem>>> {
         let len = self.score.measure_length(i);
         match &bar.content {
             BarContent::Empty if voice == 1 => {
@@ -391,6 +546,15 @@ impl Checker<'_> {
                             out.push(BarItem::Event(event_spec(e)));
                         }
                         Item::Tuplet(t) => {
+                            let ratio =
+                                Fraction::new(i64::from(t.normal), i64::from(t.actual.max(1)));
+                            for (k, c, s) in &t.clefs {
+                                let written = t.events[..*k]
+                                    .iter()
+                                    .map(|e| e.value.length())
+                                    .fold(Fraction::ZERO, |a, b| a + b);
+                                mark(total + written * ratio, *c, *s);
+                            }
                             total += t.unit.length()
                                 * playford_core::Fraction::from_int(i64::from(t.normal));
                             out.push(BarItem::Tuplet {
@@ -403,20 +567,7 @@ impl Checker<'_> {
                                 },
                             });
                         }
-                        Item::Clef(c, s) => {
-                            self.err(
-                                PtfError::at(
-                                    s.line,
-                                    s.col,
-                                    format!(
-                                        "clef changes inside a bar ({}) are not supported yet",
-                                        clef_name(*c)
-                                    ),
-                                )
-                                .bar(number),
-                            );
-                            return None;
-                        }
+                        Item::Clef(c, s) => mark(total, *c, *s),
                     }
                 }
                 if total != len {

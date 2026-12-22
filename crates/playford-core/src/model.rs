@@ -197,6 +197,11 @@ pub struct Score {
     pub(crate) content: HashMap<StaffId, HashMap<MeasureId, StaffMeasure>>,
     pub(crate) events: HashMap<EventId, Event>,
     pub(crate) tuplets: HashMap<TupletId, Tuplet>,
+    /// Clef changes after a staff's opening clef: by staff, measure and offset. Each
+    /// sits where an event starts in some voice of the staff, differs from the clef in
+    /// force just before it, and is never at the very start of the score (that is the
+    /// staff's own clef). See `crate::clef`.
+    pub(crate) clef_changes: HashMap<StaffId, HashMap<MeasureId, OrdMap<Fraction, Clef>>>,
     // Indexes. Derived from the tables above; the validator checks they agree.
     pub(crate) event_loc: HashMap<EventId, EventLoc>,
     pub(crate) note_owner: HashMap<NoteId, EventId>,
@@ -427,6 +432,46 @@ impl Score {
         self.voice(loc.staff, prev_m, loc.voice)?.back().copied()
     }
 
+    /// Clef changes in one staff and measure, by offset.
+    pub fn clef_changes(
+        &self,
+        staff: StaffId,
+        measure: MeasureId,
+    ) -> impl Iterator<Item = (Fraction, Clef)> + '_ {
+        self.clef_changes
+            .get(&staff)
+            .and_then(|per| per.get(&measure))
+            .into_iter()
+            .flat_map(|m| m.iter().map(|(o, c)| (*o, *c)))
+    }
+
+    /// Whether a staff has any clef changes.
+    pub fn has_clef_changes(&self, staff: StaffId) -> bool {
+        self.clef_changes.contains_key(&staff)
+    }
+
+    /// The clef in force on a staff at a point: the last change at or before it, or the
+    /// staff's own clef.
+    pub fn clef_at(&self, staff: StaffId, measure_index: usize, offset: Fraction) -> Clef {
+        let opening = self.staves.get(&staff).map_or(Clef::Treble, |s| s.clef);
+        let Some(per) = self.clef_changes.get(&staff) else {
+            return opening;
+        };
+        for i in (0..=measure_index.min(self.measures.len().saturating_sub(1))).rev() {
+            if let Some(changes) = per.get(&self.measures[i]) {
+                let found = if i == measure_index {
+                    changes.range(..=offset).next_back()
+                } else {
+                    changes.iter().next_back()
+                };
+                if let Some((_, c)) = found {
+                    return *c;
+                }
+            }
+        }
+        opening
+    }
+
     /// The largest raw ID used anywhere in the score, or 0 if it is empty.
     pub fn max_id(&self) -> u64 {
         let parts = self.part_data.keys().map(|i| i.0);
@@ -523,6 +568,33 @@ impl Score {
             for e in events {
                 self.drop_event(e);
             }
+        }
+    }
+
+    /// Sets (or with `None`, removes) a clef change, keeping empty maps out so equal
+    /// scores compare equal. Does not check that the change is allowed there.
+    pub(crate) fn put_clef_change(
+        &mut self,
+        staff: StaffId,
+        measure: MeasureId,
+        offset: Fraction,
+        clef: Option<Clef>,
+    ) {
+        let per = self.clef_changes.entry(staff).or_default();
+        let changes = per.entry(measure).or_default();
+        match clef {
+            Some(c) => {
+                changes.insert(offset, c);
+            }
+            None => {
+                changes.remove(&offset);
+            }
+        }
+        if changes.is_empty() {
+            per.remove(&measure);
+        }
+        if per.is_empty() {
+            self.clef_changes.remove(&staff);
         }
     }
 

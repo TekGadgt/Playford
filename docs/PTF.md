@@ -1,6 +1,6 @@
 # PTF: Playford Text Format (draft 2)
 
-Status: **agreed design**, implemented in `playford-io` (whole documents and chunks; clef changes and slurs to come). See DESIGN §5 for the requirements.
+Status: **agreed design**, implemented in `playford-io` (whole documents, chunks and clef changes; slurs to come). See DESIGN §5 for the requirements.
 
 PTF with full IDs is Playford's native file format (`.ptf`).
 
@@ -35,7 +35,7 @@ pno.2 0-3: | r:4 | G3:2. | R | R |
 8. **`global` lines are the only source of time signatures, key signatures and measure kinds.** A global line has one cell per bar; a cell states only what changes at that bar, and an empty cell changes nothing: `global 1-8: | time 4/4 key D major | | | | time 3/4 | | key Bb major | |`. A long piece may use several global lines for different ranges.
     - **Inline echoes type-check a bar.** A music line may restate the time or key at the start of a bar: `| {time 3/4} D5:4 E5:2 |`. An echo never changes anything: it must match the signature in force at that bar (from the document's global lines, or, when a chunk is applied to a score, from the score itself), or it is an error naming both places. It lets a writer, human or model, state what it believes the bar is, so a misreading shows up as an error instead of wrong music.
     - Playford writes global lines only; it does not write echoes.
-    - **Clef changes are inline**, because a clef belongs to one staff, and they may come anywhere in a bar, between any two events: `| D4:4 {clef tenor} E4:4 F4:2 |` (a bassoon moving into tenor clef on beat 2). Time and key echoes may only open a bar. Mid-staff clef changes are not in the model yet; until they are, an inline clef is accepted only at the start of a bar and only where it restates the staff's clef.
+    - **Clef changes are inline**, because a clef belongs to one staff, and they may come anywhere in a bar, between any two events, including inside a tuplet: `| D4:4 {clef tenor} E4:4 F4:2 |` (a bassoon moving into tenor clef on beat 2). Time and key echoes may only open a bar. A clef change applies to every voice of its staff from that point (DESIGN §3.8), so it can be written in any voice's line that has an event starting there; lines that write a clef at the same place must agree. Playford writes each change once, in the lowest such voice. A clef that restates the clef in force changes nothing, and a clef cannot end a bar (put it at the start of the next). The staff's opening clef is the one on its part line.
 9. **One line per staff and voice, per range of bars.** The header names the part, optionally the staff and voice, and the bar range: `vln 1-8:`, `pno.2 5-8:` (staff 2), `pno.1/v2 5-8:` (staff 1, voice 2). A document may contain any subset of parts and bars, which is how models work in chunks. A long piece is written as several lines for the same staff (`vln 1-8:`, then `vln 9-16:`).
 10. **IDs are optional** and written with `@`. When IDs are present, the document describes edits to an existing score; when they are absent, it describes new music.
     - Events: `D5:4@e41`. Chords also name each note: `<G4@n43 B4@n44>:2@e42`. A single note writes only its event ID (DESIGN §5); on input, it keeps the note ID the event already has.
@@ -60,11 +60,11 @@ attr       = "time" INT "/" INT | "key" key
 key        = NOTE-NAME ("major" | "minor")? | INT ("#" | "b") | "0"
 music-line = ALIAS ("." INT)? ("/v" INT)? range ":" "|" (bar "|")+
 range      = INT ("-" INT)?
-bar        = echo* ("R" id? | (item | clef)*)   ; empty only in voices 2-4
+bar        = echo* ("R" id? | (item | clef)*)   ; empty only in voices 2-4; R after a clef echo only
 echo       = "{" ("time" INT "/" INT | "key" key) "}" | clef
 clef       = "{" "clef" CLEF "}"
 item       = event | tuplet
-tuplet     = "[" INT ":" INT "/" VALUE "."* id? event+ "]"
+tuplet     = "[" INT ":" INT "/" VALUE "."* id? (event | clef)+ "]"
 event      = (pitch | chord | "r" | "r!") ":" VALUE "."* tie? id?
 chord      = "<" (pitch tie? id?)+ ">"
 pitch      = LETTER ACCIDENTAL? OCTAVE    ; C4 = middle C; # ## b bb
@@ -83,6 +83,7 @@ Key names map to signatures: `key D major` is 2 sharps, `key c minor` is 3 flats
 - **Chunks:** a model receives some parts and bars (written with edit IDs, plus computed facts) and returns PTF for some parts and bars. `ptf::chunk` checks the chunk against the score and turns it into one transaction: a `replace_bars` command per music line (plus `set_metadata` if the title or composer changed). It runs like any other edit, usually as a preview, so it is validated, undoable and diffable.
     - Each music line replaces those bars of that staff and voice. Events and tuplets that keep their `@` IDs are edited in place, and a kept event's notes keep their IDs by pitch; events without IDs are new; events in the replaced bars whose IDs are missing are removed. IDs cannot move to another staff or voice yet.
     - A chunk cannot add bars or parts, or change time signatures, keys or bar kinds: its global cells and echoes must agree with the score, and measure IDs must match their bars (a mismatch usually means the chunk is out of date). Those changes are made with their own commands. Lifting these limits is planned (DESIGN §10, M1 item 5).
+    - A chunk states every clef change in the bars where it has a staff's voice-1 line: those bars' clef changes are replaced by the chunk's (two `replace_clefs` commands, one clearing the bars before the music is replaced and one setting the chunk's clefs after). A chunk's first bar restates the clef in force when it is not the staff's opening clef, so the reader knows it; that restatement changes nothing.
     - Ties may reach past the chunk into the next bar, and ties into the chunk survive when their target keeps its ID and pitch.
     - Errors from running the transaction point at the line of the chunk they came from.
 - **Errors** carry line and column plus the musical position, in the same structured form as command errors, so they can go back to a model in a repair loop.

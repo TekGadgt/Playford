@@ -86,6 +86,14 @@ pub enum Op {
     RemoveTuplet {
         pick: usize,
     },
+    /// A clef change just before a picked event.
+    SetClef {
+        pick: usize,
+        clef: usize,
+    },
+    RemoveClef {
+        pick: usize,
+    },
     Undo,
     Redo,
 }
@@ -129,6 +137,8 @@ pub fn op_strategy() -> impl Strategy<Value = Op> {
         1 => (1usize..3).prop_map(|staves| Op::AddPart { staves }),
         1 => any::<usize>().prop_map(|pick| Op::RemovePart { pick }),
         1 => (any::<usize>(), any::<usize>(), 1u8..=2).prop_map(|(staff, measure, voice)| Op::RemoveVoice { staff, measure, voice }),
+        2 => (any::<usize>(), 0usize..5).prop_map(|(pick, clef)| Op::SetClef { pick, clef }),
+        1 => any::<usize>().prop_map(|pick| Op::RemoveClef { pick }),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
     ]
@@ -229,7 +239,16 @@ fn position_json(
     if n == 0 {
         return None;
     }
-    let mi = measure % n;
+    position_at(score, st, measure % n, voice, offset)
+}
+
+fn position_at(
+    score: &Score,
+    st: StaffId,
+    mi: usize,
+    voice: u8,
+    offset: Fraction,
+) -> Option<serde_json::Value> {
     let part = score.staff(st).unwrap().part;
     let staff_no = score.part(part).unwrap().staves.index_of(&st).unwrap() + 1;
     let offset = if offset >= score.measure_length(mi) {
@@ -370,6 +389,27 @@ fn to_command(score: &Score, op: &Op) -> Option<Command> {
             voice,
         } => json!({"command": "remove_voice",
             "staff": {"id": pick(&staves, *staff)?}, "measure": measure_ref(score, *measure)?, "voice": voice}),
+        Op::SetClef { pick: p, clef } => {
+            let e = pick(&events, *p)?;
+            let loc = score.event_loc(e)?;
+            let mi = score.measure_index(loc.measure)?;
+            let at = position_at(score, loc.staff, mi, 1, score.event_offset(e)?)?;
+            let clef = ["treble", "bass", "alto", "tenor", "treble8vb"][*clef];
+            json!({"command": "set_clef", "at": at["position"], "clef": clef})
+        }
+        Op::RemoveClef { pick: p } => {
+            let mut changes = Vec::new();
+            for st in &staves {
+                for mi in 0..score.measure_count() {
+                    for (o, _) in score.clef_changes(*st, score.measure_id_at(mi)?) {
+                        changes.push((*st, mi, o));
+                    }
+                }
+            }
+            let (st, mi, o) = pick(&changes, *p)?;
+            let at = position_at(score, st, mi, 1, o)?;
+            json!({"command": "remove_clef", "at": at["position"]})
+        }
         Op::Tie { .. } | Op::Undo | Op::Redo => return None,
     };
     Some(serde_json::from_value(v).expect("generated command parses"))

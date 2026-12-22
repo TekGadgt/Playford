@@ -208,3 +208,63 @@ fn start_doc(ops: &[Op]) -> Document {
     }
     doc
 }
+
+#[test]
+fn chunks_add_move_and_remove_clef_changes() {
+    let mut doc =
+        ptf::load("ptf 1\npart bsn \"Bassoon\" clefs bass\nbsn 1-3: | D3:2 D3:2 | E3:1 | F3:1 |\n")
+            .unwrap();
+    let apply = |doc: &mut Document, text: &str| {
+        let c = ptf::chunk(doc.score(), text).unwrap_or_else(|e| panic!("{e:?}"));
+        let before = doc.score().clone();
+        doc.apply(&c.transaction).unwrap();
+        diff(&before, doc.score())
+    };
+    let changes = |doc: &Document| {
+        let s = doc.score();
+        let st = s.staves().next().unwrap().id;
+        (0..s.measure_count())
+            .flat_map(|i| {
+                s.clef_changes(st, s.measure_id_at(i).unwrap())
+                    .map(move |(o, c)| format!("{}:{o}={c:?}", i + 1))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    // Into tenor clef on beat 3 of bar 1.
+    let d = apply(
+        &mut doc,
+        "part bsn \"Bassoon\"\nbsn 1: | D3:2 {clef tenor} D4:2 |\n",
+    );
+    assert_eq!(changes(&doc), ["1:1/2=Tenor"]);
+    assert!(d.changes.iter().any(|c| matches!(
+        c,
+        Change::ClefAdded {
+            clef: Clef::Tenor,
+            ..
+        }
+    )));
+    // Bar 1 rewritten without the clef: the chunk states bar 1's clefs in full, so the
+    // tenor clef goes, rather than drifting into bar 2 when its note is covered.
+    apply(&mut doc, "part bsn \"Bassoon\"\nbsn 1: | D3:1 |\n");
+    assert!(changes(&doc).is_empty());
+    apply(
+        &mut doc,
+        "part bsn \"Bassoon\"\nbsn 2: | {clef tenor} E4:1 |\n",
+    );
+    assert_eq!(changes(&doc), ["2:0=Tenor"]);
+    // A chunk restating the clef in force at its start changes nothing.
+    let d = apply(
+        &mut doc,
+        "part bsn \"Bassoon\"\nbsn 3: | {clef tenor} F4:1 |\n",
+    );
+    assert!(
+        d.changes
+            .iter()
+            .all(|c| !matches!(c, Change::ClefAdded { .. } | Change::ClefRemoved { .. })),
+        "{d:?}"
+    );
+    // Leaving the clef out of bar 2 removes it.
+    apply(&mut doc, "part bsn \"Bassoon\"\nbsn 2: | E3:1 |\n");
+    assert!(changes(&doc).is_empty());
+}

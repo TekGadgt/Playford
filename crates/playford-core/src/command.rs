@@ -174,6 +174,16 @@ pub struct NoteSpec {
     pub tie_to: Option<NoteId>,
 }
 
+/// A clef change written by `replace_clefs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClefChangeSpec {
+    pub measure: MeasureRef,
+    /// Beat within the bar, counting from 1. Defaults to "1".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beat: Option<String>,
+    pub clef: Clef,
+}
+
 /// A tuplet written by `replace_bars`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TupletSpec {
@@ -324,6 +334,25 @@ pub enum Command {
         measure: MeasureRef,
         voice: u8,
     },
+    /// Change the clef at a position on one staff: at the very start of the score this
+    /// is the staff's own clef; anywhere else it adds or replaces a clef change, which
+    /// applies to every voice of the staff from there on. A note or rest must start at
+    /// the position in some voice (the position's voice is not used). Setting the clef
+    /// already in force changes nothing.
+    SetClef { at: Position, clef: Clef },
+    /// Remove the clef change at a position on one staff.
+    RemoveClef { at: Position },
+    /// Replace every clef change on one staff in `count` measures from `from` with
+    /// these (how a PTF chunk is applied). Each must be where a note or rest starts.
+    /// One at the very start of the score sets the staff's own clef; ones that restate
+    /// the clef in force change nothing.
+    ReplaceClefs {
+        staff: StaffRef,
+        from: MeasureRef,
+        count: u32,
+        #[serde(default)]
+        changes: Vec<ClefChangeSpec>,
+    },
     /// Replace everything one voice of one staff holds in consecutive measures (how
     /// a PTF chunk is applied). Each bar must add up to its length. Events, notes and
     /// tuplets given with IDs are edited in place; ones without IDs are new; events
@@ -366,6 +395,9 @@ impl Command {
             Command::RemoveTuplet { .. } => "remove_tuplet",
             Command::RemoveVoice { .. } => "remove_voice",
             Command::ReplaceBars { .. } => "replace_bars",
+            Command::SetClef { .. } => "set_clef",
+            Command::RemoveClef { .. } => "remove_clef",
+            Command::ReplaceClefs { .. } => "replace_clefs",
         }
     }
 }

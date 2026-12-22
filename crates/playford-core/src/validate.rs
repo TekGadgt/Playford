@@ -43,6 +43,7 @@ pub fn validate(score: &Score) -> Vec<Violation> {
     check_events(&mut c);
     check_ties(&mut c);
     check_tuplets(&mut c);
+    check_clefs(&mut c);
     c.out
 }
 
@@ -449,6 +450,62 @@ fn check_tuplets(c: &mut Checker) {
                 ),
                 [AnyId::Event(ev.id)],
             );
+        }
+    }
+}
+
+fn check_clefs(c: &mut Checker) {
+    let s = c.score;
+    for (sid, per) in &s.clef_changes {
+        if !s.staves.contains_key(sid) {
+            c.fail(
+                format!("staff {sid} has clef changes but does not exist"),
+                [AnyId::Staff(*sid)],
+            );
+            continue;
+        }
+        let mut changes = Vec::new();
+        for (mid, m) in per {
+            let Some(index) = s.measure_index(*mid) else {
+                c.fail(
+                    format!("staff {sid} has clef changes in measure {mid}, which does not exist"),
+                    [AnyId::Staff(*sid), AnyId::Measure(*mid)],
+                );
+                continue;
+            };
+            if m.is_empty() {
+                c.fail(
+                    format!("staff {sid} has an empty clef-change entry in measure {mid}"),
+                    [AnyId::Staff(*sid), AnyId::Measure(*mid)],
+                );
+            }
+            let starts = crate::clef::event_starts(s, *sid, *mid);
+            for (o, clef) in m {
+                if !starts.contains(o) {
+                    c.fail(
+                        format!("staff {sid} has a clef change in measure {mid} at {o}, where no event starts"),
+                        [AnyId::Staff(*sid), AnyId::Measure(*mid)],
+                    );
+                }
+                if index == 0 && o.is_zero() {
+                    c.fail(
+                        format!("staff {sid} has a clef change at the very start of the score"),
+                        [AnyId::Staff(*sid)],
+                    );
+                }
+                changes.push((index, *o, *clef, *mid));
+            }
+        }
+        changes.sort_by_key(|(i, o, _, _)| (*i, *o));
+        let mut current = s.staves[sid].clef;
+        for (_, _, clef, mid) in changes {
+            if clef == current {
+                c.fail(
+                    format!("staff {sid} has a clef change in measure {mid} to the clef already in force"),
+                    [AnyId::Staff(*sid), AnyId::Measure(mid)],
+                );
+            }
+            current = clef;
         }
     }
 }

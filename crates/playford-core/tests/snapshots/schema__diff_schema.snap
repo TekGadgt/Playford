@@ -310,6 +310,71 @@ expression: diff_schema()
             "after"
           ],
           "type": "object"
+        },
+        {
+          "description": "A clef change after a staff's opening clef. (A change to the opening clef is a\n`part_changed`.)",
+          "properties": {
+            "at": {
+              "$ref": "#/$defs/ClefInfo"
+            },
+            "change": {
+              "const": "clef_added",
+              "type": "string"
+            },
+            "clef": {
+              "$ref": "#/$defs/Clef"
+            }
+          },
+          "required": [
+            "change",
+            "at",
+            "clef"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "at": {
+              "$ref": "#/$defs/ClefInfo"
+            },
+            "change": {
+              "const": "clef_removed",
+              "type": "string"
+            },
+            "clef": {
+              "$ref": "#/$defs/Clef"
+            }
+          },
+          "required": [
+            "change",
+            "at",
+            "clef"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/Clef"
+            },
+            "at": {
+              "$ref": "#/$defs/ClefInfo"
+            },
+            "before": {
+              "$ref": "#/$defs/Clef"
+            },
+            "change": {
+              "const": "clef_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "change",
+            "at",
+            "before",
+            "after"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -331,6 +396,36 @@ expression: diff_schema()
           "type": "string"
         }
       ]
+    },
+    "ClefInfo": {
+      "description": "Where a clef change is.",
+      "properties": {
+        "measure": {
+          "$ref": "#/$defs/MeasureId"
+        },
+        "offset": {
+          "$ref": "#/$defs/Fraction",
+          "description": "Offset from the start of the measure, in whole notes."
+        },
+        "part": {
+          "$ref": "#/$defs/PartId"
+        },
+        "position": {
+          "description": "Readable position, e.g. \"bar 3, beat 2\", in the score that has the change.",
+          "type": "string"
+        },
+        "staff": {
+          "$ref": "#/$defs/StaffId"
+        }
+      },
+      "required": [
+        "part",
+        "staff",
+        "measure",
+        "offset",
+        "position"
+      ],
+      "type": "object"
     },
     "EventId": {
       "description": "A rest or a pitched event (one or more notes sounding together).",

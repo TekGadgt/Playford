@@ -156,6 +156,33 @@ pub enum Change {
         before: EventInfo,
         after: EventInfo,
     },
+    /// A clef change after a staff's opening clef. (A change to the opening clef is a
+    /// `part_changed`.)
+    ClefAdded {
+        at: ClefInfo,
+        clef: Clef,
+    },
+    ClefRemoved {
+        at: ClefInfo,
+        clef: Clef,
+    },
+    ClefChanged {
+        at: ClefInfo,
+        before: Clef,
+        after: Clef,
+    },
+}
+
+/// Where a clef change is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClefInfo {
+    pub part: PartId,
+    pub staff: StaffId,
+    pub measure: MeasureId,
+    /// Offset from the start of the measure, in whole notes.
+    pub offset: Fraction,
+    /// Readable position, e.g. "bar 3, beat 2", in the score that has the change.
+    pub position: String,
 }
 
 /// The musical differences between two scores, in score order.
@@ -314,7 +341,46 @@ fn order_key(
             event,
             before: info,
         } => at(before, info, event.raw()),
+        Change::ClefAdded { at: info, .. } | Change::ClefChanged { at: info, .. } => {
+            clef_at(after, info)
+        }
+        Change::ClefRemoved { at: info, .. } => clef_at(before, info),
     }
+}
+
+fn clef_at(s: &Score, info: &ClefInfo) -> (u8, usize, Fraction, usize, u8, u64) {
+    (
+        3,
+        s.measure_index(info.measure).unwrap_or(usize::MAX),
+        info.offset,
+        s.staves()
+            .position(|x| x.id == info.staff)
+            .unwrap_or(usize::MAX),
+        0,
+        info.staff.raw(),
+    )
+}
+
+fn clef_info(s: &Score, staff: StaffId, measure: MeasureId, offset: Fraction) -> ClefInfo {
+    let index = s.measure_index(measure).unwrap_or(0);
+    ClefInfo {
+        part: s.staff(staff).map_or(PartId(0), |st| st.part),
+        staff,
+        measure,
+        offset,
+        position: describe_position(s, index, offset),
+    }
+}
+
+/// Every clef change, by place.
+fn clef_map(s: &Score) -> BTreeMap<(StaffId, MeasureId, Fraction), Clef> {
+    s.clef_changes
+        .iter()
+        .flat_map(|(sid, per)| {
+            per.iter()
+                .flat_map(move |(mid, m)| m.iter().map(move |(o, c)| ((*sid, *mid, *o), *c)))
+        })
+        .collect()
 }
 
 /// JSON Schema for [`ScoreDiff`], for models that receive diffs.
@@ -460,6 +526,33 @@ pub fn diff(before: &Score, after: &Score) -> ScoreDiff {
         }
     }
 
+    // Clef changes.
+    if before.clef_changes != after.clef_changes {
+        let (b, a) = (clef_map(before), clef_map(after));
+        for (&(staff, measure, offset), &clef) in &b {
+            match a.get(&(staff, measure, offset)) {
+                None => changes.push(Change::ClefRemoved {
+                    at: clef_info(before, staff, measure, offset),
+                    clef,
+                }),
+                Some(&new) if new != clef => changes.push(Change::ClefChanged {
+                    at: clef_info(after, staff, measure, offset),
+                    before: clef,
+                    after: new,
+                }),
+                Some(_) => {}
+            }
+        }
+        for (&(staff, measure, offset), &clef) in &a {
+            if !b.contains_key(&(staff, measure, offset)) {
+                changes.push(Change::ClefAdded {
+                    at: clef_info(after, staff, measure, offset),
+                    clef,
+                });
+            }
+        }
+    }
+
     let mut keyed: Vec<_> = changes
         .into_iter()
         .map(|c| (order_key(&c, before, after), c))
@@ -488,6 +581,9 @@ impl ScoreDiff {
                 Change::EventAdded { .. } => "events_added",
                 Change::EventRemoved { .. } => "events_removed",
                 Change::EventChanged { .. } => "events_changed",
+                Change::ClefAdded { .. } => "clefs_added",
+                Change::ClefRemoved { .. } => "clefs_removed",
+                Change::ClefChanged { .. } => "clefs_changed",
             };
             *m.entry(k).or_insert(0) += 1;
         }

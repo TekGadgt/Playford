@@ -5,6 +5,7 @@
 //! `docs/DESIGN.md` for the design.
 
 mod build;
+mod clef;
 mod command;
 mod diff;
 mod document;
@@ -22,12 +23,19 @@ mod validate;
 mod values;
 
 pub use build::ScoreBuilder;
+
+/// An offset within a bar of `time` as a beat, as commands take it: "3", "2 1/2".
+pub fn beat_text(time: TimeSignature, offset: Fraction) -> String {
+    resolve::format_beat_in(time, offset)
+}
 pub use command::{
-    BarItem, Command, CommandOutput, EventRef, EventSpec, InsertPoint, MeasureRef, NoteRef,
-    NoteSpec, PartRef, Position, StaffRef, Transaction, TupletRef, TupletSpec, command_schema,
-    transaction_schema,
+    BarItem, ClefChangeSpec, Command, CommandOutput, EventRef, EventSpec, InsertPoint, MeasureRef,
+    NoteRef, NoteSpec, PartRef, Position, StaffRef, Transaction, TupletRef, TupletSpec,
+    command_schema, transaction_schema,
 };
-pub use diff::{Change, EventInfo, MeasureInfo, NoteInfo, PartInfo, ScoreDiff, diff, diff_schema};
+pub use diff::{
+    Change, ClefInfo, EventInfo, MeasureInfo, NoteInfo, PartInfo, ScoreDiff, diff, diff_schema,
+};
 pub use document::{Applied, Document, Preview, PreviewId};
 #[doc(hidden)]
 pub use edit::unnormalized_voices;

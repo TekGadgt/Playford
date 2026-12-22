@@ -4,8 +4,8 @@
 use std::fmt::Write as _;
 
 use playford_core::{
-    Change, CommandError, EventInfo, KeySignature, MeasureInfo, MeasureKind, Mode, NoteValue,
-    PartId, Score, ScoreDiff, TimeSignature,
+    Change, Clef, ClefInfo, CommandError, EventInfo, KeySignature, MeasureInfo, MeasureKind, Mode,
+    NoteValue, PartId, Score, ScoreDiff, TimeSignature,
 };
 use playford_io::ptf::PtfError;
 
@@ -115,6 +115,29 @@ pub fn safe(s: &str) -> String {
     }
 }
 
+fn clef(c: Clef) -> &'static str {
+    match c {
+        Clef::Treble => "treble",
+        Clef::Bass => "bass",
+        Clef::Alto => "alto",
+        Clef::Tenor => "tenor",
+        Clef::Treble8vb => "treble 8vb",
+        Clef::Percussion => "percussion",
+    }
+}
+
+/// "Bassoon, bar 3, beat 2" (with the staff number for parts with several).
+fn clef_place(s: &Score, at: &ClefInfo) -> String {
+    let Some(part) = s.part(at.part) else {
+        return at.position.clone();
+    };
+    let name = safe(&part.name);
+    match part.staves.index_of(&at.staff) {
+        Some(i) if part.staves.len() > 1 => format!("{name} staff {}, {}", i + 1, at.position),
+        _ => format!("{name}, {}", at.position),
+    }
+}
+
 fn time(t: TimeSignature) -> String {
     format!("{}/{}", t.numerator, t.denominator)
 }
@@ -190,6 +213,15 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
             } => {
                 if b.name != a.name {
                     format!("part {:?} renamed to {:?}", b.name, a.name)
+                } else if b.clefs != a.clefs {
+                    let names =
+                        |c: &[Clef]| c.iter().map(|c| clef(*c)).collect::<Vec<_>>().join(", ");
+                    format!(
+                        "part {:?}: clefs {} → {}",
+                        safe(&a.name),
+                        names(&b.clefs),
+                        names(&a.clefs)
+                    )
                 } else {
                     format!("part {:?} changed", a.name)
                 }
@@ -236,6 +268,22 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
                     format!("{}: {} → {}", place(after, a), event(b), event(a))
                 }
             }
+            Change::ClefAdded { at, clef: c } => {
+                format!("{}: added {} clef", clef_place(after, at), clef(*c))
+            }
+            Change::ClefRemoved { at, clef: c } => {
+                format!("{}: removed {} clef", clef_place(before, at), clef(*c))
+            }
+            Change::ClefChanged {
+                at,
+                before: b,
+                after: a,
+            } => format!(
+                "{}: {} clef → {} clef",
+                clef_place(after, at),
+                clef(*b),
+                clef(*a)
+            ),
         })
         .collect()
 }

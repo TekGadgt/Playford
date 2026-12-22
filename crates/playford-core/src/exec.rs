@@ -148,6 +148,23 @@ pub(crate) fn execute(
             from,
             bars,
         } => crate::replace::replace_bars(score, ids, staff, *voice, from, bars)?,
+        Command::SetClef { at, clef } => {
+            crate::clef::set_clef(score, at, *clef)?;
+            Vec::new()
+        }
+        Command::RemoveClef { at } => {
+            crate::clef::remove_clef(score, at)?;
+            Vec::new()
+        }
+        Command::ReplaceClefs {
+            staff,
+            from,
+            count,
+            changes,
+        } => {
+            crate::clef::replace_clefs(score, staff, from, *count, changes)?;
+            Vec::new()
+        }
     };
     prune_ties(score);
     Ok(CommandOutput { created })
@@ -368,6 +385,7 @@ fn remove_measures(score: &mut Score, from: &MeasureRef, count: u32) -> Result<(
             m.key = Some(key);
         }
     }
+    crate::clef::carry_over_removed(score, start, end);
     let removed: Vec<MeasureId> = (start..end).map(|i| score.measures[i]).collect();
     let staves: Vec<StaffId> = score.staves.keys().copied().collect();
     for mid in &removed {

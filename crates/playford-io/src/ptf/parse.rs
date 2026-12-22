@@ -613,15 +613,7 @@ impl Parser<'_> {
                         }
                         "time" => Echo::Time(self.time()?, bspan),
                         "key" => Echo::Key(self.key()?, bspan),
-                        "clef" => {
-                            let (c, cs) = self.word("a clef")?;
-                            let clef = clef_from_name(&c).ok_or_else(|| {
-                                PtfError::at(cs.line, cs.col, format!("{c:?} is not a clef")).hint(
-                                    "clefs are treble, bass, alto, tenor, treble8vb and percussion",
-                                )
-                            })?;
-                            Echo::Clef(clef, bspan)
-                        }
+                        "clef" => Echo::Clef(self.clef_name_word()?, bspan),
                         _ => {
                             return Err(PtfError::at(
                                 ws.line,
@@ -666,6 +658,15 @@ impl Parser<'_> {
         })
     }
 
+    /// The clef name after `{clef`.
+    fn clef_name_word(&mut self) -> R<Clef> {
+        let (c, cs) = self.word("a clef")?;
+        clef_from_name(&c).ok_or_else(|| {
+            PtfError::at(cs.line, cs.col, format!("{c:?} is not a clef"))
+                .hint("clefs are treble, bass, alto, tenor, treble8vb and percussion")
+        })
+    }
+
     fn tuplet(&mut self, bar: i64) -> R<TupletAst> {
         let span = self.span();
         self.i += 1; // [
@@ -687,6 +688,7 @@ impl Parser<'_> {
         let unit = parse_value(u).ok_or_else(|| bad(nspan, &nu))?;
         let id = self.id("t", false)?.map(|x| x.1);
         let mut events = Vec::new();
+        let mut clefs = Vec::new();
         loop {
             match self.peek() {
                 Some(Tok::RBrack) => {
@@ -706,7 +708,20 @@ impl Parser<'_> {
                         .bar(bar));
                 }
                 Some(Tok::LBrace) => {
-                    return Err(self.err("a clef change cannot go inside a tuplet").bar(bar));
+                    let cspan = self.span();
+                    self.i += 1;
+                    let (w, ws) = self.word("clef")?;
+                    if w != "clef" {
+                        return Err(PtfError::at(
+                            ws.line,
+                            ws.col,
+                            format!("only a clef change can go inside a tuplet, not {w:?}"),
+                        )
+                        .bar(bar));
+                    }
+                    let clef = self.clef_name_word()?;
+                    self.expect(Tok::RBrace, "\"}\"")?;
+                    clefs.push((events.len(), clef, cspan));
                 }
                 _ => events.push(self.event(bar)?),
             }
@@ -720,6 +735,7 @@ impl Parser<'_> {
             unit,
             id,
             events,
+            clefs,
             span,
         })
     }

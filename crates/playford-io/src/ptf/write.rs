@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use playford_core::{
-    Document, Event, EventKind, MeasureKind, Note, NoteId, Part, PartId, Score, StaffId,
-    TimeSignature,
+    Clef, Document, Event, EventKind, Fraction, MeasureKind, Note, NoteId, Part, PartId, Score,
+    StaffId, TimeSignature,
 };
 
 use super::parse::{RESERVED, clef_name, key_text, value_text};
@@ -219,18 +219,65 @@ impl W<'_> {
         }
     }
 
+    /// The clefs to write in one voice of one bar, by offset. Each clef change is
+    /// written once, in the lowest voice that has an event starting where it is. With
+    /// `restate`, the bar also opens with the clef in force (a chunk's first bar).
+    fn clefs(
+        &self,
+        staff: StaffId,
+        index: usize,
+        voice: u8,
+        restate: bool,
+    ) -> Vec<(Fraction, Clef)> {
+        let score = self.score;
+        let mid = score.measure_id_at(index).expect("index in range");
+        let Some(sm) = score.staff_measure(staff, mid) else {
+            return Vec::new();
+        };
+        let starts = |v: u8| -> Vec<Fraction> {
+            let mut pos = Fraction::ZERO;
+            let mut out = Vec::new();
+            for e in sm.voices.get(&v).into_iter().flatten() {
+                out.push(pos);
+                pos += score.event_duration(score.event(*e).expect("event exists"));
+            }
+            out
+        };
+        let mut out: Vec<(Fraction, Clef)> = score
+            .clef_changes(staff, mid)
+            .filter(|(o, _)| {
+                sm.voices
+                    .keys()
+                    .find(|v| starts(**v).contains(o))
+                    .is_some_and(|v| *v == voice)
+            })
+            .collect();
+        if restate && voice == 1 && !out.iter().any(|(o, _)| o.is_zero()) {
+            let in_force = score.clef_at(staff, index, Fraction::ZERO);
+            if Some(in_force) != score.staff(staff).map(|s| s.clef) {
+                out.insert(0, (Fraction::ZERO, in_force));
+            }
+        }
+        out
+    }
+
     /// The contents of one bar of one voice, without the bar lines.
-    fn bar(&mut self, staff: StaffId, index: usize, voice: u8) {
+    fn bar(&mut self, staff: StaffId, index: usize, voice: u8, restate: bool) {
         let score = self.score;
         let mid = score.measure_id_at(index).expect("index in range");
         let Some(events) = score.voice(staff, mid, voice) else {
             return; // voice not used in this bar
         };
+        let clefs = self.clefs(staff, index, voice, restate);
         let evs: Vec<&Event> = events.iter().filter_map(|e| score.event(*e)).collect();
         let only_fillers = evs
             .iter()
             .all(|e| e.is_rest() && !e.explicit && e.tuplet.is_none());
-        if only_fillers && (self.ids != IdMode::Full || evs.len() == 1) {
+        let clefs_mid_bar = clefs.iter().any(|(o, _)| !o.is_zero());
+        if only_fillers && !clefs_mid_bar && (self.ids != IdMode::Full || evs.len() == 1) {
+            if let Some((_, c)) = clefs.first() {
+                let _ = write!(self.out, "{{clef {}}} ", clef_name(*c));
+            }
             self.out.push('R');
             if let [e] = evs.as_slice() {
                 self.id("e", e.id.raw(), IdMode::Full);
@@ -238,11 +285,16 @@ impl W<'_> {
             return;
         }
         let mut first = true;
+        let mut pos = Fraction::ZERO;
         for ev in evs {
             if !first {
                 self.out.push(' ');
             }
             first = false;
+            if let Some((_, c)) = clefs.iter().find(|(o, _)| *o == pos) {
+                let _ = write!(self.out, "{{clef {}}} ", clef_name(*c));
+            }
+            pos += score.event_duration(ev);
             let tuplet = ev.tuplet.and_then(|t| score.tuplet(t));
             if let Some(t) = tuplet
                 && t.events.front() == Some(&ev.id)
@@ -394,7 +446,7 @@ fn write_with_next(score: &Score, opts: &WriteOptions, next_id: Option<u64>) -> 
                     let mut bars = Vec::new();
                     for i in start..end {
                         w.out.clear();
-                        w.bar(*sid, i, v);
+                        w.bar(*sid, i, v, opts.measures.is_some() && i == range.start);
                         bars.push(std::mem::take(&mut w.out));
                     }
                     lines.push((head, render_cells(&bars)));

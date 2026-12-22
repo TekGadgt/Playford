@@ -205,6 +205,11 @@ impl Writer<'_> {
             .flat_map(|ev| ev.notes().filter_map(|n| n.tie_to).collect::<Vec<_>>())
             .collect();
         let mut prev_free = false;
+        // The clef in force on each staff at the start of the current bar.
+        let mut bar_clefs: Vec<Clef> = staves
+            .iter()
+            .map(|s| self.score.staff(*s).expect("staff exists").clef)
+            .collect();
         for m in 0..self.score.measure_count() {
             let mid = self.score.measure_id_at(m).expect("index in range");
             let measure = self.score.measure(mid).expect("measure exists").clone();
@@ -271,6 +276,35 @@ impl Writer<'_> {
                     continue;
                 };
                 let accidentals = self.accidentals(&sm, key, part.transposition, &tie_targets);
+                // Clef changes in this bar, each written in the lowest voice that has an
+                // event starting where it is.
+                let changes: Vec<(Fraction, Clef)> = self.score.clef_changes(*sid, mid).collect();
+                let starts = |v: u8| -> Vec<Fraction> {
+                    let mut pos = Fraction::ZERO;
+                    let mut out = Vec::new();
+                    for e in sm.voices.get(&v).into_iter().flatten() {
+                        out.push(pos);
+                        pos += self
+                            .score
+                            .event_duration(self.score.event(*e).expect("event"));
+                    }
+                    out
+                };
+                let owners: Vec<Option<u8>> = changes
+                    .iter()
+                    .map(|(o, _)| sm.voices.keys().copied().find(|v| starts(*v).contains(o)))
+                    .collect();
+                let start_clef = bar_clefs[s];
+                let clef_at = |pos: Fraction| {
+                    changes
+                        .iter()
+                        .take_while(|(o, _)| *o <= pos)
+                        .last()
+                        .map_or(start_clef, |(_, c)| *c)
+                };
+                if let Some((_, last)) = changes.last() {
+                    bar_clefs[s] = *last;
+                }
                 for (v, events) in sm.voices.iter() {
                     if !first {
                         self.open("backup");
@@ -283,12 +317,22 @@ impl Writer<'_> {
                     let marks = self.marks(&events, time, &measure.kind);
                     let whole_bar_rest =
                         events.len() == 1 && !matches!(measure.kind, MeasureKind::Pickup { .. });
+                    let mut pos = Fraction::ZERO;
                     for (e, mark) in events.iter().zip(marks) {
                         let ev = self.score.event(*e).expect("event exists").clone();
+                        for ((o, c), owner) in changes.iter().zip(&owners) {
+                            if *o == pos && *owner == Some(*v) {
+                                self.open("attributes");
+                                self.clef(*c, (staves.len() > 1).then_some(s + 1));
+                                self.close("attributes");
+                            }
+                        }
+                        let clef = clef_at(pos);
+                        pos += self.score.event_duration(&ev);
                         let note = NoteContext {
                             voice: voice_number,
                             staff: (staves.len() > 1).then_some(s + 1),
-                            clef: self.score.staff(*sid).expect("staff exists").clef,
+                            clef,
                             transposition: part.transposition,
                             whole_bar_rest: whole_bar_rest && ev.tuplet.is_none(),
                         };

@@ -34,6 +34,16 @@ enum Slot {
     Events(Vec<Event>),
 }
 
+/// A clef written in a music line: where it falls and what it says.
+struct ClefMark {
+    staff: StaffId,
+    measure: usize,
+    offset: Fraction,
+    clef: Clef,
+    span: Span,
+    bar: i64,
+}
+
 struct TieRequest {
     key: (StaffId, u8),
     measure: usize,
@@ -321,6 +331,8 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
     let mut covered: HashMap<(StaffId, u8, usize), usize> = HashMap::new();
     let mut tuplets: Vec<Tuplet> = Vec::new();
     let mut ties: Vec<TieRequest> = Vec::new();
+    let mut clef_marks: Vec<ClefMark> = Vec::new();
+    let mut opening_clefs: HashMap<StaffId, Clef> = HashMap::new();
     for line in &ast.lines {
         let Some(part) = parts.get(line.alias.as_str()) else {
             l.err(
@@ -346,6 +358,7 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
             ));
             continue;
         };
+        opening_clefs.insert(staff, clef);
         let who = describe_line(line);
         for (k, bar) in line.bars.iter().enumerate() {
             let number = line.first + k as i64;
@@ -365,8 +378,23 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
                 );
                 continue;
             }
-            check_echoes(&mut l, bar, number, clef, time_at[mi], key_at[mi]);
+            check_echoes(&mut l, bar, number, time_at[mi], key_at[mi]);
             let len = lengths[mi];
+            let mut mark = |offset: Fraction, clef: Clef, span: Span| {
+                clef_marks.push(ClefMark {
+                    staff,
+                    measure: mi,
+                    offset,
+                    clef,
+                    span,
+                    bar: number,
+                })
+            };
+            for echo in &bar.echoes {
+                if let Echo::Clef(c, span) = echo {
+                    mark(Fraction::ZERO, *c, *span);
+                }
+            }
             match &bar.content {
                 BarContent::Empty if line.voice == 1 => {
                     l.err(
@@ -413,6 +441,14 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
                                 events.push(ev);
                             }
                             Item::Tuplet(t) => {
+                                let ratio = Fraction::new(t.normal as i64, t.actual.max(1) as i64);
+                                for (i, c, span) in &t.clefs {
+                                    let written: Fraction = t.events[..*i]
+                                        .iter()
+                                        .map(|e| e.value.length())
+                                        .fold(Fraction::ZERO, |a, b| a + b);
+                                    mark(total + written * ratio, *c, *span);
+                                }
                                 let tid = l.id(t.id, TupletId, IdAllocator::tuplet);
                                 let written: Fraction = t
                                     .events
@@ -468,19 +504,7 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
                                     events: members,
                                 });
                             }
-                            Item::Clef(c, span) => {
-                                l.err(
-                                    PtfError::at(
-                                        span.line,
-                                        span.col,
-                                        format!(
-                                            "clef changes inside a bar ({}) are not supported yet",
-                                            clef_name(*c)
-                                        ),
-                                    )
-                                    .bar(number),
-                                );
-                            }
+                            Item::Clef(c, span) => mark(total, *c, *span),
                         }
                     }
                     if total != len {
@@ -575,6 +599,8 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
         }
     }
 
+    let clef_changes = resolve_clefs(&mut l, clef_marks, &opening_clefs, &lengths);
+
     if !l.errors.is_empty() {
         return Err(l.errors);
     }
@@ -619,6 +645,9 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
     for t in tuplets {
         builder.add_tuplet(t);
     }
+    for (staff, mi, offset, clef) in clef_changes {
+        builder.add_clef_change(staff, measure_ids[mi], offset, clef);
+    }
     builder.finish(l.fresh.peek()).map_err(|problems| {
         problems
             .into_iter()
@@ -657,11 +686,81 @@ fn describe_line(line: &MusicLine) -> String {
     s
 }
 
+/// Turns the clefs written in music lines into clef changes. A clef that restates the
+/// clef in force (as a chunk's first bar does) changes nothing. Lines for different
+/// voices of a staff may each write a clef at the same place, but must agree.
+fn resolve_clefs(
+    l: &mut Loader,
+    mut marks: Vec<ClefMark>,
+    opening: &HashMap<StaffId, Clef>,
+    lengths: &[Fraction],
+) -> Vec<(StaffId, usize, Fraction, Clef)> {
+    let mut out = Vec::new();
+    for m in &marks {
+        if m.offset >= lengths[m.measure] {
+            l.err(
+                PtfError::at(m.span.line, m.span.col, "a clef change cannot end a bar")
+                    .hint("put it at the start of the next bar")
+                    .bar(m.bar),
+            );
+        }
+    }
+    marks.retain(|m| m.offset < lengths[m.measure]);
+    marks.sort_by_key(|m| (m.staff, m.measure, m.offset));
+    let mut current: HashMap<StaffId, Clef> = opening.clone();
+    let mut last: Option<&ClefMark> = None;
+    for m in &marks {
+        if let Some(p) = last
+            && (p.staff, p.measure, p.offset) == (m.staff, m.measure, m.offset)
+        {
+            if p.clef != m.clef {
+                l.err(
+                    PtfError::at(
+                        m.span.line,
+                        m.span.col,
+                        format!(
+                            "this clef ({}) disagrees with the {} clef written for the same place on line {}",
+                            clef_name(m.clef),
+                            clef_name(p.clef),
+                            p.span.line
+                        ),
+                    )
+                    .bar(m.bar),
+                );
+            }
+            continue;
+        }
+        last = Some(m);
+        let in_force = current[&m.staff];
+        if m.measure == 0 && m.offset.is_zero() {
+            if m.clef != in_force {
+                l.err(
+                    PtfError::at(
+                        m.span.line,
+                        m.span.col,
+                        format!(
+                            "the score starts in {} clef on this staff, as its part line says",
+                            clef_name(in_force)
+                        ),
+                    )
+                    .hint("set a staff's opening clef with clefs on its part line")
+                    .bar(m.bar),
+                );
+            }
+            continue;
+        }
+        if m.clef != in_force {
+            out.push((m.staff, m.measure, m.offset, m.clef));
+            current.insert(m.staff, m.clef);
+        }
+    }
+    out
+}
+
 fn check_echoes(
     l: &mut Loader,
     bar: &Bar,
     number: i64,
-    clef: Clef,
     time: (TimeSignature, Source),
     key: (KeySignature, Source),
 ) {
@@ -697,17 +796,6 @@ fn check_echoes(
                     .bar(number),
                 )
             }
-            Echo::Clef(c, span) if c != clef => l.err(
-                PtfError::at(
-                    span.line,
-                    span.col,
-                    format!(
-                        "clef changes are not supported yet; this staff is in {} clef",
-                        clef_name(clef)
-                    ),
-                )
-                .bar(number),
-            ),
             _ => {}
         }
     }

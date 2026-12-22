@@ -93,6 +93,27 @@ fn unusual_scores_export() {
 }
 
 #[test]
+fn clef_changes_go_before_their_note() {
+    let doc = ptf::load(
+        "ptf 1\npart bsn \"Bassoon\" clefs bass\nbsn 1-2: | D3:4 {clef tenor} D4:4 E4:2 | {clef bass} F3:1 |\n",
+    )
+    .unwrap();
+    let xml = musicxml::export(doc.score()).unwrap();
+    let bar1 = xml.split("<measure number=\"1\">").nth(1).unwrap();
+    let tenor = bar1.find("<sign>C</sign>").expect("tenor clef in bar 1");
+    let d3 = bar1
+        .find("<step>D</step>\n          <octave>3</octave>")
+        .unwrap();
+    let d4 = bar1
+        .find("<step>D</step>\n          <octave>4</octave>")
+        .unwrap();
+    assert!(d3 < tenor && tenor < d4, "{bar1}");
+    let bar2 = xml.split("<measure number=\"2\">").nth(1).unwrap();
+    assert!(bar2.contains("<sign>F</sign>"), "{bar2}");
+    check_bar_totals(&xml);
+}
+
+#[test]
 fn an_empty_score_cannot_be_exported() {
     let doc = Document::new();
     assert!(

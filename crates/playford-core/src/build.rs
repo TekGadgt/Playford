@@ -171,6 +171,19 @@ impl ScoreBuilder {
         }
     }
 
+    /// Adds a clef change on a staff (after its opening clef). The validator checks
+    /// that an event starts there and that it changes the clef.
+    pub fn add_clef_change(
+        &mut self,
+        staff: crate::ids::StaffId,
+        measure: crate::ids::MeasureId,
+        offset: crate::fraction::Fraction,
+        clef: crate::values::Clef,
+    ) {
+        self.score
+            .put_clef_change(staff, measure, offset, Some(clef));
+    }
+
     /// The largest ID claimed so far, or 0.
     pub fn max_id(&self) -> u64 {
         self.used.iter().copied().max().unwrap_or(0)

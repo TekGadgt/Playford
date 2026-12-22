@@ -177,7 +177,25 @@ pub(crate) fn position(score: &Score, p: &Position) -> Result<Resolved, CommandE
     let voice = check_voice(p.voice.unwrap_or(1))?;
     let measure_index = measure_number(score, p.measure)?;
     let measure = score.measure_id_at(measure_index).expect("index in range");
-    let beat_text = p.beat.as_deref().unwrap_or("1");
+    let offset = beat_offset(score, measure_index, p.beat.as_deref())?;
+    Ok(Resolved {
+        staff,
+        measure,
+        measure_index,
+        voice,
+        offset,
+    })
+}
+
+/// The offset of a beat ("1" if none) in a measure, which must be inside it.
+pub(crate) fn beat_offset(
+    score: &Score,
+    measure_index: usize,
+    beat: Option<&str>,
+) -> Result<Fraction, CommandError> {
+    let measure = score.measure_id_at(measure_index).expect("index in range");
+    let number = score.measure_number(measure_index);
+    let beat_text = beat.unwrap_or("1");
     let beats = parse_beat(beat_text).ok_or_else(|| {
         CommandError::invalid(format!("beat {beat_text:?} is not a beat number"))
             .hint("write beats like \"3\", \"2.5\" or \"2 1/3\", counting from 1")
@@ -192,22 +210,15 @@ pub(crate) fn position(score: &Score, p: &Position) -> Result<Resolved, CommandE
     if offset >= len {
         return Err(CommandError::new(
             ErrorCode::NotFound,
-            format!("beat {beat_text} is past the end of bar {}", p.measure),
+            format!("beat {beat_text} is past the end of bar {number}"),
         )
         .at(measure)
         .hint(format!(
-            "bar {} ends after beat {}",
-            p.measure,
+            "bar {number} ends after beat {}",
             format_beat(score, measure_index, len)
         )));
     }
-    Ok(Resolved {
-        staff,
-        measure,
-        measure_index,
-        voice,
-        offset,
-    })
+    Ok(offset)
 }
 
 /// The event in a voice that covers `offset`, and that event's start.

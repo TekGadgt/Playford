@@ -57,6 +57,29 @@ expression: command_schema()
         }
       ]
     },
+    "ClefChangeSpec": {
+      "description": "A clef change written by `replace_clefs`.",
+      "properties": {
+        "beat": {
+          "description": "Beat within the bar, counting from 1. Defaults to \"1\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clef": {
+          "$ref": "#/$defs/Clef"
+        },
+        "measure": {
+          "$ref": "#/$defs/MeasureRef"
+        }
+      },
+      "required": [
+        "measure",
+        "clef"
+      ],
+      "type": "object"
+    },
     "EventId": {
       "description": "A rest or a pitched event (one or more notes sounding together).",
       "format": "uint64",
@@ -1177,6 +1200,78 @@ expression: command_schema()
         "staff",
         "measure",
         "voice"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Change the clef at a position on one staff: at the very start of the score this\nis the staff's own clef; anywhere else it adds or replaces a clef change, which\napplies to every voice of the staff from there on. A note or rest must start at\nthe position in some voice (the position's voice is not used). Setting the clef\nalready in force changes nothing.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Position"
+        },
+        "clef": {
+          "$ref": "#/$defs/Clef"
+        },
+        "command": {
+          "const": "set_clef",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "at",
+        "clef"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remove the clef change at a position on one staff.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Position"
+        },
+        "command": {
+          "const": "remove_clef",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "at"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Replace every clef change on one staff in `count` measures from `from` with\nthese (how a PTF chunk is applied). Each must be where a note or rest starts.\nOne at the very start of the score sets the staff's own clef; ones that restate\nthe clef in force change nothing.",
+      "properties": {
+        "changes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ClefChangeSpec"
+          },
+          "type": "array"
+        },
+        "command": {
+          "const": "replace_clefs",
+          "type": "string"
+        },
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "$ref": "#/$defs/MeasureRef"
+        },
+        "staff": {
+          "$ref": "#/$defs/StaffRef"
+        }
+      },
+      "required": [
+        "command",
+        "staff",
+        "from",
+        "count"
       ],
       "type": "object"
     },

@@ -109,6 +109,9 @@ pub struct TupletAst {
     pub unit: NoteValue,
     pub id: Option<u64>,
     pub events: Vec<EventAst>,
+    /// Clef changes inside the tuplet: each goes before the event at that index (or,
+    /// at `events.len()`, after the last one).
+    pub clefs: Vec<(usize, Clef, Span)>,
     pub span: Span,
 }
 

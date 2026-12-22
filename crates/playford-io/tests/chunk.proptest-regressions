@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f3ecd3f39dd2260364cebdb3ee7b80f31be164efdec85d9c57139a28faa4eaa8 # shrinks to ops = [RemovePart { pick: 11092215648062924053 }, Write { staff: 0, measure: 1081631085705809968, voice: 1, step: 6, triplet_grid: false, value: (1, 0), pitches: [], overwrite: false, split: false }, SetClef { pick: 11595323519922002365, clef: 1 }, SetPitch { pick: 62391588120437, pitch: (4, -1, 6) }, CreateTuplet { staff: 12522215780792555039, measure: 5796239031215480957, step: 3, kind: 3, overwrite: false }, SetClef { pick: 2903798247644264534, clef: 0 }], start = 14400781293983224930, len = 1, pick = 15382942083274590894
