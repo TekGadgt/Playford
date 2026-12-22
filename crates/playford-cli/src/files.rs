@@ -55,12 +55,13 @@ pub fn save(doc: &Document, path: &str) -> Result<(), Failure> {
         .file_name()
         .ok_or_else(|| Failure(format!("{path}: not a file path")))?;
     let existing = fs::metadata(target).ok();
-    let (tmp, mut file) = create_temp(target, &name.to_string_lossy())?;
+    let (tmp, mut file) = create_temp(target, &name.to_string_lossy(), existing.is_some())?;
     let written = file
         .write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
         .and_then(|()| match &existing {
-            Some(m) => fs::set_permissions(&tmp, m.permissions()),
+            // Through the open handle, so nothing can swap the path in between.
+            Some(m) => file.set_permissions(m.permissions()),
             None => Ok(()),
         });
     drop(file);
@@ -72,7 +73,11 @@ pub fn save(doc: &Document, path: &str) -> Result<(), Failure> {
 }
 
 /// A new file next to `target` with a name no one can predict, created exclusively.
-fn create_temp(target: &Path, name: &str) -> Result<(std::path::PathBuf, fs::File), Failure> {
+fn create_temp(
+    target: &Path,
+    name: &str,
+    private: bool,
+) -> Result<(std::path::PathBuf, fs::File), Failure> {
     use std::hash::{BuildHasher, Hasher};
     for attempt in 0..16u32 {
         // RandomState is seeded randomly per process; mixing in the time and attempt
@@ -86,11 +91,17 @@ fn create_temp(target: &Path, name: &str) -> Result<(std::path::PathBuf, fs::Fil
         h.write_u32(attempt);
         h.write_u32(std::process::id());
         let tmp = target.with_file_name(format!(".{name}.{:016x}.tmp", h.finish()));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-        {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // Replacing a file: private while it is written, then given that file's
+        // permissions before the rename. A new file gets the ordinary default mode.
+        #[cfg(unix)]
+        if private {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        match options.open(&tmp) {
             Ok(f) => return Ok((tmp, f)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(Failure(format!("{}: {e}", tmp.display()))),

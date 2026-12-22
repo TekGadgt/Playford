@@ -295,3 +295,20 @@ fn shell_reports_errors_and_keeps_going() {
     );
     assert!(out.contains("ok: 2 part(s), 3 staff(s), 2 bar(s)"), "{out}");
 }
+
+#[test]
+fn shell_escapes_control_characters_in_errors() {
+    let d = dir();
+    new_song(&d);
+    // The JSON escape decodes to a real ESC, which the error quotes.
+    let script =
+        "run {\"command\":\"no_such\\u001b[2J\"}\nrun {\"label\":\"x\\u001by\",\"commands\":[]}\n";
+    let (ok, out, err) = shell(script, &d);
+    assert!(!ok);
+    assert!(
+        !out.contains('\u{1b}') && !err.contains('\u{1b}'),
+        "{err:?}"
+    );
+    assert!(err.contains("\\u{1b}"), "{err}");
+    assert!(err.contains("control character"), "{err}");
+}

@@ -135,7 +135,7 @@ fn main() -> ExitCode {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(Failure(msg)) => {
-                eprintln!("{msg}");
+                eprintln!("{}", report::safe_lines(&msg));
                 ExitCode::FAILURE
             }
         };
@@ -143,7 +143,7 @@ fn main() -> ExitCode {
     match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure(msg)) => {
-            eprintln!("{msg}");
+            eprintln!("{}", report::safe_lines(&msg));
             ExitCode::FAILURE
         }
     }

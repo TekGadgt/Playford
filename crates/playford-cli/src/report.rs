@@ -94,6 +94,11 @@ fn part_name(score: &Score, id: PartId) -> String {
 
 /// Text from a score, with any control characters escaped so it cannot rewrite the
 /// terminal. Core already refuses them; this is a second line of defence.
+/// Like [`safe`], but keeps line breaks: for multi-line messages that may quote input.
+pub fn safe_lines(s: &str) -> String {
+    s.split('\n').map(safe).collect::<Vec<_>>().join("\n")
+}
+
 pub fn safe(s: &str) -> String {
     if s.chars().any(char::is_control) {
         s.chars()

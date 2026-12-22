@@ -109,7 +109,7 @@ impl Session {
                 Ok(Flow::Continue) => {}
                 Ok(Flow::Quit) => return ok,
                 Err(Failure(msg)) => {
-                    eprintln!("{msg}");
+                    eprintln!("{}", report::safe_lines(&msg));
                     ok = false;
                 }
             }
@@ -197,7 +197,7 @@ impl Session {
                     } else {
                         " (out of date)"
                     };
-                    println!("{}: {}{stale}", p.id.0, p.label);
+                    println!("{}: {}{stale}", p.id.0, report::safe(&p.label));
                 }
             }
             "accept" | "reject" => {
@@ -208,7 +208,7 @@ impl Session {
                         .doc
                         .accept_preview(id)
                         .map_err(|e| Failure(report::command_error(&e)))?;
-                    println!("accepted: {}", applied.label);
+                    println!("accepted: {}", report::safe(&applied.label));
                     self.print_diff(&before);
                 } else {
                     self.doc
@@ -225,7 +225,7 @@ impl Session {
                     self.doc.redo()
                 }
                 .map_err(|e| Failure(report::command_error(&e)))?;
-                println!("{verb}: {label}");
+                println!("{verb}: {}", report::safe(&label));
                 self.print_diff(&before);
             }
             "history" => {
@@ -235,10 +235,10 @@ impl Session {
                     println!("no history yet");
                 }
                 for (i, l) in done.iter().enumerate() {
-                    println!("{}. {l}", i + 1);
+                    println!("{}. {}", i + 1, report::safe(l));
                 }
                 for l in undone {
-                    println!("   (undone) {l}");
+                    println!("   (undone) {}", report::safe(l));
                 }
             }
             "check" => {
@@ -349,7 +349,7 @@ impl Session {
     fn print_preview(&self, id: PreviewId) {
         let p = self.doc.get_preview(id).expect("just opened");
         let d = self.doc.diff_preview(id).expect("just opened");
-        println!("preview {}: {}", id.0, p.label);
+        println!("preview {}: {}", id.0, report::safe(&p.label));
         for l in report::diff_lines(self.doc.score(), &p.score, &d) {
             println!("  {l}");
         }

@@ -563,3 +563,21 @@ fn names_cannot_hold_control_characters() {
     let long = "x".repeat(MAX_TEXT_LEN + 1);
     assert!(try_run(&mut doc, json!({"command": "add_part", "name": long})).is_err());
 }
+
+#[test]
+fn transaction_labels_cannot_hold_control_characters() {
+    let mut doc = doc_with(&[], 0);
+    let tx: Transaction = serde_json::from_value(json!({
+        "label": "evil\u{1b}[2J",
+        "commands": [{"command": "set_metadata", "title": "T"}],
+    }))
+    .unwrap();
+    assert!(
+        doc.apply(&tx)
+            .unwrap_err()
+            .message
+            .contains("control character")
+    );
+    assert!(doc.preview(&tx).is_err());
+    assert!(!doc.can_undo());
+}

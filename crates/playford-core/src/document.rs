@@ -108,6 +108,9 @@ impl Document {
         base: &Score,
         tx: &Transaction,
     ) -> Result<(Score, Vec<CommandOutput>), CommandError> {
+        if let Some(problem) = crate::model::text_problem("transaction label", &tx.label) {
+            return Err(CommandError::invalid(problem));
+        }
         let mut work = base.clone();
         let mut outputs = Vec::with_capacity(tx.commands.len());
         for (i, cmd) in tx.commands.iter().enumerate() {
