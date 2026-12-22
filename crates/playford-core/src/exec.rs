@@ -410,6 +410,17 @@ fn set_measure_kind(
 ) -> Result<(), CommandError> {
     let (index, mid) = resolve::measure(score, measure)?;
     let bar = score.time_signature_at(index).bar_length();
+    if let MeasureKind::Pickup { length }
+    | MeasureKind::Irregular { length }
+    | MeasureKind::Free { length } = kind
+        && !length.is_multiple_of(BaseValue::OneHundredTwentyEighth.length())
+    {
+        return Err(CommandError::invalid(format!(
+            "measure length {length} is not a whole number of 128th notes"
+        ))
+        .at(mid)
+        .hint("give the length as a fraction such as \"5/8\" or \"7/16\""));
+    }
     match kind {
         MeasureKind::Regular => {}
         MeasureKind::Pickup { length } => {

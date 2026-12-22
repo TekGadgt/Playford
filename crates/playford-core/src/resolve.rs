@@ -125,7 +125,7 @@ fn parse_beat(s: &str) -> Option<Fraction> {
         if frac.is_some()
             || dec.is_empty()
             || !dec.bytes().all(|b| b.is_ascii_digit())
-            || dec.len() > 9
+            || dec.len() > 6
         {
             return None;
         }

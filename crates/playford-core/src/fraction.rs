@@ -14,6 +14,9 @@ use num_traits::{Signed, Zero};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+/// Largest numerator or denominator accepted when parsing a fraction.
+pub const MAX_PARSED: i64 = 1_000_000;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Fraction(Ratio<i64>);
 
@@ -168,7 +171,9 @@ impl FromStr for Fraction {
         };
         let n: i64 = n.parse().map_err(|_| err())?;
         let d: i64 = d.parse().map_err(|_| err())?;
-        if d <= 0 {
+        // Musical fractions are small; the bound keeps all later arithmetic far from
+        // i64 overflow, whatever a client sends.
+        if d <= 0 || d > MAX_PARSED || n.abs() > MAX_PARSED {
             return Err(err());
         }
         Ok(Fraction::new(n, d))
@@ -219,6 +224,8 @@ mod tests {
         assert_eq!("2".parse::<Fraction>().unwrap(), Fraction::from_int(2));
         assert!("1/0".parse::<Fraction>().is_err());
         assert!("x".parse::<Fraction>().is_err());
+        assert!("1/3000000019".parse::<Fraction>().is_err());
+        assert!("9223372036854775807/2".parse::<Fraction>().is_err());
         assert_eq!(Fraction::new(6, 8).to_string(), "3/4");
         assert_eq!(
             serde_json::to_string(&Fraction::new(1, 4)).unwrap(),

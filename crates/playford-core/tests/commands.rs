@@ -513,3 +513,31 @@ fn metadata_can_be_set_and_cleared() {
     assert_eq!(doc.score().metadata().composer, None);
     assert_eq!(doc.score().metadata().title.as_deref(), Some("Air"));
 }
+
+#[test]
+fn hostile_fractions_are_rejected_not_crashed_on() {
+    let mut doc = doc_with(&["Flute"], 2);
+    let kind = |length: &str| {
+        json!({"command": "set_measure_kind", "measure": {"number": 2},
+            "kind": {"kind": "irregular", "length": length}})
+    };
+    // Oversized numbers are refused while the command is parsed.
+    for length in ["1/3000000019", "3/1000000007", "9223372036854775807/2"] {
+        assert!(
+            serde_json::from_value::<Command>(kind(length)).is_err(),
+            "{length}"
+        );
+    }
+    // Lengths off the note-value grid are refused by the command.
+    for length in ["5/12", "1/999983"] {
+        let err = try_run(&mut doc, kind(length)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{length}");
+    }
+    // Beats with absurd precision are refused too.
+    let err = try_run(
+        &mut doc,
+        json!({"command": "delete_event", "event": pos("Flute", 1, "1.0000001")}),
+    );
+    assert_eq!(err.unwrap_err().code, ErrorCode::InvalidArgument);
+    assert!(validate(doc.score()).is_empty());
+}

@@ -104,6 +104,12 @@ pub(crate) fn metric_rests(
         }
         // Part of a beat: fill to the end of the beat (or the gap) with aligned rests.
         let seg_end = (beat_start + beat - phase).min(to);
+        if seg_end <= p {
+            return Err(CommandError::new(
+                ErrorCode::Internal,
+                format!("rest grouping made no progress at offset {p}"),
+            ));
+        }
         while p < seg_end {
             let r = seg_end - p;
             let rel = p + phase - beat_start;
