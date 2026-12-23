@@ -448,13 +448,19 @@ impl Parser<'_> {
                     c.id = self.id("m", false)?.map(|x| x.1);
                 }
                 _ => {
-                    let (w, ws) =
-                        self.word("time, key, pickup, irregular, free, regular or a measure ID")?;
+                    let (w, ws) = self
+                        .word("time, key, pickup, irregular, free, regular, new or a measure ID")?;
                     let twice = || {
                         PtfError::at(ws.line, ws.col, format!("{w} is given twice in this bar"))
                             .bar(bar)
                     };
                     match w.as_str() {
+                        "new" => {
+                            if c.new {
+                                return Err(twice());
+                            }
+                            c.new = true;
+                        }
                         "time" => {
                             if c.time.is_some() {
                                 return Err(twice());
@@ -490,7 +496,7 @@ impl Parser<'_> {
                                 format!("unknown word {w:?} in a global line"),
                             )
                             .hint(
-                                "global cells hold time, key, pickup, irregular, free and regular",
+                                "global cells hold time, key, pickup, irregular, free, regular and new",
                             )
                             .bar(bar));
                         }

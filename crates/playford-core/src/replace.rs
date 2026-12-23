@@ -31,6 +31,9 @@ struct Claims<'a> {
     events: HashSet<EventId>,
     notes: HashSet<NoteId>,
     tuplets: HashSet<TupletId>,
+    /// Events from elsewhere in the score, moved here.
+    moved: HashMap<EventId, Event>,
+    moved_notes: HashMap<NoteId, EventId>,
 }
 
 struct TieRequest {
@@ -54,13 +57,32 @@ impl Claims<'_> {
         check_value(spec.value)?;
         if let Some(id) = spec.id {
             if !self.old_events.contains_key(&id) {
-                return Err(CommandError::new(
-                    ErrorCode::NotFound,
-                    format!("event {id} is not in the bars being replaced (in this staff and voice)"),
-                )
-                .at(id)
-                .position(format!("bar {}", score.measure_number(mi)))
-                .hint("write it without an ID to make a new event; IDs cannot move to another staff or voice"));
+                match score.event(id) {
+                    None => {
+                        return Err(CommandError::new(
+                            ErrorCode::NotFound,
+                            format!("the score has no event {id}"),
+                        )
+                        .at(id)
+                        .position(format!("bar {}", score.measure_number(mi)))
+                        .hint("write it without an ID to make a new event"));
+                    }
+                    Some(ev) if ev.tuplet.is_some() => {
+                        return Err(CommandError::new(
+                            ErrorCode::Unsupported,
+                            format!("event {id} is in a tuplet elsewhere, and tuplet members cannot move"),
+                        )
+                        .at(id)
+                        .position(format!("bar {}", score.measure_number(mi)))
+                        .hint("write it without an ID to make a new event"));
+                    }
+                    Some(ev) => {
+                        for n in ev.notes() {
+                            self.moved_notes.insert(n.id, id);
+                        }
+                        self.moved.insert(id, ev.clone());
+                    }
+                }
             }
             if !self.events.insert(id) {
                 return Err(CommandError::new(
@@ -80,7 +102,7 @@ impl Claims<'_> {
                 ));
             }
             if let Some(nid) = n.id {
-                let owner = self.old_notes.get(&nid);
+                let owner = self.old_notes.get(&nid).or(self.moved_notes.get(&nid));
                 if owner.is_none() || owner != spec.id.as_ref() {
                     return Err(CommandError::new(
                         ErrorCode::NotFound,
@@ -217,6 +239,8 @@ pub(crate) fn replace_bars(
         events: HashSet::new(),
         notes: HashSet::new(),
         tuplets: HashSet::new(),
+        moved: HashMap::new(),
+        moved_notes: HashMap::new(),
     };
     for (k, bar) in bars.iter().enumerate() {
         let mi = first + k;
@@ -257,6 +281,14 @@ pub(crate) fn replace_bars(
         }
     }
     let mut claimed_notes = claims.notes;
+    let moved = claims.moved;
+
+    // Events moved here leave rests behind.
+    let mut moved_ids: Vec<EventId> = moved.keys().copied().collect();
+    moved_ids.sort();
+    for id in moved_ids {
+        vacate(score, ids, id)?;
+    }
 
     // Remove the old content.
     for mid in &measure_ids {
@@ -293,7 +325,9 @@ pub(crate) fn replace_bars(
                 created.push(AnyId::Event(id));
                 id
             });
-            let old = spec.id.and_then(|e| old_events.get(&e));
+            let old = spec
+                .id
+                .and_then(|e| old_events.get(&e).or_else(|| moved.get(&e)));
             let mut notes = Vector::new();
             for n in &spec.notes {
                 // A kept event's note of the same pitch keeps its ID; so does the only
@@ -448,4 +482,22 @@ pub(crate) fn replace_bars(
         score.update_event(ev);
     }
     Ok(created)
+}
+
+/// Takes an event out of its voice to be placed elsewhere, leaving a rest of its
+/// length (regrouped with the rests around it).
+fn vacate(score: &mut Score, ids: &mut IdAllocator, id: EventId) -> Result<(), CommandError> {
+    let loc = score.event_loc(id).expect("moved event is placed");
+    let ev = score.drop_event(id).expect("moved event exists");
+    let rest = crate::edit::rest(ids, ev.value);
+    let rid = rest.id;
+    let sm = score.staff_measure_mut(loc.staff, loc.measure);
+    let voice = sm
+        .voices
+        .get_mut(&loc.voice)
+        .expect("voice holds the event");
+    let at = voice.index_of(&id).expect("event is in its voice");
+    voice.set(at, rid);
+    score.put_event(rest, loc);
+    crate::edit::normalize_around(score, ids, rid)
 }

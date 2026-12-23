@@ -98,23 +98,34 @@ fn new_music_without_ids_and_other_voices() {
 fn chunks_must_agree_with_the_score() {
     let doc = minuet();
     let cases = [
-        ("part vln \"Violin\"\nvln 4: | R |", "bar 4 does not exist"),
         (
-            "part vln \"Violin\"\nglobal 2: | time 4/4 |\nvln 2: | R |",
-            "is in 3/4, not 4/4",
-        ),
-        (
-            "part vln \"Violin\"\nglobal 2: | key D major |",
-            "is in G major, not D major",
+            "part vln \"Violin\"\nvln 5: | R |",
+            "bar 5 is past the end of the score, but bar 4 is not in the chunk",
         ),
         ("part vln \"Violin\"\nglobal 2: | @m99 |", "not m99"),
         (
-            "part vln \"Violin\"\nvln 2: | {time 2/4} R |",
-            "but it is in 3/4",
+            "part vln \"Violin\"\nglobal 2: | new @m3 |",
+            "bar 2 is new, so it has no ID",
         ),
         (
-            "part vla \"Viola\"\nvla 1: | R |",
-            "no part named \"Viola\"",
+            "part vln \"Violin\"\nglobal 0: | new |",
+            "before the pickup",
+        ),
+        (
+            "part vln \"Violin\"\nglobal 2: | pickup 1/4 |",
+            "cannot make bar 2 a pickup",
+        ),
+        (
+            "part vln \"Violin\"\nglobal 0: | regular |",
+            "cannot turn the pickup",
+        ),
+        (
+            "part vln \"Violin\" @p99\nvln 1: | R |",
+            "the score has no part p99",
+        ),
+        (
+            "part vln \"Violin\"\nvln 2: | {time 2/4} R |",
+            "but it is in 3/4",
         ),
         (
             "part vln \"Violin\"\nvln 1: | C5:2 |",
@@ -138,20 +149,152 @@ fn chunks_must_agree_with_the_score() {
 #[test]
 fn command_errors_point_at_their_line() {
     let mut doc = minuet();
-    // Bar 1's first violin event, written into the piano: IDs cannot move.
-    let text = violin_chunk(&doc, 1..2);
+    // Bar 3's first triplet eighth, written into the piano: tuplet members cannot move.
+    let text = violin_chunk(&doc, 3..4);
     let e = text
-        .split("G5:4@")
+        .split("A5:8@")
         .nth(1)
         .unwrap()
         .split([' ', '|'])
         .next()
         .unwrap()
         .to_string();
-    let bad = format!("part pno \"Piano\"\n\npno.1 1: | <G4 B4 D5>:2.@{e} |");
+    let bad = format!("part pno \"Piano\"\n\npno.1 3: | <G4 B4 D5>:2.@{e} |");
     let errs = ptf::preview_chunk(&mut doc, &bad).unwrap_err();
     assert_eq!(errs[0].line, Some(3), "{errs:#?}");
-    assert!(errs[0].message.contains("not in the bars being replaced"));
+    assert!(
+        errs[0].message.contains("in a tuplet elsewhere"),
+        "{errs:#?}"
+    );
+}
+
+fn apply(doc: &mut Document, text: &str) -> String {
+    let id = ptf::preview_chunk(doc, text).unwrap_or_else(|e| panic!("{e:#?}\n{text}"));
+    doc.accept_preview(id).unwrap();
+    ptf::write(doc.score(), &WriteOptions::default())
+}
+
+#[test]
+fn chunks_add_bars_at_the_end_and_inside() {
+    let mut doc = minuet();
+    let out = apply(
+        &mut doc,
+        "part vln \"Violin\"\nvln 4-5: | D5:2. | G4:2. |\npno.1 4: | <B3 D4 G4>:2. |\npart pno \"Piano\"",
+    );
+    assert!(out.contains("violin 0-5:  | D5:4 | G5:4 A5:8 B5:8 C6:4 | B5:2~ B5:8 r:8 | [3:2/8 A5:8 G5:8 F#5:8] G5:2 | D5:2. | G4:2. |"), "{out}");
+    assert!(
+        out.contains(
+            "piano.1 0-5: | R | <G4 B4 D5>:2. | <G4 B4 D5>:2 r:4 | R | <B3 D4 G4>:2. | R |"
+        ),
+        "{out}"
+    );
+    assert_eq!(doc.undo_label(), Some("rewrite bars 4-5"));
+    // Two bars inserted after bar 1: the old bar 2 is now bar 4.
+    let out = apply(
+        &mut doc,
+        "part vln \"Violin\"\nglobal 2-3: | new | new |\nvln 2-3: | E5:2. | F#5:2. |",
+    );
+    assert!(
+        out.contains(
+            "violin 0-7:  | D5:4 | G5:4 A5:8 B5:8 C6:4 | E5:2. | F#5:2. | B5:2~ B5:8 r:8 |"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("piano.2 0-7: | R | G3:2. | R | R | R |"),
+        "{out}"
+    );
+}
+
+#[test]
+fn chunks_add_parts_where_they_are_named() {
+    let mut doc = minuet();
+    let out = apply(
+        &mut doc,
+        "part vln \"Violin\"\npart vla \"Viola\" clefs alto\npart pno \"Piano\"\nvla 1-2: | D4:2. | D4:2 r:4 |",
+    );
+    let parts: Vec<&str> = doc.score().parts().map(|p| p.name.as_str()).collect();
+    assert_eq!(parts, ["Violin", "Viola", "Piano"]);
+    assert!(out.contains("part viola \"Viola\" clefs alto"), "{out}");
+    assert!(
+        out.contains("viola 0-3:   | R | D4:2. | D4:2 r:4 | R |"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_chunks_meter_and_key_last_to_its_end() {
+    let mut doc = minuet();
+    let out = apply(
+        &mut doc,
+        "part vln \"Violin\"\npart pno \"Piano\"\nglobal 1-2: | time 2/4 key D major | |\nvln 1-2: | F#5:4 E5:4 | D5:2 |\npno.1 1-2: | R | R |\npno.2 1-2: | R | R |",
+    );
+    // 3/4 and G major are back at bar 3, which the chunk did not touch.
+    assert!(
+        out.contains("global 0-3:  | pickup 1/4 time 3/4 key G major | time 2/4 key D major | | time 3/4 key G major |"),
+        "{out}"
+    );
+    assert!(
+        out.contains("violin 0-3:  | D5:4 | F#5:4 E5:4 | D5:2 | [3:2/8 A5:8 G5:8 F#5:8] G5:2 |"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_new_meter_may_not_push_other_music_into_more_bars() {
+    let doc = minuet();
+    // Bar 1 to 2/4 with only the violin given: the piano's dotted halves would need more room.
+    let errs = chunk_errors(
+        &doc,
+        "part vln \"Violin\"\nglobal 1: | time 2/4 |\nvln 1: | G5:2 |",
+    );
+    assert!(errs[0].message.contains("into more bars"), "{errs:#?}");
+}
+
+#[test]
+fn events_move_between_voices_and_staves() {
+    let mut doc = minuet();
+    let text = ptf::write(
+        doc.score(),
+        &WriteOptions {
+            ids: IdMode::Edit,
+            measures: Some(1..2),
+            ..WriteOptions::default()
+        },
+    );
+    let line = |alias: &str| {
+        text.lines()
+            .find(|l| l.starts_with(alias))
+            .unwrap()
+            .to_string()
+    };
+    let (vln, pno1) = (line("violin "), line("piano.1 "));
+    let music = |l: &str| l.split_once(':').unwrap().1.to_string();
+    // Swap the violin's bar and the piano's right hand: each takes the other's events.
+    let swapped = text
+        .replace(&vln, &format!("violin 1:  {}", music(&pno1).trim_start()))
+        .replace(&pno1, &format!("piano.1 1: {}", music(&vln).trim_start()));
+    let before = doc.score().clone();
+    let id = ptf::preview_chunk(&mut doc, &swapped).unwrap_or_else(|e| panic!("{e:#?}\n{swapped}"));
+    let d = doc.diff_preview(id).unwrap();
+    doc.accept_preview(id).unwrap();
+    let out = ptf::write(doc.score(), &WriteOptions::default());
+    assert!(
+        out.contains("violin 0-3:  | D5:4 | <G4 B4 D5>:2. |"),
+        "{out}"
+    );
+    assert!(
+        out.contains("piano.1 0-3: | R | G5:4 A5:8 B5:8 C6:4 |"),
+        "{out}"
+    );
+    // One side moves (kept IDs); in the ring, the other is written as new.
+    let counts = d.counts();
+    assert!(
+        counts.get("events_changed").is_some_and(|n| *n >= 1),
+        "{d:#?}"
+    );
+    assert!(validate(doc.score()).is_empty());
+    let _ = before;
 }
 
 proptest! {
@@ -325,5 +468,129 @@ fn chunk_slur_mistakes_are_reported() {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(all.contains(want), "{text}\nwanted {want:?} in:\n{all}");
+    }
+}
+
+/// One bar's music lines as plain text, without bar numbers, ties and slurs (which a
+/// chunk may legitimately cut where they reach into its bars), or clef marks (the clef in
+/// force depends on the clef changes before the bar, which a chunk may change, and a
+/// change that comes to restate the clef in force is dropped). A line of plain rests
+/// counts as a bar rest (rests a clef change split may regroup), and a later voice
+/// holding only a bar rest counts as empty, as rebarring leaves it.
+fn bar_music(score: &Score, i: usize) -> Vec<String> {
+    let text = ptf::write(
+        score,
+        &WriteOptions {
+            ids: IdMode::None,
+            measures: Some(i..i + 1),
+            ..WriteOptions::default()
+        },
+    );
+    text.lines()
+        .filter(|l| {
+            !["ptf", "title", "composer", "part", "global"]
+                .iter()
+                .any(|w| l.starts_with(w))
+                && l.contains(':')
+        })
+        .filter_map(|l| {
+            let (_, music) = l.split_once(':').unwrap();
+            let mut music = music
+                .trim()
+                .trim_start_matches('|')
+                .trim_start()
+                .to_string();
+            while let Some(a) = music.find("{clef ") {
+                let b = music[a..].find('}').map_or(music.len(), |b| a + b + 1);
+                music.replace_range(a..b, "");
+            }
+            let music = music
+                .replace(['(', ')', '~'], "")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let music = if music
+                .split_whitespace()
+                .all(|t| t == "|" || t.starts_with("r:"))
+            {
+                "R |".to_string()
+            } else {
+                music
+            };
+            let label = l.split_whitespace().next().unwrap_or("");
+            (!(label.contains("/v") && music == "R |")).then_some(music)
+        })
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+
+    /// Random structural chunks (new bars, bars past the end, a new meter or key, a new
+    /// part) either are refused with an error or apply cleanly: the score stays valid,
+    /// has the bars the chunk says, and its music outside the chunk is unchanged.
+    #[test]
+    fn structural_chunks_apply_cleanly_or_are_refused(
+        ops in prop::collection::vec(op_strategy(), 1..30),
+        lo in any::<usize>(),
+        len in 1usize..4,
+        marks in any::<u8>(),
+        meter in prop::option::of((1u8..7, prop::sample::select(vec![2u8, 4, 8]))),
+        key in prop::option::of(-7i8..=7),
+        part in any::<usize>(),
+    ) {
+        let mut doc = start_doc(&ops);
+        let s = doc.score().clone();
+        let n = s.measure_count();
+        if n == 0 || s.part_count() == 0 {
+            return Ok(());
+        }
+        let first: i64 = if s.has_pickup() { 0 } else { 1 };
+        let lo = first + (lo % (n + 1)) as i64;
+        let hi = lo + len as i64 - 1;
+        let marked: Vec<bool> = (0..len).map(|k| marks >> k & 1 == 1).collect();
+        let cells: Vec<String> = (0..len).map(|k| {
+            let mut c = Vec::new();
+            if marked[k] { c.push("new".to_string()); }
+            if k == 0 {
+                if let Some((num, den)) = meter { c.push(format!("time {num}/{den}")); }
+                if let Some(f) = key { c.push(format!("key {}{}", f.abs(), if f < 0 { "b" } else { "#" })); }
+            }
+            c.join(" ")
+        }).collect();
+        // One part's staves, or a new part, given as rests.
+        let parts: Vec<&Part> = s.parts().collect();
+        let (decl, staves) = if part % 4 == 3 {
+            ("part a \"Added part\" clefs treble bass".to_string(), 2)
+        } else {
+            let p = parts[part % parts.len()];
+            (format!("part a \"{}\"", p.name), p.staves.len())
+        };
+        let mut text = format!("{decl}\nglobal {lo}-{hi}: |{}|\n", cells.iter().map(|c| format!(" {c} ")).collect::<Vec<_>>().join("|"));
+        for st in 1..=staves {
+            text += &format!("a.{st} {lo}-{hi}: |{}|\n", vec![" R "; len].join("|"));
+        }
+        let Ok(ch) = ptf::chunk(&s, &text) else { return Ok(()) };
+        let applied = doc.apply(&ch.transaction);
+        prop_assert!(applied.is_ok(), "{:?}\n{}", applied.err().map(|e| ch.locate(&e)), text);
+        let after = doc.score();
+        prop_assert!(validate(after).is_empty());
+        let new_bars = marked.iter().filter(|m| **m).count();
+        let want = (n + new_bars).max((hi - first + 1) as usize);
+        prop_assert_eq!(after.measure_count(), want, "{}", text);
+        for i in 0..n {
+            let mid = s.measure_id_at(i).unwrap();
+            let Some(j) = after.measure_index(mid) else {
+                prop_assert!(false, "bar {} was lost\n{}", i, text);
+                unreachable!()
+            };
+            let number = after.measure_number(j);
+            if (lo..=hi).contains(&number) {
+                continue;
+            }
+            let (was, now) = (bar_music(&s, i), bar_music(after, j));
+            // A new part adds a line; the old lines are unchanged.
+            prop_assert!(now.starts_with(&was) || was.iter().all(|l| now.contains(l)), "bar {} changed:\n{:?}\n{:?}\n{}", number, was, now, text);
+        }
     }
 }

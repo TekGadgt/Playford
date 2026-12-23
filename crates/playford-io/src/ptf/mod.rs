@@ -12,6 +12,7 @@ mod chunk;
 mod lex;
 mod load;
 mod parse;
+mod structure;
 mod write;
 
 use std::fmt;

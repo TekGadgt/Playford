@@ -478,7 +478,9 @@ pub enum Command {
     /// Replace everything one voice of one staff holds in consecutive measures (how
     /// a PTF chunk is applied). Each bar must add up to its length. Events, notes and
     /// tuplets given with IDs are edited in place; ones without IDs are new; events
-    /// in these bars whose IDs are not given are removed. Rests are regrouped by the
+    /// in these bars whose IDs are not given are removed. An event given with the ID
+    /// of one elsewhere in the score (another staff, voice or bar, but not inside a
+    /// tuplet) is moved here, leaving a rest where it was. Rests are regrouped by the
     /// meter unless marked explicit. Returns the IDs of new events, notes and tuplets.
     ReplaceBars {
         staff: StaffRef,

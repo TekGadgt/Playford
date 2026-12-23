@@ -1539,7 +1539,7 @@ expression: command_schema()
       "type": "object"
     },
     {
-      "description": "Replace everything one voice of one staff holds in consecutive measures (how\na PTF chunk is applied). Each bar must add up to its length. Events, notes and\ntuplets given with IDs are edited in place; ones without IDs are new; events\nin these bars whose IDs are not given are removed. Rests are regrouped by the\nmeter unless marked explicit. Returns the IDs of new events, notes and tuplets.",
+      "description": "Replace everything one voice of one staff holds in consecutive measures (how\na PTF chunk is applied). Each bar must add up to its length. Events, notes and\ntuplets given with IDs are edited in place; ones without IDs are new; events\nin these bars whose IDs are not given are removed. An event given with the ID\nof one elsewhere in the score (another staff, voice or bar, but not inside a\ntuplet) is moved here, leaving a rest where it was. Rests are regrouped by the\nmeter unless marked explicit. Returns the IDs of new events, notes and tuplets.",
       "properties": {
         "bars": {
           "description": "One entry per measure from `from` on. An empty list is a bar of rests;\nnull leaves the voice out of that bar (voices 2 to 4 only).",

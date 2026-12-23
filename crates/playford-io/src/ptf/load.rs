@@ -216,6 +216,17 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
         .get(&0)
         .is_some_and(|(c, _)| matches!(c.kind, Some(KindDecl::Pickup(_))));
     for (&bar, (cell, _)) in &cells {
+        if cell.new {
+            l.err(
+                PtfError::at(
+                    cell.span.line,
+                    cell.span.col,
+                    "new marks a bar a chunk inserts; a whole file has no bars to insert among",
+                )
+                .hint("leave new out")
+                .bar(bar),
+            );
+        }
         if bar != 0 && matches!(cell.kind, Some(KindDecl::Pickup(_))) {
             l.err(
                 PtfError::at(cell.span.line, cell.span.col, "only bar 0 can be a pickup")

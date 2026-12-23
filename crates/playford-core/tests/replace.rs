@@ -88,17 +88,30 @@ fn ids_keep_identity_and_missing_events_are_removed() {
 }
 
 #[test]
-fn ids_cannot_come_from_elsewhere() {
+fn ids_from_elsewhere_move_and_unknown_ids_are_refused() {
     let mut doc = doc_with(&["Flute"], 2);
     let a = run(
         &mut doc,
         json!({"command": "write_event", "at": pos("Flute", 2, "1"), "value": {"base": "whole"}, "pitches": ["C5"]}),
     );
+    let id = created(&a);
+    // Naming an event from bar 2 moves it into bar 1 and leaves a rest behind.
+    replace(
+        &mut doc,
+        "Flute",
+        1,
+        json!([[{"id": id, "value": {"base": "whole"}, "notes": [{"pitch": "C5"}]}]]),
+    )
+    .unwrap();
+    assert_eq!(first_event(&doc, 1).id.raw(), id);
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "C5:w");
+    assert_eq!(voice_text(doc.score(), "Flute", 2, 1), "r:w");
+
     let err = replace(
         &mut doc,
         "Flute",
         1,
-        json!([[{"id": created(&a), "value": {"base": "whole"}, "notes": [{"pitch": "C5"}]}]]),
+        json!([[{"id": 999_999, "value": {"base": "whole"}, "notes": [{"pitch": "C5"}]}]]),
     )
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);

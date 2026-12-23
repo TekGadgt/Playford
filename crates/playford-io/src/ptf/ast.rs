@@ -45,6 +45,8 @@ pub struct GlobalLine {
 /// What a global line says about one bar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cell {
+    /// `new`: in a chunk, a bar inserted at this place.
+    pub new: bool,
     pub id: Option<u64>,
     pub time: Option<TimeSignature>,
     pub key: Option<KeySignature>,

@@ -10,13 +10,13 @@
 //! the music). The transaction runs like any other edit, usually as a preview, so it
 //! is validated, undoable and diffable.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use playford_core::{
     BarItem, Clef, ClefChangeSpec, Command, CommandError, Document, EventId, EventRef, EventSpec,
-    Fraction, KeySignature, MeasureKind, MeasureRef, NoteId, NoteSpec, NoteValue, PartId, PartRef,
-    Position, PreviewId, Score, SlurId, SlurRegion, SlurSpec, SpelledPitch, StaffId, StaffRef,
-    Transaction, TupletId, TupletSpec,
+    Fraction, KeySignature, MeasureRef, NoteId, NoteSpec, NoteValue, PartId, PartRef, Position,
+    PreviewId, Score, SlurId, SlurRegion, SlurSpec, SpelledPitch, StaffId, StaffRef, Transaction,
+    TupletId, TupletSpec,
 };
 
 use super::ast::*;
@@ -84,8 +84,16 @@ impl Chunk {
 /// Parses a chunk and checks it against `score`, producing the transaction that applies it.
 pub fn chunk(score: &Score, text: &str) -> Result<Chunk, Vec<PtfError>> {
     let ast = parse(text)?;
+    if ast.next_id.is_some() {
+        return Err(vec![PtfError::general(
+            "next-id belongs to whole files, not chunks",
+        )]);
+    }
+    let plan = super::structure::plan(score, &ast)?;
     let mut c = Checker {
-        score,
+        score: &plan.score,
+        orig: score,
+        plan: &plan,
         errors: Vec::new(),
         line: None,
         slurs: Vec::new(),
@@ -105,25 +113,41 @@ pub fn preview_chunk(doc: &mut Document, text: &str) -> Result<PreviewId, Vec<Pt
         .map_err(|e| vec![ch.locate(&e)])
 }
 
+/// Which staff and voice a music line replaces, and its first and last bar.
+type Reach = (StaffId, u8, usize, usize);
+/// A music line's command, its line number and its span.
+type MusicLine = (Command, usize, Reach);
+
 struct Checker<'a> {
+    /// The score as the chunk's structural commands leave it: the music is checked
+    /// against this.
     score: &'a Score,
+    /// The score the chunk is applied to: commands refer to its bars and staves by ID
+    /// and to new ones by number and name.
+    orig: &'a Score,
+    plan: &'a super::structure::Plan,
     errors: Vec<PtfError>,
     line: Option<LineAt>,
     slurs: Vec<SlurAt>,
 }
 
-fn same_key(a: KeySignature, b: KeySignature) -> bool {
+pub(super) fn same_key(a: KeySignature, b: KeySignature) -> bool {
     a.fifths == b.fifths && (a.mode.is_none() || b.mode.is_none() || a.mode == b.mode)
 }
-
-const FIXED: &str =
-    "chunks replace music only; change time signatures, keys and bar kinds with their commands";
 
 impl Checker<'_> {
     fn err(&mut self, e: PtfError) {
         if self.errors.len() < MAX_ERRORS {
             self.errors.push(e);
         }
+    }
+
+    fn mref(&self, i: usize) -> MeasureRef {
+        measure_ref(self.orig, self.score, i)
+    }
+
+    fn sref(&self, staff: StaffId) -> StaffRef {
+        staff_ref(self.orig, self.score, staff)
     }
 
     /// The measure index of a bar number, or an error.
@@ -142,7 +166,7 @@ impl Checker<'_> {
                     span.col,
                     format!("bar {bar} does not exist; the score ends at bar {last}"),
                 )
-                .hint("insert measures first; a chunk cannot add bars")
+                .hint("bars past the end must follow on from the last bar; mark bars inserted elsewhere with new")
                 .bar(bar),
             );
         }
@@ -154,11 +178,6 @@ impl Checker<'_> {
         let mut commands = Vec::new();
         let mut lines = Vec::new();
 
-        if ast.next_id.is_some() {
-            self.err(PtfError::general(
-                "next-id belongs to whole files, not chunks",
-            ));
-        }
         let meta = score.metadata();
         let title = ast.title.clone().filter(|t| meta.title.as_ref() != Some(t));
         let composer = ast
@@ -170,97 +189,10 @@ impl Checker<'_> {
             lines.push(1);
         }
 
-        // Parts: by ID if given, else by name.
-        let mut parts: HashMap<&str, PartId> = HashMap::new();
-        for decl in &ast.parts {
-            let by_id = decl.id.map(PartId);
-            let found = match by_id {
-                Some(id) => score.part(id).map(|p| p.id),
-                None => score
-                    .parts()
-                    .find(|p| p.name.to_lowercase() == decl.name.to_lowercase())
-                    .map(|p| p.id),
-            };
-            match found {
-                Some(id) => {
-                    parts.insert(&decl.alias, id);
-                }
-                None => self.err(
-                    PtfError::at(
-                        decl.span.line,
-                        decl.span.col,
-                        match by_id {
-                            Some(id) => format!("the score has no part {id}"),
-                            None => format!("the score has no part named {:?}", decl.name),
-                        },
-                    )
-                    .hint("chunks edit existing parts; add parts with add_part"),
-                ),
-            }
-        }
-
-        // Global lines must agree with the score.
-        for g in &ast.globals {
-            for (k, cell) in g.cells.iter().enumerate() {
-                let bar = g.first + k as i64;
-                let Some(i) = self.index(bar, cell.span) else {
-                    continue;
-                };
-                let m = score
-                    .measure(score.measure_id_at(i).expect("index"))
-                    .expect("measure");
-                let at = |msg: String| {
-                    PtfError::at(cell.span.line, cell.span.col, msg)
-                        .hint(FIXED)
-                        .bar(bar)
-                };
-                if let Some(id) = cell.id
-                    && id != m.id.raw()
-                {
-                    self.err(
-                        PtfError::at(
-                            cell.span.line,
-                            cell.span.col,
-                            format!("bar {bar} is m{}, not m{id}", m.id.raw()),
-                        )
-                        .hint("the chunk may be out of date; ask for the bars again")
-                        .bar(bar),
-                    );
-                }
-                if let Some(t) = cell.time
-                    && t != score.time_signature_at(i)
-                {
-                    let now = score.time_signature_at(i);
-                    self.err(at(format!(
-                        "bar {bar} is in {}/{}, not {}/{}",
-                        now.numerator, now.denominator, t.numerator, t.denominator
-                    )));
-                }
-                if let Some(k) = cell.key
-                    && !same_key(k, score.key_signature_at(i))
-                {
-                    self.err(at(format!(
-                        "bar {bar} is in {}, not {}",
-                        key_text(score.key_signature_at(i)),
-                        key_text(k)
-                    )));
-                }
-                if let Some(kind) = cell.kind {
-                    let want = match kind {
-                        KindDecl::Regular => MeasureKind::Regular,
-                        KindDecl::Pickup(length) => MeasureKind::Pickup { length },
-                        KindDecl::Irregular(length) => MeasureKind::Irregular { length },
-                        KindDecl::Free(length) => MeasureKind::Free { length },
-                    };
-                    if want != m.kind {
-                        self.err(at(format!(
-                            "bar {bar} is a different kind of bar ({:?})",
-                            m.kind
-                        )));
-                    }
-                }
-            }
-        }
+        // Bars, parts, time, key and bar kinds first.
+        commands.extend(self.plan.commands.iter().cloned());
+        lines.extend(self.plan.lines.iter().copied());
+        let parts = &self.plan.parts;
 
         // Music lines.
         let mut covered: HashMap<(u64, u8, usize), usize> = HashMap::new();
@@ -269,8 +201,9 @@ impl Checker<'_> {
         let mut voice_one: HashMap<StaffId, (BTreeSet<usize>, usize)> = HashMap::new();
         let clear_at = commands.len();
         let mut regions: Vec<(LineAt, usize, usize, usize)> = Vec::new();
+        let mut music: Vec<MusicLine> = Vec::new();
         for line in &ast.lines {
-            let Some(&pid) = parts.get(line.alias.as_str()) else {
+            let Some(&pid) = parts.get(&line.alias) else {
                 if !ast.parts.iter().any(|p| p.alias == line.alias) {
                     self.err(
                         PtfError::at(
@@ -348,17 +281,19 @@ impl Checker<'_> {
                 && let Some(i) = first_index
             {
                 regions.push((at, i, bars.len(), line.span.line));
-                commands.push(Command::ReplaceBars {
-                    staff: StaffRef::Id { id: staff },
-                    voice: Some(line.voice),
-                    from: MeasureRef::Id {
-                        id: score.measure_id_at(i).expect("index"),
+                music.push((
+                    Command::ReplaceBars {
+                        staff: self.sref(staff),
+                        voice: Some(line.voice),
+                        from: self.mref(i),
+                        bars: bars.into_iter().map(|b| b.unwrap_or(None)).collect(),
                     },
-                    bars: bars.into_iter().map(|b| b.unwrap_or(None)).collect(),
-                });
-                lines.push(line.span.line);
+                    line.span.line,
+                    (staff, line.voice, i, regions.last().expect("just pushed").2),
+                ));
             }
         }
+        self.order_music(music, &mut commands, &mut lines);
         self.clefs(marks, voice_one, clear_at, &mut commands, &mut lines);
         if self.errors.is_empty() {
             self.slurs(&regions, &mut commands, &mut lines);
@@ -368,15 +303,134 @@ impl Checker<'_> {
             .iter()
             .flat_map(|l| [l.first, l.first + l.bars.len() as i64 - 1])
             .collect();
+        let verb = if self.plan.changes {
+            "rewrite"
+        } else {
+            "replace"
+        };
         let label = match (bars.iter().min(), bars.iter().max()) {
-            (Some(a), Some(b)) if a == b => format!("replace bar {a}"),
-            (Some(a), Some(b)) => format!("replace bars {a}-{b}"),
+            (Some(a), Some(b)) if a == b => format!("{verb} bar {a}"),
+            (Some(a), Some(b)) => format!("{verb} bars {a}-{b}"),
             _ => "apply chunk".into(),
         };
         Chunk {
             transaction: Transaction::new(label, commands),
             lines,
         }
+    }
+
+    /// Adds the music lines' `replace_bars` commands in an order that lets an event
+    /// move from one line to another: a line taking an event from another line's bars
+    /// goes before that line, which would otherwise remove it. Where lines take events
+    /// from each other in a ring, the events taken from a line already replaced are
+    /// written as new.
+    fn order_music(
+        &mut self,
+        music: Vec<MusicLine>,
+        commands: &mut Vec<Command>,
+        lines: &mut Vec<usize>,
+    ) {
+        let score = self.score;
+        let spans: Vec<Reach> = music.iter().map(|m| m.2).collect();
+        // Which line's bars each event of the planned score is in.
+        let owner = |e: EventId| -> Option<usize> {
+            let loc = score.event_loc(e)?;
+            let i = score.measure_index(loc.measure)?;
+            spans.iter().position(|(st, v, first, count)| {
+                *st == loc.staff && *v == loc.voice && (*first..first + count).contains(&i)
+            })
+        };
+        let given: Vec<Vec<EventId>> = music
+            .iter()
+            .map(|(c, _, _)| match c {
+                Command::ReplaceBars { bars, .. } => bars
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .flat_map(|item| match item {
+                        BarItem::Event(e) => vec![e.id],
+                        BarItem::Tuplet { tuplet } => tuplet.events.iter().map(|e| e.id).collect(),
+                    })
+                    .flatten()
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        // takes[k]: the other lines line k takes events from.
+        let takes: Vec<BTreeSet<usize>> = given
+            .iter()
+            .enumerate()
+            .map(|(k, ids)| {
+                ids.iter()
+                    .filter_map(|e| owner(*e))
+                    .filter(|o| *o != k)
+                    .collect()
+            })
+            .collect();
+        let mut done = vec![false; music.len()];
+        let mut order = Vec::new();
+        while order.len() < music.len() {
+            // A line no waiting line takes from can go; else the first waiting line.
+            let ready = (0..music.len()).find(|&k| {
+                !done[k] && (0..music.len()).all(|o| done[o] || o == k || !takes[o].contains(&k))
+            });
+            let k =
+                ready.unwrap_or_else(|| (0..music.len()).find(|&k| !done[k]).expect("one waits"));
+            done[k] = true;
+            order.push(k);
+        }
+        let mut replaced: HashSet<usize> = HashSet::new();
+        let mut music: Vec<Option<MusicLine>> = music.into_iter().map(Some).collect();
+        for k in order {
+            let (mut c, line, _) = music[k].take().expect("each once");
+            let gone: HashSet<EventId> = given[k]
+                .iter()
+                .copied()
+                .filter(|e| owner(*e).is_some_and(|o| o != k && replaced.contains(&o)))
+                .collect();
+            if !gone.is_empty()
+                && let Command::ReplaceBars { bars, .. } = &mut c
+            {
+                for item in bars.iter_mut().flatten().flatten() {
+                    match item {
+                        BarItem::Event(e) => forget(e, &gone),
+                        BarItem::Tuplet { tuplet } => {
+                            for e in &mut tuplet.events {
+                                forget(e, &gone);
+                            }
+                        }
+                    }
+                }
+            }
+            replaced.insert(k);
+            commands.push(c);
+            lines.push(line);
+        }
+    }
+
+    /// The event as replace_bars takes it, without IDs the structural commands cleared.
+    fn spec(&self, e: &EventAst) -> EventSpec {
+        let mut spec = event_spec(e);
+        if spec
+            .id
+            .is_some_and(|id| self.plan.cleared_events.contains(&id))
+        {
+            spec.id = None;
+            for n in &mut spec.notes {
+                n.id = None;
+            }
+        }
+        let cleared = |n: NoteId| {
+            self.orig
+                .note_event(n)
+                .is_some_and(|e| self.plan.cleared_events.contains(&e))
+        };
+        for n in &mut spec.notes {
+            if n.tie_to.is_some_and(cleared) {
+                n.tie_to = None;
+            }
+        }
+        spec
     }
 
     /// Checks the chunk's clefs and adds the commands that set them: for each run of
@@ -453,11 +507,10 @@ impl Checker<'_> {
                 }
             }
             for (a, b) in runs {
+                let (staff_ref, from) = (self.sref(*staff), self.mref(a));
                 let run = |changes| Command::ReplaceClefs {
-                    staff: StaffRef::Id { id: *staff },
-                    from: MeasureRef::Id {
-                        id: score.measure_id_at(a).expect("index"),
-                    },
+                    staff: staff_ref.clone(),
+                    from: from.clone(),
                     count: (b - a) as u32,
                     changes,
                 };
@@ -478,9 +531,7 @@ impl Checker<'_> {
                     let specs = here
                         .iter()
                         .map(|m| ClefChangeSpec {
-                            measure: MeasureRef::Id {
-                                id: score.measure_id_at(m.index).expect("index"),
-                            },
+                            measure: self.mref(m.index),
                             beat: Some(playford_core::beat_text(
                                 score.time_signature_at(m.index),
                                 m.offset,
@@ -540,6 +591,7 @@ impl Checker<'_> {
         lines: &mut Vec<usize>,
     ) {
         let score = self.score;
+        let orig = self.orig;
         let mut marks = std::mem::take(&mut self.slurs);
         let touches = score.slurs().any(|sl| {
             [sl.start.event, sl.end.event].iter().any(|e| {
@@ -563,7 +615,7 @@ impl Checker<'_> {
             (
                 Some(EventRef::Position {
                     position: Position {
-                        part: PartRef::Id { id: m.line.part },
+                        part: part_ref(orig, score, m.line.part),
                         staff: Some(m.line.staff_no),
                         voice: Some(m.line.voice),
                         measure: score.measure_number(m.index),
@@ -690,11 +742,9 @@ impl Checker<'_> {
             regions: regions
                 .iter()
                 .map(|(at, first, count, _)| SlurRegion {
-                    staff: StaffRef::Id { id: at.staff },
+                    staff: self.sref(at.staff),
                     voice: Some(at.voice),
-                    from: MeasureRef::Id {
-                        id: score.measure_id_at(*first).expect("index"),
-                    },
+                    from: self.mref(*first),
                     count: *count as u32,
                 })
                 .collect(),
@@ -789,7 +839,7 @@ impl Checker<'_> {
                         Item::Event(e) => {
                             self.slur_marks(e, i, total, number);
                             total += e.value.length();
-                            out.push(BarItem::Event(event_spec(e)));
+                            out.push(BarItem::Event(self.spec(e)));
                         }
                         Item::Tuplet(t) => {
                             let ratio =
@@ -810,11 +860,14 @@ impl Checker<'_> {
                                 * playford_core::Fraction::from_int(i64::from(t.normal));
                             out.push(BarItem::Tuplet {
                                 tuplet: TupletSpec {
-                                    id: t.id.map(TupletId),
+                                    id: t
+                                        .id
+                                        .map(TupletId)
+                                        .filter(|t| !self.plan.cleared_tuplets.contains(t)),
                                     actual: t.actual,
                                     normal: t.normal,
                                     unit: t.unit,
-                                    events: t.events.iter().map(event_spec).collect(),
+                                    events: t.events.iter().map(|e| self.spec(e)).collect(),
                                 },
                             });
                         }
@@ -844,6 +897,55 @@ impl Checker<'_> {
                 }
                 Some(Some(out))
             }
+        }
+    }
+}
+
+/// Writes an event as new: without its ID or its notes' IDs.
+fn forget(e: &mut EventSpec, gone: &HashSet<EventId>) {
+    if e.id.is_some_and(|id| gone.contains(&id)) {
+        e.id = None;
+        for n in &mut e.notes {
+            n.id = None;
+        }
+    }
+}
+
+/// A measure of the planned score as a command names it: by ID if `orig` has it,
+/// else by number (bars the chunk inserts).
+fn measure_ref(orig: &Score, score: &Score, i: usize) -> MeasureRef {
+    let id = score.measure_id_at(i).expect("index");
+    if orig.measure(id).is_some() {
+        MeasureRef::Id { id }
+    } else {
+        MeasureRef::Number {
+            number: score.measure_number(i),
+        }
+    }
+}
+
+/// A staff by ID if `orig` has it, else by part name and staff number (a new part).
+fn staff_ref(orig: &Score, score: &Score, staff: StaffId) -> StaffRef {
+    if orig.staff(staff).is_some() {
+        return StaffRef::Id { id: staff };
+    }
+    let part = score
+        .part(score.staff(staff).expect("staff").part)
+        .expect("part");
+    StaffRef::InPart {
+        part: PartRef::Name {
+            name: part.name.clone(),
+        },
+        staff: part.staves.index_of(&staff).map(|n| n as u8 + 1),
+    }
+}
+
+fn part_ref(orig: &Score, score: &Score, part: PartId) -> PartRef {
+    if orig.part(part).is_some() {
+        PartRef::Id { id: part }
+    } else {
+        PartRef::Name {
+            name: score.part(part).expect("part").name.clone(),
         }
     }
 }

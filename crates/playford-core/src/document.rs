@@ -89,6 +89,14 @@ impl Document {
         }
     }
 
+    /// A document over a copy of `score`, with no history, issuing IDs from
+    /// `next_id` or just past the score's largest ID, whichever is larger. For trying
+    /// out changes, such as a chunk's structural commands before its music is checked.
+    pub fn scratch(score: &Score, next_id: u64) -> Self {
+        let next = next_id.max(score.max_id() + 1);
+        Self::from_score(score.clone(), IdAllocator::starting_at(next))
+    }
+
     pub fn score(&self) -> &Score {
         &self.score
     }
