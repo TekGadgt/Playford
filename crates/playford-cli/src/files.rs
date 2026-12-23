@@ -50,13 +50,53 @@ pub fn save(doc: &Document, path: &str) -> Result<(), Failure> {
 
 /// The score as MusicXML, written to `out` (or, by default, next to `path` with a
 /// `.musicxml` extension). Returns where it went. Refuses to write over the score.
-pub fn export(doc: &Document, path: &str, out: Option<&str>) -> Result<String, Failure> {
-    let xml = playford_io::musicxml::export(doc.score())
-        .map_err(|e| Failure(format!("{path}: cannot export: {e}")))?;
+/// What `playford export` writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Format {
+    Musicxml,
+    Midi,
+}
+
+impl Format {
+    /// The format an output file's extension asks for, if any.
+    pub fn of_path(path: &str) -> Option<Format> {
+        let ext = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "mid" | "midi" => Some(Format::Midi),
+            "musicxml" | "xml" => Some(Format::Musicxml),
+            _ => None,
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Format::Musicxml => "musicxml",
+            Format::Midi => "mid",
+        }
+    }
+}
+
+/// Exports the score as MusicXML or MIDI: as `format` says, else as the output's
+/// extension says, else MusicXML. Returns where it was written.
+pub fn export(
+    doc: &Document,
+    path: &str,
+    out: Option<&str>,
+    format: Option<Format>,
+) -> Result<String, Failure> {
+    let format = format
+        .or_else(|| out.and_then(Format::of_path))
+        .unwrap_or(Format::Musicxml);
+    let bytes = match format {
+        Format::Musicxml => playford_io::musicxml::export(doc.score())
+            .map_err(|e| Failure(format!("{path}: cannot export: {e}")))?
+            .into_bytes(),
+        Format::Midi => playford_io::midi::export(doc.score()),
+    };
     let out = match out {
         Some(o) => o.to_string(),
         None => Path::new(path)
-            .with_extension("musicxml")
+            .with_extension(format.extension())
             .to_string_lossy()
             .into_owned(),
     };
@@ -68,14 +108,19 @@ pub fn export(doc: &Document, path: &str, out: Option<&str>) -> Result<String, F
             "{out}: that is the score itself; choose another file with -o"
         )));
     }
-    write_text(&out, &xml)?;
+    write_bytes(&out, &bytes)?;
     Ok(out)
 }
 
 /// Writes text to a file atomically (or to standard output for `-`).
 pub fn write_text(path: &str, text: &str) -> Result<(), Failure> {
+    write_bytes(path, text.as_bytes())
+}
+
+/// Writes bytes to a file atomically (or to standard output for `-`).
+pub fn write_bytes(path: &str, bytes: &[u8]) -> Result<(), Failure> {
     if path == "-" {
-        io::stdout().write_all(text.as_bytes())?;
+        io::stdout().write_all(bytes)?;
         return Ok(());
     }
     let target = Path::new(path);
@@ -85,7 +130,7 @@ pub fn write_text(path: &str, text: &str) -> Result<(), Failure> {
     let existing = fs::metadata(target).ok();
     let (tmp, mut file) = create_temp(target, &name.to_string_lossy(), existing.is_some())?;
     let written = file
-        .write_all(text.as_bytes())
+        .write_all(bytes)
         .and_then(|()| file.sync_all())
         .and_then(|()| match &existing {
             // Through the open handle, so nothing can swap the path in between.

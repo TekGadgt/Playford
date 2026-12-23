@@ -130,6 +130,24 @@ fn new_parts_named_for_instruments_get_their_staves() {
 }
 
 #[test]
+fn export_writes_midi_by_extension_or_format() {
+    let d = dir();
+    new_song(&d);
+    ok(&["export", "song.ptf", "-o", "song.MID"], &d);
+    ok(&["export", "song.ptf", "--format", "midi"], &d);
+    for f in ["song.MID", "song.mid"] {
+        let bytes = std::fs::read(d.join(f)).unwrap();
+        assert_eq!(&bytes[..4], b"MThd", "{f}");
+    }
+    ok(&["export", "song.ptf"], &d);
+    assert!(
+        std::fs::read_to_string(d.join("song.musicxml"))
+            .unwrap()
+            .contains("<score-partwise")
+    );
+}
+
+#[test]
 fn run_saves_and_reports_changes() {
     let d = dir();
     new_song(&d);

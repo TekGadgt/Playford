@@ -28,7 +28,8 @@ Commands:
   history              list the steps that can be undone and redone
   check                validate the score and count what is in it
   save [FILE]          save (to FILE, which becomes the file being edited)
-  export [FILE]        write the score as MusicXML (default: its name, .musicxml)
+  export [FILE]        write the score as MusicXML, or MIDI for a .mid file
+                       (default: its name, .musicxml)
   quit                 leave; asks again if there are unsaved changes
   help                 this list
 
@@ -289,7 +290,7 @@ impl Session {
             }
             "export" => {
                 let out = (!arg.is_empty()).then_some(arg);
-                let out = files::export(&self.doc, &self.path, out)?;
+                let out = files::export(&self.doc, &self.path, out, None)?;
                 println!("wrote {out}");
             }
             "quit" | "exit" | "q" => {

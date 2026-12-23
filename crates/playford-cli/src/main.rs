@@ -115,13 +115,17 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Write a score as MusicXML 4.0, for other notation programs.
+    /// Write a score as MusicXML 4.0, for other notation programs, or as a MIDI file.
     Export {
         path: String,
         /// Where to write it (- for standard output). The default is the score's
-        /// name with a .musicxml extension.
+        /// name with the format's extension (.musicxml or .mid).
         #[arg(short, long)]
         output: Option<String>,
+        /// MusicXML or MIDI. The default follows the output's extension (.mid or
+        /// .midi for MIDI), or is MusicXML.
+        #[arg(long, value_enum)]
+        format: Option<files::Format>,
     },
     /// Read a MusicXML file (.musicxml or .xml) into a new score. What cannot be kept
     /// (dynamics, lyrics, grace notes and so on, for now) is listed; layout is not.
@@ -457,9 +461,13 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                 .map_err(|e| Failure(report::ptf_error(&chunk, &ch.locate(&e))))?;
             finish(&path, &before, &doc, &out)
         }
-        Cmd::Export { path, output } => {
+        Cmd::Export {
+            path,
+            output,
+            format,
+        } => {
             let doc = files::load(&path)?;
-            let out = files::export(&doc, &path, output.as_deref())?;
+            let out = files::export(&doc, &path, output.as_deref(), format)?;
             if out != "-" {
                 println!("wrote {out}");
             }
