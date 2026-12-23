@@ -136,6 +136,10 @@ pub enum InsertPoint {
     },
 }
 
+fn is_default_scope(s: &TimeScope) -> bool {
+    *s == TimeScope::Voice
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -232,6 +236,17 @@ pub struct TupletSpec {
 pub enum BarItem {
     Tuplet { tuplet: TupletSpec },
     Event(EventSpec),
+}
+
+/// What `insert_time` and `delete_time` move.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeScope {
+    /// Only the voice at the point: the staff's other voices stay where they are.
+    #[default]
+    Voice,
+    /// Every voice of every staff, and their clef changes.
+    Score,
 }
 
 /// Every change to a score.
@@ -428,6 +443,38 @@ pub enum Command {
         #[serde(default)]
         changes: Vec<ClefChangeSpec>,
     },
+    /// Insert time at a point: `count` times `value` of rests, pushing the music from
+    /// there on later and re-flowing it into the bars, so notes that come to cross a bar
+    /// line become tied notes. Bars are added at the end of the score when the music
+    /// needs them; time signatures, keys and bar kinds stay with their bars. The point
+    /// may not be inside a note, chord, explicit rest or tuplet (inside a rest Playford
+    /// filled in is fine). Tuplets may not come to cross a bar line. Returns the IDs of
+    /// added measures.
+    InsertTime {
+        at: InsertPoint,
+        value: NoteValue,
+        /// How many of `value`. Defaults to 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// `voice` (the default) moves only the voice at the point; `score` moves every
+        /// staff and voice.
+        #[serde(default, skip_serializing_if = "is_default_scope")]
+        scope: TimeScope,
+    },
+    /// Delete `count` times `value` of time from a point, removing the music in it and
+    /// pulling the music after it earlier, re-flowed into the bars; the end of the score
+    /// fills with rests. The deleted span must start and end where events start or end
+    /// (inside rests Playford filled in is fine), and may not cut a tuplet.
+    DeleteTime {
+        at: InsertPoint,
+        value: NoteValue,
+        /// How many of `value`. Defaults to 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// `voice` (the default) or `score`, as for `insert_time`.
+        #[serde(default, skip_serializing_if = "is_default_scope")]
+        scope: TimeScope,
+    },
     /// Replace everything one voice of one staff holds in consecutive measures (how
     /// a PTF chunk is applied). Each bar must add up to its length. Events, notes and
     /// tuplets given with IDs are edited in place; ones without IDs are new; events
@@ -476,6 +523,8 @@ impl Command {
             Command::AddSlur { .. } => "add_slur",
             Command::RemoveSlur { .. } => "remove_slur",
             Command::ReplaceSlurs { .. } => "replace_slurs",
+            Command::InsertTime { .. } => "insert_time",
+            Command::DeleteTime { .. } => "delete_time",
         }
     }
 }

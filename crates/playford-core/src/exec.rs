@@ -142,6 +142,18 @@ pub(crate) fn execute(
             remove_voice(score, staff, measure, *voice)?;
             Vec::new()
         }
+        Command::InsertTime {
+            at,
+            value,
+            count,
+            scope,
+        } => crate::time::shift(score, ids, at, *value, *count, *scope, false)?,
+        Command::DeleteTime {
+            at,
+            value,
+            count,
+            scope,
+        } => crate::time::shift(score, ids, at, *value, *count, *scope, true)?,
         Command::ReplaceBars {
             staff,
             voice,

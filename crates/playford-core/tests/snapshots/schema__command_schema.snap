@@ -684,6 +684,21 @@ expression: command_schema()
       ],
       "description": "A staff, by ID or by part and staff number."
     },
+    "TimeScope": {
+      "description": "What `insert_time` and `delete_time` move.",
+      "oneOf": [
+        {
+          "const": "voice",
+          "description": "Only the voice at the point: the staff's other voices stay where they are.",
+          "type": "string"
+        },
+        {
+          "const": "score",
+          "description": "Every voice of every staff, and their clef changes.",
+          "type": "string"
+        }
+      ]
+    },
     "TimeSignature": {
       "description": "A time signature. Only simple numerator/denominator meters for now.",
       "properties": {
@@ -1452,6 +1467,74 @@ expression: command_schema()
         "staff",
         "from",
         "count"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Insert time at a point: `count` times `value` of rests, pushing the music from\nthere on later and re-flowing it into the bars, so notes that come to cross a bar\nline become tied notes. Bars are added at the end of the score when the music\nneeds them; time signatures, keys and bar kinds stay with their bars. The point\nmay not be inside a note, chord, explicit rest or tuplet (inside a rest Playford\nfilled in is fine). Tuplets may not come to cross a bar line. Returns the IDs of\nadded measures.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/InsertPoint"
+        },
+        "command": {
+          "const": "insert_time",
+          "type": "string"
+        },
+        "count": {
+          "description": "How many of `value`. Defaults to 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/TimeScope",
+          "description": "`voice` (the default) moves only the voice at the point; `score` moves every\nstaff and voice."
+        },
+        "value": {
+          "$ref": "#/$defs/NoteValue"
+        }
+      },
+      "required": [
+        "command",
+        "at",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Delete `count` times `value` of time from a point, removing the music in it and\npulling the music after it earlier, re-flowed into the bars; the end of the score\nfills with rests. The deleted span must start and end where events start or end\n(inside rests Playford filled in is fine), and may not cut a tuplet.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/InsertPoint"
+        },
+        "command": {
+          "const": "delete_time",
+          "type": "string"
+        },
+        "count": {
+          "description": "How many of `value`. Defaults to 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/TimeScope",
+          "description": "`voice` (the default) or `score`, as for `insert_time`."
+        },
+        "value": {
+          "$ref": "#/$defs/NoteValue"
+        }
+      },
+      "required": [
+        "command",
+        "at",
+        "value"
       ],
       "type": "object"
     },

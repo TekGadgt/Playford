@@ -22,6 +22,7 @@ mod rebar;
 mod replace;
 mod resolve;
 mod slur;
+mod time;
 mod validate;
 mod values;
 
@@ -40,8 +41,8 @@ pub fn beat_offset(time: TimeSignature, beat: &str) -> Option<Fraction> {
 }
 pub use command::{
     BarItem, ClefChangeSpec, Command, CommandOutput, EventRef, EventSpec, InsertPoint, MeasureRef,
-    NoteRef, NoteSpec, PartRef, Position, SlurRegion, SlurSpec, StaffRef, Transaction, TupletRef,
-    TupletSpec, command_schema, transaction_schema,
+    NoteRef, NoteSpec, PartRef, Position, SlurRegion, SlurSpec, StaffRef, TimeScope, Transaction,
+    TupletRef, TupletSpec, command_schema, transaction_schema,
 };
 pub use describe::{
     DescribeOptions, EventDescription, MAX_LISTED_EVENTS, NoteDescription, PitchSpelling, Target,

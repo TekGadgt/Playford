@@ -940,6 +940,9 @@ mod tests {
         let six_eight = TimeSignature::new(6, 8);
         assert_eq!(beats_words(six_eight, Fraction::new(3, 8)), "1 beat");
         assert_eq!(beats_words(six_eight, Fraction::new(9, 16)), "1 1/2 beats");
-        assert_eq!(beats_words(TimeSignature::new(4, 4), Fraction::new(1, 8)), "1/2 beat");
+        assert_eq!(
+            beats_words(TimeSignature::new(4, 4), Fraction::new(1, 8)),
+            "1/2 beat"
+        );
     }
 }

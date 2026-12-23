@@ -105,6 +105,15 @@ pub enum Op {
     RemoveSlur {
         pick: usize,
     },
+    /// Insert or delete time at the start of a picked event, in its voice or in the
+    /// whole score.
+    ShiftTime {
+        pick: usize,
+        value: (usize, u8),
+        count: u32,
+        whole_score: bool,
+        delete: bool,
+    },
     Undo,
     Redo,
 }
@@ -153,6 +162,8 @@ pub fn op_strategy() -> impl Strategy<Value = Op> {
         5 => (any::<usize>(), any::<usize>(), any::<bool>(), 0u8..4)
             .prop_map(|(from, to, near, narrow)| Op::AddSlur { from, to, near, narrow }),
         1 => any::<usize>().prop_map(|pick| Op::RemoveSlur { pick }),
+        3 => (any::<usize>(), value_strategy(), 1u32..3, any::<bool>(), any::<bool>())
+            .prop_map(|(pick, value, count, whole_score, delete)| Op::ShiftTime { pick, value, count, whole_score, delete }),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
     ]
@@ -463,6 +474,19 @@ fn to_command(score: &Score, op: &Op) -> Option<Command> {
             slurs.sort();
             json!({"command": "remove_slur", "slur": pick(&slurs, *p)?})
         }
+        Op::ShiftTime {
+            pick: p,
+            value,
+            count,
+            whole_score,
+            delete,
+        } => json!({
+            "command": if *delete { "delete_time" } else { "insert_time" },
+            "at": {"event": pick(&events, *p)?},
+            "value": note_value(*value),
+            "count": count,
+            "scope": if *whole_score { "score" } else { "voice" },
+        }),
         Op::Tie { .. } | Op::Undo | Op::Redo => return None,
     };
     Some(serde_json::from_value(v).expect("generated command parses"))
