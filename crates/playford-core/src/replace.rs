@@ -283,11 +283,19 @@ pub(crate) fn replace_bars(
     let mut claimed_notes = claims.notes;
     let moved = claims.moved;
 
-    // Events moved here leave rests behind.
+    // Events moved here leave rests behind. Every moved event is taken out before
+    // any rests are regrouped, since regrouping may remove a rest that also moves.
     let mut moved_ids: Vec<EventId> = moved.keys().copied().collect();
     moved_ids.sort();
+    let mut left = Vec::new();
     for id in moved_ids {
-        vacate(score, ids, id)?;
+        left.push(vacate(score, ids, id)?);
+    }
+    let mut regrouped = HashSet::new();
+    for (loc, rest) in left {
+        if regrouped.insert((loc.staff, loc.measure, loc.voice)) {
+            crate::edit::normalize_around(score, ids, rest)?;
+        }
     }
 
     // Remove the old content.
@@ -485,19 +493,27 @@ pub(crate) fn replace_bars(
 }
 
 /// Takes an event out of its voice to be placed elsewhere, leaving a rest of its
-/// length (regrouped with the rests around it).
-fn vacate(score: &mut Score, ids: &mut IdAllocator, id: EventId) -> Result<(), CommandError> {
-    let loc = score.event_loc(id).expect("moved event is placed");
-    let ev = score.drop_event(id).expect("moved event exists");
+/// length. Returns where the rest is, to be regrouped once every moved event is out.
+fn vacate(
+    score: &mut Score,
+    ids: &mut IdAllocator,
+    id: EventId,
+) -> Result<(EventLoc, EventId), CommandError> {
+    let gone =
+        || CommandError::new(ErrorCode::NotFound, format!("the score has no event {id}")).at(id);
+    let loc = score.event_loc(id).ok_or_else(gone)?;
+    let at = score
+        .staff_measure(loc.staff, loc.measure)
+        .and_then(|sm| sm.voices.get(&loc.voice))
+        .and_then(|v| v.index_of(&id))
+        .ok_or_else(gone)?;
+    let ev = score.drop_event(id).ok_or_else(gone)?;
     let rest = crate::edit::rest(ids, ev.value);
     let rid = rest.id;
     let sm = score.staff_measure_mut(loc.staff, loc.measure);
-    let voice = sm
-        .voices
-        .get_mut(&loc.voice)
-        .expect("voice holds the event");
-    let at = voice.index_of(&id).expect("event is in its voice");
-    voice.set(at, rid);
+    if let Some(voice) = sm.voices.get_mut(&loc.voice) {
+        voice.set(at, rid);
+    }
     score.put_event(rest, loc);
-    crate::edit::normalize_around(score, ids, rid)
+    Ok((loc, rid))
 }

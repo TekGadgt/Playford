@@ -119,6 +119,41 @@ fn ids_from_elsewhere_move_and_unknown_ids_are_refused() {
 }
 
 #[test]
+fn a_note_and_the_rest_beside_it_move_together() {
+    let mut doc = doc_with(&["Flute"], 2);
+    let a = run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 2, "1"), "value": {"base": "quarter"}, "pitches": ["C5"]}),
+    );
+    let note = created(&a);
+    // Bar 2 is now C5:q r:q r:h; move the note and the quarter rest after it.
+    let bar2: Vec<u64> = doc
+        .score()
+        .voice(
+            doc.score().staves().next().unwrap().id,
+            doc.score().measure_id_at(1).unwrap(),
+            1,
+        )
+        .unwrap()
+        .iter()
+        .map(|e| e.raw())
+        .collect();
+    assert_eq!(bar2[0], note);
+    replace(
+        &mut doc,
+        "Flute",
+        1,
+        json!([[{"id": note, "value": {"base": "quarter"}, "notes": [{"pitch": "C5"}]},
+                {"id": bar2[1], "value": {"base": "quarter"}},
+                {"value": {"base": "half"}}]]),
+    )
+    .unwrap();
+    assert_eq!(voice_text(doc.score(), "Flute", 1, 1), "C5:q r:q r:h");
+    assert_eq!(voice_text(doc.score(), "Flute", 2, 1), "r:w");
+    assert!(validate(doc.score()).is_empty());
+}
+
+#[test]
 fn bars_must_add_up() {
     let mut doc = doc_with(&["Flute"], 2);
     let before = doc.score().clone();
