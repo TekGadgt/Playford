@@ -22,6 +22,8 @@ Commands:
   apply FILE           open a PTF chunk as a preview and print what it would change
   apply                the same, from the following lines up to a line with only `.`
   previews             list open previews
+  changes [N] [full] [concert]
+                       say in words what preview N (default: the latest) would change
   accept [N]           apply preview N (default: the latest); the others are discarded
   reject [N]           discard preview N (default: the latest)
   undo, redo           step back or forward
@@ -213,6 +215,24 @@ impl Session {
                     };
                     println!("{}: {}{stale}", p.id.0, report::safe(&p.label));
                 }
+            }
+            "changes" => {
+                let mut opts = playford_core::DescribeOptions::default();
+                let mut which = "";
+                for word in arg.split_whitespace() {
+                    match word {
+                        "full" => opts.verbosity = playford_core::Verbosity::Full,
+                        "brief" => opts.verbosity = playford_core::Verbosity::Brief,
+                        "concert" => opts.pitch = playford_core::PitchSpelling::Concert,
+                        "written" => opts.pitch = playford_core::PitchSpelling::Written,
+                        n => which = n,
+                    }
+                }
+                let id = self.pick_preview(which)?;
+                let p = self.doc.get_preview(id).expect("picked");
+                let d = self.doc.diff_preview(id).expect("picked");
+                let text = playford_core::describe_diff(self.doc.score(), &p.score, &d, opts);
+                println!("{}", report::safe(&text));
             }
             "accept" | "reject" => {
                 let id = self.pick_preview(arg)?;

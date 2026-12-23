@@ -499,7 +499,7 @@ pub fn pitch_words(p: SpelledPitch) -> String {
     format!("{}{acc} {}", p.step.letter(), p.octave)
 }
 
-fn tuplet_name(actual: u8, normal: u8) -> String {
+pub(crate) fn tuplet_name(actual: u8, normal: u8) -> String {
     let name = match (actual, normal) {
         (2, 3) => "duplet",
         (3, 2) => "triplet",
@@ -927,7 +927,7 @@ fn describe_caret(
     }
 }
 
-fn capitalize(s: &str) -> String {
+pub(crate) fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),

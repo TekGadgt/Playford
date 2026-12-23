@@ -8,6 +8,7 @@ mod build;
 mod clef;
 mod command;
 mod describe;
+mod describe_diff;
 mod diff;
 mod document;
 mod edit;
@@ -50,6 +51,7 @@ pub use describe::{
     TupletDescription, Verbosity, accidentals_words, clef_words, describe, describe_event,
     key_words, pitch_words, tempo_words, time_words,
 };
+pub use describe_diff::describe_diff;
 pub use diff::{
     Change, ClefInfo, EventInfo, MeasureInfo, NoteInfo, PartInfo, ScoreDiff, SlurEndInfo, SlurInfo,
     diff, diff_schema,

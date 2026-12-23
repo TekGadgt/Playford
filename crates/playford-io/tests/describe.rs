@@ -262,3 +262,50 @@ fn the_caret_crosses_bar_lines() {
     assert_eq!(end.event(s), None);
     assert_eq!(end.advance(s, Fraction::new(1, 128)), None);
 }
+
+#[test]
+fn changes_are_said_in_words() {
+    let doc = load();
+    let mut after = doc.clone();
+    let chunk = ptf::chunk(
+        doc.score(),
+        "part cl \"Clarinet in B flat\"\nglobal 1: | tempo 4=72 |\ncl 1: | [3:2/4 F5:4 G5:4 A5:4] F5:4 |\n",
+    )
+    .unwrap();
+    after.apply(&chunk.transaction).unwrap();
+    let d = diff(doc.score(), after.score());
+    let brief = describe_diff(doc.score(), after.score(), &d, DescribeOptions::default());
+    assert_eq!(
+        brief,
+        "This adds 4 notes and removes 1 note in bar 1 of Clarinet in B flat, \
+         changes the tempo at bar 1 and adds a tuplet."
+    );
+    let full = describe_diff(
+        doc.score(),
+        after.score(),
+        &d,
+        DescribeOptions {
+            verbosity: Verbosity::Full,
+            ..DescribeOptions::default()
+        },
+    );
+    // Written pitch for the clarinet by default, and the tuplet placed where it starts.
+    for want in [
+        "Bar 1: tempo quarter = 72.",
+        "Bar 1, beat 1, Clarinet in B flat: removes G 5, dotted half.",
+        "Bar 1, beat 1, Clarinet in B flat: adds a triplet of quarters.",
+        "Bar 1, beat 1, Clarinet in B flat: adds G 5, triplet quarter.",
+        "Bar 1, beat 3, Clarinet in B flat: adds G 5, quarter.",
+    ] {
+        assert!(full.contains(want), "{want:?} in {full}");
+    }
+    assert_eq!(
+        describe_diff(
+            doc.score(),
+            doc.score(),
+            &diff(doc.score(), doc.score()),
+            DescribeOptions::default()
+        ),
+        "No changes."
+    );
+}

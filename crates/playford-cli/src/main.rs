@@ -173,6 +173,16 @@ struct Output {
     /// Print the changes as JSON (the semantic diff) instead of text.
     #[arg(long)]
     json: bool,
+    /// Say what changes in words, briefly or in full (for screen readers), instead of
+    /// one line per change.
+    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "brief", value_name = "HOW")]
+    words: Option<Words>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Words {
+    Brief,
+    Full,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -374,6 +384,16 @@ fn finish(path: &str, before: &Score, doc: &Document, out: &Output) -> Result<()
             "{}",
             serde_json::to_string_pretty(&d).expect("diff serializes")
         );
+    } else if let Some(words) = out.words {
+        let opts = playford_core::DescribeOptions {
+            verbosity: match words {
+                Words::Brief => playford_core::Verbosity::Brief,
+                Words::Full => playford_core::Verbosity::Full,
+            },
+            ..Default::default()
+        };
+        let text = playford_core::describe_diff(before, doc.score(), &d, opts);
+        println!("{}", report::safe(&text));
     } else {
         println!("{}", report::diff_text(before, doc.score(), &d));
     }

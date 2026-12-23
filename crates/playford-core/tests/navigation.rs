@@ -187,4 +187,50 @@ proptest! {
         }
         check(doc.score())?;
     }
+
+    /// Every change, and every change from the empty score to the result, can be said in
+    /// words, briefly and in full, and the full version says more.
+    #[test]
+    fn every_change_can_be_described(ops in prop::collection::vec(op_strategy(), 1..40)) {
+        let mut doc = start();
+        let first = doc.score().clone();
+        for op in &ops {
+            let before = doc.score().clone();
+            if let Some(tx) = to_transaction(doc.score(), op)
+                && doc.apply(&tx).is_ok()
+            {
+                say_both(&before, doc.score())?;
+            }
+        }
+        say_both(&first, doc.score())?;
+    }
+}
+
+fn say_both(before: &Score, after: &Score) -> Result<(), TestCaseError> {
+    let d = diff(before, after);
+    let brief = describe_diff(before, after, &d, DescribeOptions::default());
+    let full = describe_diff(
+        before,
+        after,
+        &d,
+        DescribeOptions {
+            verbosity: Verbosity::Full,
+            pitch: PitchSpelling::Concert,
+        },
+    );
+    if d.is_empty() {
+        prop_assert_eq!(&brief, "No changes.");
+    } else {
+        prop_assert!(
+            brief.starts_with("This ") && brief.ends_with('.'),
+            "{}",
+            brief
+        );
+        prop_assert!(
+            full.starts_with(&brief) && full.len() > brief.len(),
+            "{}",
+            full
+        );
+    }
+    Ok(())
 }

@@ -339,6 +339,43 @@ fn shell_previews_chunks_until_accepted() {
 }
 
 #[test]
+fn changes_are_said_in_words() {
+    let d = dir();
+    new_song(&d);
+    std::fs::write(
+        d.join("cmd.json"),
+        r#"{"command":"write_event","at":{"position":{"part":{"name":"Flute"},"measure":1}},"value":{"base":"half"},"pitches":["D5"]}"#,
+    )
+    .unwrap();
+    let out = ok(&["run", "song.ptf", "cmd.json", "--dry-run", "--words"], &d);
+    assert_eq!(out, "This adds 1 note in bar 1 of Flute.\n");
+    let out = ok(
+        &[
+            "run",
+            "song.ptf",
+            "cmd.json",
+            "--dry-run",
+            "--words",
+            "full",
+        ],
+        &d,
+    );
+    assert_eq!(
+        out,
+        "This adds 1 note in bar 1 of Flute. Bar 1, beat 1, Flute: adds D 5, half.\n"
+    );
+    let script = "apply\npart flute \"Flute\"\nflute 2: | G5:2. |\n.\nchanges full\n";
+    let (good, out, err) = shell(script, &d);
+    assert!(good, "{err}");
+    assert!(
+        out.contains(
+            "This adds 1 note in bar 2 of Flute. Bar 2, beat 1, Flute: adds G 5, dotted half."
+        ),
+        "{out}"
+    );
+}
+
+#[test]
 fn shell_reports_errors_and_keeps_going() {
     let d = dir();
     new_song(&d);
