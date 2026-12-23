@@ -115,6 +115,28 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Analyze a score: its key and key regions, the chord at each change, and
+    /// voice-leading and range checks. Pitches are concert pitch.
+    Analyze {
+        /// The score. Not needed with --rules.
+        #[arg(required_unless_present = "rules")]
+        path: Option<String>,
+        /// Bars to analyze, as bar numbers: 5 or 5-12.
+        #[arg(long)]
+        bars: Option<String>,
+        /// Turn a check off, by its name (see --rules). Repeat for more.
+        #[arg(long = "off", value_name = "RULE")]
+        off: Vec<String>,
+        /// List every slice (each change in what sounds), not just the chords.
+        #[arg(long)]
+        slices: bool,
+        /// Print JSON, with every slice and the IDs of every note.
+        #[arg(long)]
+        json: bool,
+        /// List the checks and what each one looks for.
+        #[arg(long)]
+        rules: bool,
+    },
     /// Write a score as MusicXML 4.0, for other notation programs, or as a MIDI file.
     Export {
         path: String,
@@ -599,6 +621,47 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                 "{}",
                 report::safe_lines(&look::describe_cmd(score, ask, opts)?)
             );
+            Ok(())
+        }
+        Cmd::Analyze {
+            path,
+            bars,
+            off,
+            slices,
+            json,
+            rules,
+        } => {
+            use playford_theory::{Rule, Rules};
+            if rules {
+                for r in Rule::ALL {
+                    println!("{:<26} {}", r.id(), r.description());
+                }
+                return Ok(());
+            }
+            let doc = files::load(path.as_deref().expect("clap requires a path"))?;
+            let score = doc.score();
+            let mut opts = playford_theory::Options {
+                bars: bars.map(|b| bar_range(score, &b)).transpose()?,
+                rules: Rules::all(),
+                ..Default::default()
+            };
+            for name in &off {
+                let rule = Rule::from_id(name).ok_or_else(|| {
+                    Failure(format!(
+                        "--off {name:?}: no such check (playford analyze --rules lists them)"
+                    ))
+                })?;
+                opts.rules.turn_off(rule);
+            }
+            let analysis = playford_theory::analyze(score, &opts);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&analysis).expect("analysis serializes")
+                );
+            } else {
+                print!("{}", report::safe_lines(&analysis.text(slices)));
+            }
             Ok(())
         }
         Cmd::Shell { .. } => unreachable!("handled in main"),

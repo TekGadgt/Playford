@@ -148,6 +148,44 @@ fn export_writes_midi_by_extension_or_format() {
 }
 
 #[test]
+fn analyze_names_keys_and_chords_and_runs_checks() {
+    let d = dir();
+    std::fs::write(
+        d.join("duet.ptf"),
+        "ptf 1\npart v \"Violin\" clefs treble\npart c \"Cello\" clefs bass\n\
+         global 1-2: | key G major | |\n\
+         v 1-2: | B4:2 D5:2 | G5:1 |\n\
+         c 1-2: | G2:2 D3:2 | G2:1 |\n",
+    )
+    .unwrap();
+    let out = ok(&["analyze", "duet.ptf"], &d);
+    assert!(out.contains("Key: G major"), "{out}");
+    assert!(out.contains("bar 1 beat 1     G          I"), "{out}");
+    assert!(out.contains("[parallel_octaves]"), "{out}");
+    assert!(out.contains("into an octave"), "{out}");
+    let quiet = ok(
+        &[
+            "analyze",
+            "duet.ptf",
+            "--off",
+            "parallel_octaves",
+            "--off",
+            "direct_fifths_octaves",
+        ],
+        &d,
+    );
+    assert!(quiet.contains("Checks: nothing found."), "{quiet}");
+    let json: serde_json::Value =
+        serde_json::from_str(&ok(&["analyze", "duet.ptf", "--json", "--bars", "2"], &d)).unwrap();
+    assert_eq!(json["bars"], serde_json::json!([2, 2]));
+    assert_eq!(json["slices"][0]["notes"][0]["pitch"], "G2");
+    let rules = ok(&["analyze", "--rules"], &d);
+    assert!(rules.contains("voice_crossing"), "{rules}");
+    let err = fails(&["analyze", "duet.ptf", "--off", "fifths"], &d);
+    assert!(err.contains("no such check"), "{err}");
+}
+
+#[test]
 fn run_saves_and_reports_changes() {
     let d = dir();
     new_song(&d);

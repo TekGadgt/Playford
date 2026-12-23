@@ -462,6 +462,8 @@ name = "playford-theory"
 version = "0.1.0"
 dependencies = [
  "playford-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

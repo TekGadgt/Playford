@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4c08473d87a036e430bb329de9dad1a6860876cc9538de1b461547760a3924e6 # shrinks to ops = [RemoveMeasures { at: 0, count: 1 }, RemoveMeasures { at: 0, count: 1 }, RemoveMeasures { at: 0, count: 1 }]

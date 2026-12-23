@@ -1,1 +1,23 @@
-//! Music theory engine (milestone 2). See docs/DESIGN.md §6.
+//! Music theory engine (DESIGN §6). Deterministic, with no AI: it works out the facts
+//! (what sounds when, which chords those notes can be, which keys fit, what breaks the
+//! part-writing rules) so that models and people can do the interpreting.
+//!
+//! - [`slice`]: the notes sounding across every staff, change by change, with IDs.
+//! - [`chord`]: ranked chord readings of a slice, with symbols and Roman numerals.
+//! - [`key`]: key estimates for a passage, and key regions bar by bar.
+//! - [`check`]: voice-leading and range checks, each of which can be turned off.
+//! - [`analysis`]: all of it for some bars, as JSON or text.
+
+pub mod analysis;
+pub mod check;
+pub mod chord;
+pub mod key;
+pub mod name;
+pub mod slice;
+
+pub use analysis::{Analysis, Options, analyze};
+pub use check::{Issue, Rule, Rules, Severity};
+pub use chord::{Quality, Reading, identify};
+pub use key::{Key, KeyEstimate, Region};
+pub use name::{Distance, Interval, PitchName};
+pub use slice::{Bars, Line, Slice, Sounding, slices};
