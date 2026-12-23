@@ -3,6 +3,7 @@
 //! or to `--output`.
 
 mod files;
+mod look;
 mod report;
 mod shell;
 
@@ -88,6 +89,32 @@ enum Cmd {
     },
     /// Check that a score loads and is valid.
     Check { path: String },
+    /// Describe a score in words: the whole score, some bars, an event or a note.
+    /// Transposing parts are given at written pitch unless --concert is given.
+    Describe {
+        path: String,
+        /// Bars to describe, as bar numbers: 5 or 5-12.
+        #[arg(long)]
+        bars: Option<String>,
+        /// Parts to describe, by name (all bars if --bars is not given). Repeat for more.
+        #[arg(long = "part", value_name = "NAME")]
+        parts: Vec<String>,
+        /// An event, by ID as `show --ids full` prints it (e12).
+        #[arg(long, conflicts_with_all = ["bars", "parts", "note"])]
+        event: Option<String>,
+        /// A note, by ID (n12).
+        #[arg(long, conflicts_with_all = ["bars", "parts"])]
+        note: Option<String>,
+        /// Say everything: list every event of a range of bars, not just counts.
+        #[arg(long)]
+        full: bool,
+        /// Give concert pitch for transposing parts.
+        #[arg(long)]
+        concert: bool,
+        /// Print JSON: an event's description taken apart, or {"text": ...}.
+        #[arg(long)]
+        json: bool,
+    },
     /// Write a score as MusicXML 4.0, for other notation programs.
     Export {
         path: String,
@@ -436,6 +463,43 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                 staves,
                 s.measure_count(),
                 s.event_count()
+            );
+            Ok(())
+        }
+        Cmd::Describe {
+            path,
+            bars,
+            parts,
+            event,
+            note,
+            full,
+            concert,
+            json,
+        } => {
+            let doc = files::load(&path)?;
+            let score = doc.score();
+            let opts = playford_core::DescribeOptions {
+                verbosity: if full {
+                    playford_core::Verbosity::Full
+                } else {
+                    playford_core::Verbosity::Brief
+                },
+                pitch: if concert {
+                    playford_core::PitchSpelling::Concert
+                } else {
+                    playford_core::PitchSpelling::Written
+                },
+            };
+            let ask = look::Ask {
+                bars: bars.map(|b| bar_range(score, &b)).transpose()?,
+                parts: part_ids(score, &parts)?,
+                event,
+                note,
+                json,
+            };
+            println!(
+                "{}",
+                report::safe_lines(&look::describe_cmd(score, ask, opts)?)
             );
             Ok(())
         }

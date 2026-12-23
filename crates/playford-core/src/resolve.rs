@@ -115,7 +115,7 @@ pub(crate) fn check_voice(voice: u8) -> Result<u8, CommandError> {
 }
 
 /// Parses a beat such as "3", "2.5", "2 1/3" or "2+1/3" into a number of beats from 1.
-fn parse_beat(s: &str) -> Option<Fraction> {
+pub(crate) fn parse_beat(s: &str) -> Option<Fraction> {
     let t = s.trim();
     let (whole, frac) = match t.split_once([' ', '+']) {
         Some((w, f)) => (w.trim(), Some(f.trim())),

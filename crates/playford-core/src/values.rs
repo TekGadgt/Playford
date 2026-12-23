@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::fraction::Fraction;
+use crate::pitch::{SpelledPitch, Step};
 
 /// The undotted written value of a note or rest.
 #[derive(
@@ -240,6 +241,37 @@ pub struct Transposition {
     pub diatonic: i8,
     /// Change in semitones.
     pub chromatic: i8,
+}
+
+impl Transposition {
+    /// The written pitch of a concert pitch in a part with this transposition.
+    pub fn written(self, p: SpelledPitch) -> SpelledPitch {
+        if self == Transposition::default() {
+            return p;
+        }
+        let diatonic = p.diatonic_index() + self.diatonic as i32;
+        let step = Step::ALL[diatonic.rem_euclid(7) as usize];
+        let octave = diatonic.div_euclid(7);
+        let natural = (octave + 1) * 12 + step.semitones();
+        let alter = p.midi() + self.chromatic as i32 - natural;
+        SpelledPitch {
+            step,
+            alter: alter.clamp(i8::MIN as i32, i8::MAX as i32) as i8,
+            octave: octave.clamp(i8::MIN as i32, i8::MAX as i32) as i8,
+        }
+    }
+
+    /// The written key of a concert key. Each semitone moves seven fifths and each
+    /// staff step twelve back, so an interval of `d` steps and `c` semitones moves
+    /// `7c - 12d` fifths (a major second, 1 and 2, is two sharps). Keys beyond seven
+    /// sharps or flats come out as they are (at most 14 either way).
+    pub fn written_key(self, k: KeySignature) -> KeySignature {
+        let shift = 7 * self.chromatic as i32 - 12 * self.diatonic as i32;
+        KeySignature {
+            fifths: (k.fifths as i32 + shift).clamp(-14, 14) as i8,
+            mode: k.mode,
+        }
+    }
 }
 
 /// What length a measure must have (DESIGN §3.5).

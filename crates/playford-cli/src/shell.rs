@@ -8,6 +8,7 @@ use playford_core::{Document, PreviewId, Score, Transaction, diff, validate};
 use playford_io::ptf::{self, IdMode, WriteOptions};
 
 use crate::files::{self, Failure};
+use crate::look;
 use crate::report;
 
 const HELP: &str = "\
@@ -29,7 +30,9 @@ Commands:
   save [FILE]          save (to FILE, which becomes the file being edited)
   export [FILE]        write the score as MusicXML (default: its name, .musicxml)
   quit                 leave; asks again if there are unsaved changes
-  help                 this list";
+  help                 this list
+
+{nav}";
 
 pub struct Session {
     path: String,
@@ -37,6 +40,7 @@ pub struct Session {
     saved_version: u64,
     ids: IdMode,
     quit_warned: bool,
+    focus: look::Focus,
 }
 
 /// Where the session reads lines from: blocks after `run` and `apply` come from the same
@@ -83,6 +87,7 @@ impl Session {
             doc,
             ids: IdMode::None,
             quit_warned: false,
+            focus: look::Focus::new(),
         })
     }
 
@@ -136,6 +141,10 @@ impl Session {
         if verb != "quit" && verb != "exit" {
             self.quit_warned = false;
         }
+        if let Some(said) = self.focus.step(self.doc.score(), verb, arg) {
+            println!("{}", said?);
+            return Ok(Flow::Continue);
+        }
         match verb {
             "help" | "?" => {
                 let ids = match self.ids {
@@ -143,7 +152,10 @@ impl Session {
                     IdMode::Edit => "edit",
                     IdMode::Full => "full",
                 };
-                println!("{}", HELP.replace("{ids}", ids));
+                println!(
+                    "{}",
+                    HELP.replace("{ids}", ids).replace("{nav}", look::NAV_HELP)
+                );
             }
             "show" => self.show(arg)?,
             "ids" => {

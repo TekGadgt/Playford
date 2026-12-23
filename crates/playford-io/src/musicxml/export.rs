@@ -734,31 +734,11 @@ fn flags(value: NoteValue) -> u8 {
 
 /// The written pitch of a concert pitch: written = concert + the transposition.
 pub(super) fn written_pitch(p: SpelledPitch, t: Transposition) -> SpelledPitch {
-    if t == Transposition::default() {
-        return p;
-    }
-    let diatonic = p.diatonic_index() + t.diatonic as i32;
-    let step = Step::ALL[diatonic.rem_euclid(7) as usize];
-    let octave = diatonic.div_euclid(7);
-    let natural = (octave + 1) * 12 + step.semitones();
-    let alter = p.midi() + t.chromatic as i32 - natural;
-    SpelledPitch {
-        step,
-        alter: alter.clamp(i8::MIN as i32, i8::MAX as i32) as i8,
-        octave: octave.clamp(i8::MIN as i32, i8::MAX as i32) as i8,
-    }
+    t.written(p)
 }
 
-/// The written key of a concert key. Each semitone moves seven fifths and each staff
-/// step twelve back, so an interval of `d` steps and `c` semitones moves `7c - 12d`
-/// fifths (a major second, 1 and 2, is two sharps). Keys beyond seven sharps or flats
-/// are written as they come; respelling them is left to the reader for now.
 pub(super) fn written_key(k: KeySignature, t: Transposition) -> KeySignature {
-    let shift = 7 * t.chromatic as i32 - 12 * t.diatonic as i32;
-    KeySignature {
-        fifths: (k.fifths as i32 + shift).clamp(-14, 14) as i8,
-        mode: k.mode,
-    }
+    t.written_key(k)
 }
 
 /// The alteration a key gives a step: sharps are added in the order F C G D A E B,

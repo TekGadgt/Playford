@@ -385,3 +385,107 @@ fn import_reads_musicxml_and_lists_what_it_cannot_keep() {
     let err = fails(&["import", "x.mxl"], &d);
     assert!(err.contains("compressed MusicXML"), "{err}");
 }
+
+#[test]
+fn describe_says_the_score_bars_and_events_in_words() {
+    let d = dir();
+    new_song(&d);
+    let run = r#"{"command":"write_event","at":{"position":{"part":{"name":"Flute"},"measure":1}},"value":{"base":"half"},"pitches":["F#5"]}"#;
+    std::fs::write(d.join("cmd.json"), run).unwrap();
+    ok(&["run", "song.ptf", "cmd.json"], &d);
+    let score = ok(&["describe", "song.ptf"], &d);
+    assert_eq!(
+        score.trim(),
+        "Untitled score. 2 parts: Flute; Piano, 2 staves. 2 bars. 3 4 time, key G major."
+    );
+    let bar = ok(
+        &["describe", "song.ptf", "--bars", "1", "--part", "Flute"],
+        &d,
+    );
+    assert_eq!(
+        bar.trim(),
+        "Bar 1, 3 4 time, key G major. Flute: F sharp 5, half; quarter rest."
+    );
+    let ids = ok(
+        &["show", "song.ptf", "--ids", "full", "--part", "Flute"],
+        &d,
+    );
+    let event = ids.split("@e").nth(1).unwrap();
+    let event: String = event.chars().take_while(char::is_ascii_digit).collect();
+    let said = ok(
+        &[
+            "describe",
+            "song.ptf",
+            "--event",
+            &format!("e{event}"),
+            "--full",
+        ],
+        &d,
+    );
+    assert_eq!(
+        said.trim(),
+        "Bar 1, beat 1, Flute: 3 4 time, key G major, F sharp 5, half"
+    );
+    let json = ok(&["describe", "song.ptf", "--event", &event, "--json"], &d);
+    assert!(json.contains("\"words\": \"F sharp 5\""), "{json}");
+    let err = fails(&["describe", "song.ptf", "--event", "e9999"], &d);
+    assert!(err.contains("event e9999 does not exist"), "{err}");
+}
+
+#[test]
+fn shell_moves_through_the_score_and_follows_edits() {
+    let d = dir();
+    new_song(&d);
+    let script = r#"
+run {"command":"write_event","at":{"position":{"part":{"name":"Flute"},"measure":1}},"value":{"base":"quarter"},"pitches":["D5"]}
+where
+next
+next
+down
+down
+up
+up
+up
+next bar
+go 2 3
+run {"command":"delete_event","event":{"position":{"part":{"name":"Flute"},"measure":1}}}
+first
+where
+run {"command":"write_event","at":{"position":{"part":{"name":"Flute"},"measure":1}},"value":{"base":"half"},"pitches":["G5"]}
+where
+next sideways
+"#;
+    let (ok, out, err) = shell(script, &d);
+    assert!(!ok, "the last line is a mistake");
+    let said: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(
+        said,
+        [
+            "Bar 1, beat 1, Flute: 3 4 time, key G major, D 5, quarter",
+            "quarter rest",
+            // The very next event: no beat.
+            "quarter rest",
+            // Its start is not where the flute was: the beat is said.
+            "dotted half rest, Piano, staff 1, beat 1",
+            "dotted half rest, staff 2",
+            "dotted half rest, staff 1",
+            // Up from the piano's top staff is the flute, at the same moment.
+            "D 5, quarter, Flute",
+            "this is the top staff",
+            "dotted half rest, bar 2",
+            // Beat 3 of bar 2 is inside the same rest.
+            "dotted half rest",
+            "Flute, bar 1, beat 1: removed D5 quarter",
+            "dotted half rest, bar 1, 3 4 time, key G major",
+            "Bar 1, beat 1, Flute: 3 4 time, key G major, dotted half rest",
+            // The rest the focus was on is gone; it finds what is there now.
+            "Flute, bar 1, beat 1: added G5 half",
+            "Bar 1, beat 1, Flute: 3 4 time, key G major, G 5, half",
+        ],
+        "{out}"
+    );
+    assert!(
+        err.contains("next takes nothing, bar, part or voice"),
+        "{err}"
+    );
+}

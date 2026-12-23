@@ -7,6 +7,7 @@
 mod build;
 mod clef;
 mod command;
+mod describe;
 mod diff;
 mod document;
 mod edit;
@@ -15,6 +16,7 @@ mod exec;
 mod fraction;
 mod ids;
 mod model;
+mod navigate;
 mod pitch;
 mod rebar;
 mod replace;
@@ -29,10 +31,22 @@ pub use build::ScoreBuilder;
 pub fn beat_text(time: TimeSignature, offset: Fraction) -> String {
     resolve::format_beat_in(time, offset)
 }
+/// The offset in a bar of `time` of a beat written as commands take it ("3", "2.5",
+/// "2 1/2"), counting from 1, or `None` if it is not a beat. It is not checked against
+/// the bar's length.
+pub fn beat_offset(time: TimeSignature, beat: &str) -> Option<Fraction> {
+    let beats = resolve::parse_beat(beat)?;
+    (beats >= Fraction::ONE).then(|| (beats - Fraction::ONE) * time.beat_length())
+}
 pub use command::{
     BarItem, ClefChangeSpec, Command, CommandOutput, EventRef, EventSpec, InsertPoint, MeasureRef,
     NoteRef, NoteSpec, PartRef, Position, SlurRegion, SlurSpec, StaffRef, Transaction, TupletRef,
     TupletSpec, command_schema, transaction_schema,
+};
+pub use describe::{
+    DescribeOptions, EventDescription, MAX_LISTED_EVENTS, NoteDescription, PitchSpelling, Target,
+    TupletDescription, Verbosity, accidentals_words, clef_words, describe, describe_event,
+    key_words, pitch_words, time_words,
 };
 pub use diff::{
     Change, ClefInfo, EventInfo, MeasureInfo, NoteInfo, PartInfo, ScoreDiff, SlurEndInfo, SlurInfo,
@@ -62,6 +76,7 @@ pub use model::{
     MAX_STAFF_MEASURES, MAX_TEXT_LEN, MAX_VOICES, Measure, Metadata, Note, Part, Score, Slur,
     SlurEnd, Staff, StaffMeasure, Tuplet, text_problem,
 };
+pub use navigate::{Caret, Move, navigate};
 pub use pitch::{ParsePitchError, SpelledPitch, Step};
 pub use validate::{Violation, validate};
 pub use values::{
