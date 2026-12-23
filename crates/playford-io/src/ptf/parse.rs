@@ -1039,7 +1039,8 @@ pub(crate) fn clef_from_name(w: &str) -> Option<Clef> {
     })
 }
 
-pub(crate) fn clef_name(c: Clef) -> &'static str {
+/// The PTF word for a clef, as in `clefs treble bass`.
+pub fn clef_name(c: Clef) -> &'static str {
     match c {
         Clef::Treble => "treble",
         Clef::Bass => "bass",

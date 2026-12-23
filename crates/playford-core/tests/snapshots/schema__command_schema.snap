@@ -885,6 +885,7 @@ expression: command_schema()
           "type": "string"
         },
         "instrument": {
+          "description": "The instrument, as free text. An ID or name from the instrument table\n(`playford instruments`), such as \"clarinet-bb\" or \"Clarinet in Bb\", gives\nthe part that instrument's range data, and its staves and transposition\nwhen those are left out.",
           "type": [
             "string",
             "null"
@@ -895,7 +896,7 @@ expression: command_schema()
           "type": "string"
         },
         "staves": {
-          "description": "One clef per staff, top to bottom. Defaults to a single treble staff.",
+          "description": "One clef per staff, top to bottom. Defaults to the instrument's staves, or a\nsingle treble staff.",
           "items": {
             "$ref": "#/$defs/Clef"
           },
@@ -913,7 +914,7 @@ expression: command_schema()
               "type": "null"
             }
           ],
-          "description": "Written pitch relative to concert pitch, for transposing instruments."
+          "description": "Written pitch relative to concert pitch, for transposing instruments.\nDefaults to the instrument's transposition, or none."
         }
       },
       "required": [

@@ -244,7 +244,13 @@ fn add_part(
         .at(p.id)
         .hint("part names must be unique; try adding a number, e.g. \"Violin II\""));
     }
-    let clefs = staves.clone().unwrap_or_else(|| vec![Clef::Treble]);
+    // A recognized instrument supplies the staves and transposition left out.
+    let known = instrument.as_deref().and_then(crate::instrument::find);
+    let clefs = staves
+        .clone()
+        .or_else(|| known.map(|i| i.clefs.to_vec()))
+        .unwrap_or_else(|| vec![Clef::Treble]);
+    let transposition = transposition.or_else(|| known.map(|i| i.transposition));
     if clefs.is_empty() || clefs.len() > 4 {
         return Err(CommandError::invalid("a part needs 1 to 4 staves"));
     }

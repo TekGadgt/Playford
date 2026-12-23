@@ -47,6 +47,7 @@ pno.2 0-3: | r:4 | G3:2. | R | R |
     - A slur goes from an earlier note or chord to a later one in the same part; a rest cannot carry a mark, and no two slurs join the same ends.
 12. **Voices other than 1 may be absent** from a bar. In a line for voice 2 or higher, an empty bar (`| |`) means the voice is not used there; `R` means it is used and rests for the whole bar. Voice 1 is always present.
 13. **Native files** are PTF with full IDs. Loading one checks the whole score with the validator; filler rests are regrouped the way Playford groups them, so hand-written files need not get rest grouping exactly right.
+14. **Parts** are declared once: `part cl "Clarinet" instrument "clarinet-bb" clefs treble transpose 1/2`. The instrument is free text; an ID, name or alias from Playford's instrument table (`playford instruments`) gives the part that instrument's ranges for checks and generation, and a part with no recognized instrument is matched by its name ("Violin II" is a violin). A document states its clefs and transposition; they are not taken from the table.
 
 ## Grammar
 

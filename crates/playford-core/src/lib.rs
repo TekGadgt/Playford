@@ -15,6 +15,7 @@ mod error;
 mod exec;
 mod fraction;
 mod ids;
+pub mod instrument;
 mod model;
 mod navigate;
 mod pitch;
@@ -72,6 +73,7 @@ pub fn filler_rests(
 pub use error::{CommandError, ErrorCode};
 pub use fraction::{Fraction, ParseFractionError};
 pub use ids::{AnyId, EventId, IdAllocator, MeasureId, NoteId, PartId, SlurId, StaffId, TupletId};
+pub use instrument::{Family, Instrument};
 pub use model::{
     DEFAULT_KEY, DEFAULT_TIME, Event, EventKind, EventLoc, MAX_EVENTS, MAX_MEASURES, MAX_PARTS,
     MAX_STAFF_MEASURES, MAX_TEXT_LEN, MAX_VOICES, Measure, Metadata, Note, Part, Score, Slur,

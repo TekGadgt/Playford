@@ -18,6 +18,54 @@ fn new_parts_and_measures_are_full_of_rests() {
 }
 
 #[test]
+fn known_instruments_supply_staves_and_transposition() {
+    let mut doc = doc_with(&["Flute"], 1);
+    run(
+        &mut doc,
+        json!({"command": "add_part", "name": "Clarinet", "instrument": "Clarinet in B-flat"}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "add_part", "name": "Keys", "instrument": "piano"}),
+    );
+    // What is given wins over the table.
+    run(
+        &mut doc,
+        json!({"command": "add_part", "name": "Horn", "instrument": "horn", "staves": ["bass"],
+               "transposition": {"diatonic": 0, "chromatic": 0}}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "add_part", "name": "Theremin", "instrument": "theremin"}),
+    );
+    let s = doc.score();
+    let part = |name: &str| s.parts().find(|p| p.name == name).unwrap();
+    let clefs = |name: &str| -> Vec<Clef> {
+        part(name)
+            .staves
+            .iter()
+            .map(|id| s.staff(*id).unwrap().clef)
+            .collect()
+    };
+    let clarinet = part("Clarinet");
+    assert_eq!(clarinet.instrument.as_deref(), Some("Clarinet in B-flat"));
+    assert_eq!(
+        clarinet.transposition,
+        Transposition {
+            diatonic: 1,
+            chromatic: 2
+        }
+    );
+    assert_eq!(instrument::for_part(clarinet).unwrap().id, "clarinet-bb");
+    assert_eq!(clefs("Keys"), [Clef::Treble, Clef::Bass]);
+    assert_eq!(clefs("Horn"), [Clef::Bass]);
+    assert_eq!(part("Horn").transposition, Transposition::default());
+    assert_eq!(clefs("Theremin"), [Clef::Treble]);
+    assert!(instrument::for_part(part("Theremin")).is_none());
+    assert!(validate(s).is_empty());
+}
+
+#[test]
 fn writing_a_note_replaces_part_of_a_rest() {
     let mut doc = doc_with(&["Flute"], 1);
     run(

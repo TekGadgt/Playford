@@ -91,6 +91,45 @@ fn new_show_and_check() {
 }
 
 #[test]
+fn new_parts_named_for_instruments_get_their_staves() {
+    let d = dir();
+    ok(
+        &[
+            "new",
+            "band.ptf",
+            "--part",
+            "Clarinet in Bb",
+            "--part",
+            "Piano",
+            "--part",
+            "Horn 2:bass",
+        ],
+        &d,
+    );
+    let shown = ok(&["show", "band.ptf"], &d);
+    assert!(
+        shown.contains(r#"part clarinet_in_bb "Clarinet in Bb" instrument "clarinet-bb" clefs treble transpose 1/2"#),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(r#"instrument "piano" clefs treble bass"#),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(r#"instrument "horn" clefs bass transpose 4/7"#),
+        "{shown}"
+    );
+    let listed = ok(&["instruments"], &d);
+    assert!(
+        listed.contains("clarinet-bb      Clarinet in B♭       D3-Bb6"),
+        "{listed}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&ok(&["instruments", "--json"], &d)).unwrap();
+    assert_eq!(json[0]["id"], "piccolo");
+}
+
+#[test]
 fn run_saves_and_reports_changes() {
     let d = dir();
     new_song(&d);

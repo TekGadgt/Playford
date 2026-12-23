@@ -19,7 +19,7 @@ use std::fmt;
 
 pub use chunk::{Chunk, chunk, preview_chunk};
 pub use load::{load, load_ast};
-pub use parse::parse;
+pub use parse::{clef_name, parse};
 pub use write::{IdMode, WriteOptions, save, write};
 
 #[cfg(doc)]

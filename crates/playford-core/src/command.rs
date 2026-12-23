@@ -264,12 +264,18 @@ pub enum Command {
     AddPart {
         /// Display name, unique within the score.
         name: String,
+        /// The instrument, as free text. An ID or name from the instrument table
+        /// (`playford instruments`), such as "clarinet-bb" or "Clarinet in Bb", gives
+        /// the part that instrument's range data, and its staves and transposition
+        /// when those are left out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instrument: Option<String>,
-        /// One clef per staff, top to bottom. Defaults to a single treble staff.
+        /// One clef per staff, top to bottom. Defaults to the instrument's staves, or a
+        /// single treble staff.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         staves: Option<Vec<Clef>>,
         /// Written pitch relative to concert pitch, for transposing instruments.
+        /// Defaults to the instrument's transposition, or none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         transposition: Option<Transposition>,
         /// Insert above this part. Defaults to the bottom of the score.

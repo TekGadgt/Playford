@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use playford_core::{
-    Document, PartId, Score, command_schema, diff, diff_schema, transaction_schema,
+    Document, PartId, Score, command_schema, diff, diff_schema, instrument, transaction_schema,
 };
 use playford_io::ptf::{self, IdMode, WriteOptions};
 
@@ -150,6 +150,12 @@ enum Cmd {
         #[arg(value_enum, default_value_t = SchemaKind::Commands)]
         kind: SchemaKind,
     },
+    /// List the instruments Playford knows, with their ranges and transpositions.
+    Instruments {
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(clap::Args)]
@@ -224,11 +230,44 @@ fn new_score(
         text += &format!("composer {}\n", quote(c));
     }
     for (i, p) in parts.iter().enumerate() {
+        // A name the instrument table knows ("Clarinet in Bb", "Violin II") gives the
+        // part that instrument, and its staves and transposition unless clefs are given.
         let (name, clefs) = match p.rsplit_once(':') {
-            Some((n, c)) => (n, c.split(',').map(str::trim).collect::<Vec<_>>().join(" ")),
-            None => (p.as_str(), "treble".to_string()),
+            Some((n, c)) => (
+                n.trim(),
+                Some(c.split(',').map(str::trim).collect::<Vec<_>>().join(" ")),
+            ),
+            None => (p.trim(), None),
         };
-        text += &format!("part p{} {} clefs {clefs}\n", i + 1, quote(name.trim()));
+        let probe = playford_core::Part {
+            id: PartId(0),
+            name: name.to_string(),
+            instrument: None,
+            transposition: Default::default(),
+            staves: Default::default(),
+        };
+        let known = instrument::for_part(&probe);
+        text += &format!("part p{} {}", i + 1, quote(name));
+        if let Some(inst) = known {
+            text += &format!(" instrument {}", quote(inst.id));
+        }
+        let clefs = clefs.unwrap_or_else(|| {
+            known.map_or("treble".to_string(), |i| {
+                i.clefs
+                    .iter()
+                    .map(|c| ptf::clef_name(*c))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+        });
+        text += &format!(" clefs {clefs}");
+        if let Some(t) = known
+            .map(|i| i.transposition)
+            .filter(|t| *t != Default::default())
+        {
+            text += &format!(" transpose {}/{}", t.diatonic, t.chromatic);
+        }
+        text += "\n";
     }
     if bars == 0 {
         return Err(Failure("--bars must be at least 1".into()));
@@ -245,6 +284,37 @@ fn new_score(
                 .join("\n"),
         )
     })
+}
+
+/// The instrument table as text: ID, name, sounding range, comfortable range, and
+/// transposition, one instrument a line.
+fn instruments_text() -> String {
+    let pitch = |m: u8| {
+        const NAMES: [&str; 12] = [
+            "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
+        ];
+        format!("{}{}", NAMES[m as usize % 12], m as i32 / 12 - 1)
+    };
+    let mut out = String::from(
+        "ID               NAME                 RANGE (SOUNDING)  COMFORTABLE  WRITTEN\n",
+    );
+    for i in instrument::INSTRUMENTS {
+        let t = i.transposition;
+        let written = if t == Default::default() {
+            "at pitch".to_string()
+        } else {
+            format!("{}/{}", t.diatonic, t.chromatic)
+        };
+        out += &format!(
+            "{:<16} {:<20} {:<17} {:<12} {}\n",
+            i.id,
+            i.name,
+            format!("{}-{}", pitch(i.range.0), pitch(i.range.1)),
+            format!("{}-{}", pitch(i.comfortable.0), pitch(i.comfortable.1)),
+            written
+        );
+    }
+    out
 }
 
 pub(crate) fn bar_range(score: &Score, spec: &str) -> Result<std::ops::Range<usize>, Failure> {
@@ -504,6 +574,18 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             Ok(())
         }
         Cmd::Shell { .. } => unreachable!("handled in main"),
+        Cmd::Instruments { json } => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(instrument::INSTRUMENTS)
+                        .expect("table serializes")
+                );
+            } else {
+                print!("{}", instruments_text());
+            }
+            Ok(())
+        }
         Cmd::Schema { kind } => {
             let schema = match kind {
                 SchemaKind::Commands => command_schema(),
