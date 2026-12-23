@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use playford_core::{
     Clef, Document, Event, EventId, EventKind, Fraction, MeasureKind, Note, NoteId, Part, PartId,
-    Score, SlurEnd, SlurId, StaffId, TimeSignature,
+    Score, SlurEnd, SlurId, StaffId, Tempo, TimeSignature,
 };
 
 use super::parse::{RESERVED, clef_name, key_text, value_text};
@@ -495,6 +495,14 @@ impl W<'_> {
     }
 }
 
+fn tempo_text(t: &Tempo) -> String {
+    let mark = format!("tempo {}={}", value_text(t.beat), t.per_minute);
+    match &t.text {
+        Some(text) => format!("{mark} {}", quote(text)),
+        None => mark,
+    }
+}
+
 fn time_text(t: TimeSignature) -> String {
     format!("{}/{}", t.numerator, t.denominator)
 }
@@ -590,6 +598,9 @@ fn write_with_next(score: &Score, opts: &WriteOptions, next_id: Option<u64>) -> 
             }
             if let Some(k) = key {
                 c.push(format!("key {}", key_text(k)));
+            }
+            if let Some(t) = &m.tempo {
+                c.push(tempo_text(t));
             }
             cells.push(c.join(" "));
         }

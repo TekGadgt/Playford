@@ -5,7 +5,7 @@ use std::fmt;
 
 use playford_core::{
     BaseValue, Clef, Event, EventId, Fraction, KeySignature, MeasureKind, Mode, NoteId, NoteValue,
-    Part, Score, SpelledPitch, StaffId, Step, TimeSignature, Transposition, TupletId,
+    Part, Score, SpelledPitch, StaffId, Step, Tempo, TimeSignature, Transposition, TupletId,
 };
 
 /// Largest `divisions` (ticks per quarter note) written. Programs store durations as
@@ -187,6 +187,30 @@ impl Writer<'_> {
         self.line(&format!("<{name}>{text}</{name}>"));
     }
 
+    /// A tempo mark as a direction: any text as words, the metronome mark, and the
+    /// playback tempo in quarter notes a minute.
+    fn tempo(&mut self, tempo: &Tempo) {
+        self.open("direction placement=\"above\"");
+        if let Some(text) = &tempo.text {
+            self.open("direction-type");
+            self.leaf("words", text);
+            self.close("direction-type");
+        }
+        self.open("direction-type");
+        self.open("metronome");
+        self.leaf("beat-unit", tempo.beat.base.name());
+        for _ in 0..tempo.beat.dots {
+            self.line("<beat-unit-dot/>");
+        }
+        self.leaf("per-minute", tempo.per_minute);
+        self.close("metronome");
+        self.close("direction-type");
+        let quarters = tempo.whole_notes_per_minute() * Fraction::from_int(4);
+        let rounded = (quarters * Fraction::from_int(100)).floor() as f64 / 100.0;
+        self.line(&format!("<sound tempo=\"{rounded}\"/>"));
+        self.close("direction");
+    }
+
     fn duration(&self, len: Fraction) -> i64 {
         let ticks = len * Fraction::from_int(4 * self.divisions);
         debug_assert!(ticks.is_integer());
@@ -314,6 +338,13 @@ impl Writer<'_> {
                     self.transpose(part.transposition);
                 }
                 self.close("attributes");
+            }
+
+            // A tempo mark goes once, above the top part.
+            if index == 0
+                && let Some(tempo) = measure.tempo.clone()
+            {
+                self.tempo(&tempo);
             }
 
             // Music: each voice of each staff, with backups between.

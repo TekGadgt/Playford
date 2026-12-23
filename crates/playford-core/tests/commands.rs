@@ -629,3 +629,65 @@ fn transaction_labels_cannot_hold_control_characters() {
     assert!(doc.preview(&tx).is_err());
     assert!(!doc.can_undo());
 }
+
+#[test]
+fn tempo_marks_are_checked_and_survive_bar_changes() {
+    let mut doc = doc_with(&["Flute"], 4);
+    let set = |bar: i64, per_minute: u16| {
+        json!({"command": "set_tempo", "measure": {"number": bar},
+        "tempo": {"beat": {"base": "quarter"}, "per_minute": per_minute}})
+    };
+    for bad in [
+        set(1, 0),
+        set(1, 1001),
+        json!({"command": "set_tempo", "measure": {"number": 1},
+               "tempo": {"beat": {"base": "quarter"}, "per_minute": 60, "text": " "}}),
+    ] {
+        assert_eq!(
+            try_run(&mut doc, bad).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+    }
+    run(&mut doc, set(2, 90));
+    let s = doc.score();
+    assert!(s.tempo_at(0).is_none());
+    assert_eq!(s.tempo_at(3).unwrap().per_minute, 90);
+    // Removing the bar with the mark carries it to the next bar.
+    run(
+        &mut doc,
+        json!({"command": "remove_measures", "from": {"number": 2}, "count": 1}),
+    );
+    let s = doc.score();
+    assert_eq!(
+        s.measure(s.measure_id_at(1).unwrap())
+            .unwrap()
+            .tempo
+            .as_ref()
+            .unwrap()
+            .per_minute,
+        90
+    );
+    // Rebarring to 2/4 doubles the bars; the mark moves with the music, to old bar 2's start.
+    run(
+        &mut doc,
+        json!({"command": "set_time_signature", "measure": {"number": 1},
+        "time": {"numerator": 2, "denominator": 4}}),
+    );
+    let s = doc.score();
+    let marked: Vec<i64> = (0..s.measure_count())
+        .filter(|i| {
+            s.measure(s.measure_id_at(*i).unwrap())
+                .unwrap()
+                .tempo
+                .is_some()
+        })
+        .map(|i| s.measure_number(i))
+        .collect();
+    assert_eq!(marked, [3]);
+    run(
+        &mut doc,
+        json!({"command": "set_tempo", "measure": {"number": 3}}),
+    );
+    assert!(doc.score().tempo_at(5).is_none());
+    assert!(validate(doc.score()).is_empty());
+}

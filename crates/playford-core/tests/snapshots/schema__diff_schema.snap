@@ -614,6 +614,16 @@ expression: diff_schema()
           "format": "int64",
           "type": "integer"
         },
+        "tempo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tempo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "time": {
           "anyOf": [
             {
@@ -862,6 +872,34 @@ expression: diff_schema()
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "Tempo": {
+      "description": "A tempo mark: a metronome mark (`beat` = `per_minute`) with optional text such as\n\"Allegro\".",
+      "properties": {
+        "beat": {
+          "$ref": "#/$defs/NoteValue",
+          "description": "The beat the metronome mark counts, such as a quarter or a dotted quarter."
+        },
+        "per_minute": {
+          "description": "Beats per minute, 1 to 1000.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "Text shown with the mark, such as \"Allegro\" or \"Slowly\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "beat",
+        "per_minute"
+      ],
+      "type": "object"
     },
     "TimeSignature": {
       "description": "A time signature. Only simple numerator/denominator meters for now.",

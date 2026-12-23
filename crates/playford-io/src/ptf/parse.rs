@@ -2,7 +2,7 @@
 
 use playford_core::{
     BaseValue, Clef, Fraction, KeySignature, MAX_DOTS, MAX_MEASURES, Mode, NoteValue, SpelledPitch,
-    TimeSignature, Transposition,
+    Tempo, TimeSignature, Transposition,
 };
 
 use super::ast::*;
@@ -448,8 +448,9 @@ impl Parser<'_> {
                     c.id = self.id("m", false)?.map(|x| x.1);
                 }
                 _ => {
-                    let (w, ws) = self
-                        .word("time, key, pickup, irregular, free, regular, new or a measure ID")?;
+                    let (w, ws) = self.word(
+                        "time, key, tempo, pickup, irregular, free, regular, new or a measure ID",
+                    )?;
                     let twice = || {
                         PtfError::at(ws.line, ws.col, format!("{w} is given twice in this bar"))
                             .bar(bar)
@@ -472,6 +473,12 @@ impl Parser<'_> {
                                 return Err(twice());
                             }
                             c.key = Some(self.key()?);
+                        }
+                        "tempo" => {
+                            if c.tempo.is_some() {
+                                return Err(twice());
+                            }
+                            c.tempo = Some(self.tempo()?);
                         }
                         "regular" | "pickup" | "irregular" | "free" => {
                             if c.kind.is_some() {
@@ -496,7 +503,7 @@ impl Parser<'_> {
                                 format!("unknown word {w:?} in a global line"),
                             )
                             .hint(
-                                "global cells hold time, key, pickup, irregular, free, regular and new",
+                                "global cells hold time, key, tempo, pickup, irregular, free, regular and new",
                             )
                             .bar(bar));
                         }
@@ -515,6 +522,24 @@ impl Parser<'_> {
                 PtfError::at(s.line, s.col, format!("{w:?} is not a length"))
                     .hint("lengths are fractions of a whole note, such as 1/4 or 5/8")
             })
+    }
+
+    /// `4=120`, `4.=60 "Allegro"`: a metronome mark, then any text.
+    fn tempo(&mut self) -> R<Tempo> {
+        let (w, s) = self.word("a metronome mark, such as 4=120")?;
+        let bad = || {
+            PtfError::at(s.line, s.col, format!("{w:?} is not a metronome mark"))
+                .hint("write the beat's value, =, and beats a minute, such as 4=120 or 4.=60")
+        };
+        let (beat, count) = w.split_once('=').ok_or_else(bad)?;
+        let beat = parse_value(beat).ok_or_else(bad)?;
+        let per_minute: u16 = count.parse().map_err(|_| bad())?;
+        let mut tempo = Tempo::new(beat, per_minute);
+        if let Some(Tok::Str(_)) = self.peek() {
+            tempo.text = Some(self.string("the tempo's text")?);
+        }
+        tempo.check().map_err(|m| PtfError::at(s.line, s.col, m))?;
+        Ok(tempo)
     }
 
     fn time(&mut self) -> R<TimeSignature> {

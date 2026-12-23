@@ -97,12 +97,18 @@ pub(crate) fn rebar_run(
     let mut timelines: BTreeMap<(StaffId, u8), Vec<Timed>> = BTreeMap::new();
     let mut fillers = Vec::new();
     let mut keys = Vec::new();
+    let mut tempos = Vec::new();
     let mut base = Fraction::ZERO;
     for (k, mid) in old_measures.iter().enumerate() {
         if k > 0
             && let Some(key) = score.measure_data[mid].key
         {
             keys.push((base, key));
+        }
+        if k > 0
+            && let Some(tempo) = score.measure_data[mid].tempo.clone()
+        {
+            tempos.push((base, tempo));
         }
         for sid in &staves {
             let voices: Vec<u8> = score
@@ -262,13 +268,16 @@ pub(crate) fn rebar_run(
                 kind: MeasureKind::Regular,
                 time: None,
                 key: None,
+                tempo: None,
             },
         );
         score.measures.insert(first + k, mid);
         measures.push(mid);
     }
     for mid in measures.iter().skip(1) {
-        score.measure_mut(*mid).key = None;
+        let m = score.measure_mut(*mid);
+        m.key = None;
+        m.tempo = None;
     }
     for (t, key) in keys {
         // A key change applies from the bar where it now starts, or the next one. If
@@ -281,6 +290,18 @@ pub(crate) fn rebar_run(
             && score.measure_data[&after].key.is_none()
         {
             score.measure_mut(after).key = Some(key);
+        }
+    }
+    for (t, tempo) in tempos {
+        // Tempo marks move the same way.
+        let q = t / new_len;
+        let k = (q.floor() + i64::from(!q.is_integer())).max(1) as usize;
+        if k < bars {
+            score.measure_mut(measures[k]).tempo = Some(tempo);
+        } else if let Some(after) = score.measure_id_at(first + bars)
+            && score.measure_data[&after].tempo.is_none()
+        {
+            score.measure_mut(after).tempo = Some(tempo);
         }
     }
 

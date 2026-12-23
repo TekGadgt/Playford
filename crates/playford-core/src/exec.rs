@@ -70,6 +70,14 @@ pub(crate) fn execute(
             score.measure_mut(mid).key = Some(*key);
             Vec::new()
         }
+        Command::SetTempo { measure, tempo } => {
+            if let Some(t) = tempo {
+                t.check().map_err(CommandError::invalid)?;
+            }
+            let (_, mid) = resolve::measure(score, measure)?;
+            score.measure_mut(mid).tempo = tempo.clone();
+            Vec::new()
+        }
         Command::SetMeasureKind { measure, kind } => {
             set_measure_kind(score, ids, measure, *kind)?;
             Vec::new()
@@ -373,6 +381,7 @@ fn insert_measures(
                 kind: MeasureKind::Regular,
                 time: first.then_some(time),
                 key: first.then_some(key),
+                tempo: None,
             },
         );
         score.measures.insert(index + k, mid);
@@ -406,14 +415,19 @@ fn remove_measures(score: &mut Score, from: &MeasureRef, count: u32) -> Result<(
         };
         let carry_time = start == 0 || range_has(&|m| m.time.is_some());
         let carry_key = start == 0 || range_has(&|m| m.key.is_some());
+        let carry_tempo = range_has(&|m| m.tempo.is_some());
         let time = score.time_signature_at(end);
         let key = score.key_signature_at(end);
+        let tempo = score.tempo_at(end).cloned();
         let m = score.measure_mut(next);
         if carry_time && m.time.is_none() {
             m.time = Some(time);
         }
         if carry_key && m.key.is_none() {
             m.key = Some(key);
+        }
+        if carry_tempo && m.tempo.is_none() {
+            m.tempo = tempo;
         }
     }
     crate::clef::carry_over_removed(score, start, end);

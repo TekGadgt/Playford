@@ -315,6 +315,14 @@ pub enum Command {
         measure: MeasureRef,
         key: KeySignature,
     },
+    /// Set the tempo mark at the start of a measure, or remove it (leave `tempo` out).
+    /// A tempo lasts until the next tempo mark. A score with no tempo mark plays at
+    /// quarter = 120.
+    SetTempo {
+        measure: MeasureRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tempo: Option<Tempo>,
+    },
     /// Make a measure regular, a pickup, irregular or free. Shortening a measure
     /// requires the cut-off part to hold only rests.
     SetMeasureKind {
@@ -512,6 +520,7 @@ impl Command {
             Command::RemoveMeasures { .. } => "remove_measures",
             Command::SetTimeSignature { .. } => "set_time_signature",
             Command::SetKeySignature { .. } => "set_key_signature",
+            Command::SetTempo { .. } => "set_tempo",
             Command::SetMeasureKind { .. } => "set_measure_kind",
             Command::WriteEvent { .. } => "write_event",
             Command::SetDuration { .. } => "set_duration",

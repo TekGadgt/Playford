@@ -195,6 +195,63 @@ pub enum Mode {
     Minor,
 }
 
+/// Highest metronome mark, in beats per minute.
+pub const MAX_PER_MINUTE: u16 = 1000;
+
+/// A tempo mark: a metronome mark (`beat` = `per_minute`) with optional text such as
+/// "Allegro".
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct Tempo {
+    /// The beat the metronome mark counts, such as a quarter or a dotted quarter.
+    pub beat: NoteValue,
+    /// Beats per minute, 1 to 1000.
+    pub per_minute: u16,
+    /// Text shown with the mark, such as "Allegro" or "Slowly".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+impl Tempo {
+    /// The tempo of a score with no tempo mark: quarter = 120.
+    pub const DEFAULT: Tempo = Tempo {
+        beat: NoteValue::plain(BaseValue::Quarter),
+        per_minute: 120,
+        text: None,
+    };
+
+    pub fn new(beat: NoteValue, per_minute: u16) -> Self {
+        Tempo {
+            beat,
+            per_minute,
+            text: None,
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        if !(1..=MAX_PER_MINUTE).contains(&self.per_minute) {
+            return Err(format!(
+                "a tempo of {} a minute is out of range 1 to {MAX_PER_MINUTE}",
+                self.per_minute
+            ));
+        }
+        self.beat.check()?;
+        if let Some(t) = &self.text {
+            if t.trim().is_empty() {
+                return Err("a tempo's text cannot be empty".into());
+            }
+            if let Some(problem) = crate::model::text_problem("tempo text", t) {
+                return Err(problem);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whole notes per minute.
+    pub fn whole_notes_per_minute(&self) -> crate::Fraction {
+        self.beat.length() * crate::Fraction::from_int(i64::from(self.per_minute))
+    }
+}
+
 /// A key signature as a count of sharps (positive) or flats (negative).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct KeySignature {

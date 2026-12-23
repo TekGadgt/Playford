@@ -60,6 +60,13 @@ pub enum Op {
         at: usize,
         fifths: i8,
     },
+    /// Set a tempo mark (`per_minute` 0 removes it).
+    Tempo {
+        at: usize,
+        per_minute: u16,
+        dotted: bool,
+        text: bool,
+    },
     Kind {
         at: usize,
         kind: u8,
@@ -153,6 +160,8 @@ pub fn op_strategy() -> impl Strategy<Value = Op> {
         1 => (any::<usize>(), 1u8..8, prop::sample::select(vec![2u8, 4, 8]))
             .prop_map(|(at, num, den)| Op::TimeSig { at, num, den }),
         1 => (any::<usize>(), -7i8..=7).prop_map(|(at, fifths)| Op::KeySig { at, fifths }),
+        1 => (any::<usize>(), prop_oneof![Just(0u16), 1u16..=1000], any::<bool>(), any::<bool>())
+            .prop_map(|(at, per_minute, dotted, text)| Op::Tempo { at, per_minute, dotted, text }),
         1 => (any::<usize>(), 0u8..4, 1i64..24).prop_map(|(at, kind, sixteenths)| Op::Kind { at, kind, sixteenths }),
         1 => (1usize..3).prop_map(|staves| Op::AddPart { staves }),
         1 => any::<usize>().prop_map(|pick| Op::RemovePart { pick }),
@@ -378,6 +387,23 @@ fn to_command(score: &Score, op: &Op) -> Option<Command> {
         }
         Op::KeySig { at, fifths } => {
             json!({"command": "set_key_signature", "measure": measure_ref(score, *at)?, "key": {"fifths": fifths}})
+        }
+        Op::Tempo {
+            at,
+            per_minute,
+            dotted,
+            text,
+        } => {
+            let measure = measure_ref(score, *at)?;
+            if *per_minute == 0 {
+                json!({"command": "set_tempo", "measure": measure})
+            } else {
+                let mut tempo = json!({"beat": {"base": "quarter", "dots": u8::from(*dotted)}, "per_minute": per_minute});
+                if *text {
+                    tempo["text"] = json!("Allegro \"ma non troppo\"");
+                }
+                json!({"command": "set_tempo", "measure": measure, "tempo": tempo})
+            }
         }
         Op::Kind {
             at,

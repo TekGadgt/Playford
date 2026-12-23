@@ -33,6 +33,7 @@ pno.2 0-3: | r:4 | G3:2. | R | R |
 6. **Tuplets** in square brackets with `actual:normal/unit`: `[3:2/8 C5:8 D5:8 E5:8]` is a triplet of eighths. Inside, values are written values.
 7. **Bar lines are explicit and checked.** Every line starts and ends with `|`. The parser checks each bar's total against its length and reports every bar that doesn't add up, with its bar number, the total and the expected length.
 8. **`global` lines are the only source of time signatures, key signatures and measure kinds.** A global line has one cell per bar; a cell states only what changes at that bar, and an empty cell changes nothing: `global 1-8: | time 4/4 key D major | | | | time 3/4 | | key Bb major | |`. A long piece may use several global lines for different ranges.
+    - **Tempo marks** go in global cells too: `tempo 4=120`, `tempo 4.=60 "Andante"` (the beat's value, `=`, beats a minute from 1 to 1000, then any text). A mark lasts until the next one; a score with none plays at quarter = 120. A tempo is a mark, not a signature: a document or chunk starting mid-score does not restate it, and a chunk states every tempo mark in the bars of its global lines, so a mark it leaves out is removed. Tempo marks are not restored after a chunk's end the way its meters and keys are.
     - **Inline echoes type-check a bar.** A music line may restate the time or key at the start of a bar: `| {time 3/4} D5:4 E5:2 |`. An echo never changes anything: it must match the signature in force at that bar (from the document's global lines, or, when a chunk is applied to a score, from the score itself), or it is an error naming both places. It lets a writer, human or model, state what it believes the bar is, so a misreading shows up as an error instead of wrong music.
     - Playford writes global lines only; it does not write echoes.
     - **Clef changes are inline**, because a clef belongs to one staff, and they may come anywhere in a bar, between any two events, including inside a tuplet: `| D4:4 {clef tenor} E4:4 F4:2 |` (a bassoon moving into tenor clef on beat 2). Time and key echoes may only open a bar. A clef change applies to every voice of its staff from that point (DESIGN §3.8), so it can be written in any voice's line that has an event starting there; lines that write a clef at the same place must agree. Playford writes each change once, in the lowest such voice. A clef that restates the clef in force changes nothing, and a clef cannot end a bar (put it at the start of the next). The staff's opening clef is the one on its part line.
@@ -60,7 +61,7 @@ part-opt   = "instrument" STRING | "clefs" (CLEF id?)+ | "transpose" SIGNED "/" 
 line       = global-line | music-line
 global-line = "global" range ":" "|" (cell "|")+
 cell       = ("new"? id? attr*)          ; may be empty; "new" only in chunks
-attr       = "time" INT "/" INT | "key" key
+attr       = "time" INT "/" INT | "key" key | "tempo" VALUE "=" INT STRING?
            | "pickup" FRACTION | "irregular" FRACTION | "free" FRACTION | "regular"
 key        = NOTE-NAME ("major" | "minor")? | INT ("#" | "b") | "0"
 music-line = ALIAS ("." INT)? ("/v" INT)? range ":" "|" (bar "|")+

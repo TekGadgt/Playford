@@ -407,6 +407,26 @@ pub(super) fn plan(orig: &Score, ast: &Ast) -> Result<Plan, Vec<PtfError>> {
         }
     }
 
+    // Tempo marks: a chunk states every mark in the bars of its global lines, so a mark
+    // the chunk leaves out is removed. Done after the meters, which may move marks.
+    for (&bar, cell) in &cells {
+        let s = trial.score();
+        let Some(i) = s.measure_index_for_number(bar) else {
+            continue;
+        };
+        let now = s
+            .measure(s.measure_id_at(i).expect("index"))
+            .and_then(|m| m.tempo.clone());
+        if now != cell.tempo {
+            let c = Command::SetTempo {
+                measure: mref(bar),
+                tempo: cell.tempo.clone(),
+            };
+            try_on(&mut trial, std::slice::from_ref(&c), &[cell.span.line]).map_err(|e| vec![e])?;
+            changes.push((c, cell.span.line));
+        }
+    }
+
     // The score's own time and key resume after the chunk.
     let mut restores: Vec<(Command, usize)> = Vec::new();
     if let Some(after) = base.measure_index_for_number(chunk_end + 1) {

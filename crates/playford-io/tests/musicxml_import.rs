@@ -707,3 +707,52 @@ fn tuplet_brackets_group_their_notes() {
         "global 1: | time 4/4 key C major |\nflute 1:  | [4:2/4 C5:4 D5:4 E5:4 F5:4] G5:2 |"
     );
 }
+
+fn one_bar(direction: &str) -> String {
+    format!(
+        r#"<?xml version="1.0"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Flute</part-name></score-part></part-list>
+  <part id="P1"><measure number="1">
+    <attributes><divisions>1</divisions><time><beats>2</beats><beat-type>4</beat-type></time></attributes>
+    {direction}
+    <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><type>quarter</type></note>
+    <note><pitch><step>D</step><octave>5</octave></pitch><duration>1</duration><type>quarter</type></note>
+  </measure></part>
+</score-partwise>"#
+    )
+}
+
+#[test]
+fn tempo_marks_are_imported_at_the_start_of_a_bar() {
+    let metronome = r#"<direction><direction-type><words>Brisk</words></direction-type><direction-type><metronome><beat-unit>half</beat-unit><beat-unit-dot/><per-minute>50</per-minute></metronome></direction-type><sound tempo="150"/></direction>"#;
+    let got = import(&one_bar(metronome));
+    assert_eq!(got.losses, Vec::<Loss>::new());
+    let t = got.document.score().tempo_at(0).unwrap().clone();
+    assert_eq!(
+        (t.beat.base, t.beat.dots, t.per_minute, t.text.as_deref()),
+        (BaseValue::Half, 1, 50, Some("Brisk"))
+    );
+
+    // A playback tempo alone becomes quarter notes a minute.
+    let got = import(&one_bar(
+        r#"<direction><direction-type><words> </words></direction-type><sound tempo="99.6"/></direction>"#,
+    ));
+    assert_eq!(got.document.score().tempo_at(0).unwrap().per_minute, 100);
+
+    // A mark after the start of the bar is reported, not moved.
+    let late = one_bar("").replace(
+        "<note><pitch><step>D</step>",
+        r#"<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type></direction><note><pitch><step>D</step>"#,
+    );
+    let got = import(&late);
+    assert!(got.document.score().tempo_at(0).is_none());
+    assert_eq!(got.losses.len(), 1, "{:?}", got.losses);
+    assert!(
+        got.losses[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("after the start of a bar")
+    );
+}

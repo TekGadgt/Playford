@@ -529,6 +529,15 @@ pub fn time_words(t: TimeSignature) -> String {
 }
 
 /// "D major", "B flat minor", or for a key without a mode "2 sharps".
+/// "Allegro, quarter = 120", "dotted quarter = 60".
+pub fn tempo_words(t: &crate::values::Tempo) -> String {
+    let mark = format!("{} = {}", t.beat.describe(), t.per_minute);
+    match &t.text {
+        Some(text) => format!("{text}, {mark}"),
+        None => mark,
+    }
+}
+
 pub fn key_words(k: KeySignature) -> String {
     const MAJOR: [&str; 15] = [
         "C flat", "G flat", "D flat", "A flat", "E flat", "B flat", "F", "C", "G", "D", "A", "E",
@@ -595,6 +604,9 @@ fn bar_changes(score: &Score, index: usize, t: Transposition) -> Vec<String> {
     let key = score.key_signature_at(index);
     if m.key.is_some() && (index == 0 || score.key_signature_at(index - 1) != key) {
         out.push(format!("key {}", key_words(t.written_key(key))));
+    }
+    if let Some(tempo) = &m.tempo {
+        out.push(format!("tempo {}", tempo_words(tempo)));
     }
     match m.kind {
         MeasureKind::Irregular { length } => {
@@ -849,6 +861,9 @@ fn describe_score(score: &Score, opts: DescribeOptions) -> String {
         capitalize(&time_words(score.time_signature_at(0))),
         key_words(score.key_signature_at(0))
     ));
+    if let Some(tempo) = score.measures().next().and_then(|m| m.tempo.as_ref()) {
+        out.push(format!("Tempo {}.", tempo_words(tempo)));
+    }
     let changes = |pick: fn(&crate::model::Measure) -> bool| -> Vec<String> {
         score
             .measures()
@@ -860,7 +875,12 @@ fn describe_score(score: &Score, opts: DescribeOptions) -> String {
     };
     let times = changes(|m| m.time.is_some());
     let keys = changes(|m| m.key.is_some());
-    for (list, what) in [(times, "Time changes"), (keys, "Key changes")] {
+    let tempos = changes(|m| m.tempo.is_some());
+    for (list, what) in [
+        (times, "Time changes"),
+        (keys, "Key changes"),
+        (tempos, "Tempo changes"),
+    ] {
         match list.len() {
             0 => {}
             1 => out.push(format!("{what} at bar {}.", list[0])),

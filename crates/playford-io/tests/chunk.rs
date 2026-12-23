@@ -594,3 +594,27 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn chunks_set_and_remove_tempo_marks() {
+    let mut doc = minuet();
+    let out = apply(
+        &mut doc,
+        "part vln \"Violin\"\nglobal 1-2: | tempo 4=100 \"Lively\" | tempo 4=90 |\nvln 1-2: | G5:4 A5:8 B5:8 C6:4 | B5:2~ B5:8 r:8 |",
+    );
+    assert!(
+        out.contains(
+            r#"| pickup 1/4 time 3/4 key G major | tempo 4=100 "Lively" | tempo 4=90 | |"#
+        ),
+        "{out}"
+    );
+    // The chunk states every mark in the bars of its global lines.
+    let out = apply(
+        &mut doc,
+        "part vln \"Violin\"\nglobal 1-2: | tempo 4=100 \"Lively\" | |\nvln 1-2: | G5:4 A5:8 B5:8 C6:4 | B5:2~ B5:8 r:8 |",
+    );
+    assert!(
+        out.contains(r#"| pickup 1/4 time 3/4 key G major | tempo 4=100 "Lively" | | |"#),
+        "{out}"
+    );
+}

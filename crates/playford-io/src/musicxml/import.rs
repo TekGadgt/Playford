@@ -22,8 +22,8 @@ use playford_core::{
     BaseValue, Clef, DEFAULT_KEY, DEFAULT_TIME, Event, EventId, EventKind, EventLoc, Fraction,
     IdAllocator, KeySignature, MAX_EVENTS, MAX_MEASURES, MAX_STAFF_MEASURES, MAX_TEXT_LEN,
     MAX_VOICES, Measure, MeasureId, MeasureKind, Metadata, Mode, Note, NoteId, NoteValue, Part,
-    ScoreBuilder, Slur, SlurEnd, SpelledPitch, Staff, StaffId, Step, TimeSignature, Transposition,
-    Tuplet, TupletId, filler_rests,
+    ScoreBuilder, Slur, SlurEnd, SpelledPitch, Staff, StaffId, Step, Tempo, TimeSignature,
+    Transposition, Tuplet, TupletId, filler_rests,
 };
 use roxmltree::Node;
 
@@ -182,6 +182,8 @@ struct RawMeasure {
     key: Option<KeySignature>,
     /// Marked `implicit="yes"`: not counted, as a pickup is.
     implicit: bool,
+    /// A tempo mark at the start of the bar.
+    tempo: Option<Tempo>,
     line: u32,
 }
 
@@ -514,7 +516,13 @@ impl Reader<'_, '_> {
                         }
                         last = None;
                     }
-                    "direction" => self.direction(c, at),
+                    "direction" => {
+                        let offset = child(c, "offset")
+                            .and_then(|o| o.text())
+                            .and_then(|t| t.trim().parse::<i64>().ok())
+                            .unwrap_or(0);
+                        self.direction(c, at, pos == 0 && offset == 0, &mut raw.tempo)
+                    }
                     "harmony" => self.lose(at, "chord symbol", None),
                     "figured-bass" => self.lose(at, "figured bass", None),
                     "barline" => self.barline(c, at),
@@ -969,7 +977,81 @@ impl Reader<'_, '_> {
         Some(p)
     }
 
-    fn direction(&mut self, n: Node, at: At) {
+    /// Reads a direction. A tempo mark at the start of a bar is kept in `tempo`, with
+    /// the direction's words as its text; everything else is reported as lost.
+    /// The tempo a direction marks: its metronome mark (one beat unit and a whole
+    /// number a minute), or failing that its playback tempo in quarter notes a minute.
+    /// Words in the direction become the tempo's text.
+    fn tempo_mark(&self, n: Node) -> Option<Tempo> {
+        let metronome = n.descendants().find(|d| d.has_tag_name("metronome"));
+        let mut tempo = match metronome {
+            Some(m) => {
+                let units: Vec<Node> = m
+                    .children()
+                    .filter(|c| c.has_tag_name("beat-unit"))
+                    .collect();
+                if units.len() != 1 {
+                    return None;
+                }
+                let base = base_value(units[0].text()?.trim())?;
+                let dots = m
+                    .children()
+                    .filter(|c| c.has_tag_name("beat-unit-dot"))
+                    .count();
+                let per_minute: u16 = text(m, "per-minute")?.trim().parse().ok()?;
+                Tempo::new(NoteValue::new(base, u8::try_from(dots).ok()?), per_minute)
+            }
+            None => {
+                let quarters: f64 = child(n, "sound")?.attribute("tempo")?.trim().parse().ok()?;
+                if !quarters.is_finite() || quarters < 1.0 {
+                    return None;
+                }
+                Tempo::new(
+                    NoteValue::plain(BaseValue::Quarter),
+                    quarters.round().min(1000.0) as u16,
+                )
+            }
+        };
+        let words: Vec<String> = n
+            .descendants()
+            .filter(|d| d.has_tag_name("words"))
+            .filter_map(|w| w.text().map(clean))
+            .filter(|t| !t.is_empty())
+            .collect();
+        if !words.is_empty() {
+            let text: String = words
+                .join(" ")
+                .chars()
+                .take(playford_core::MAX_TEXT_LEN)
+                .collect();
+            tempo.text = Some(text);
+        }
+        tempo.check().ok()?;
+        Some(tempo)
+    }
+
+    fn direction(&mut self, n: Node, at: At, at_start: bool, tempo: &mut Option<Tempo>) {
+        let mark = self.tempo_mark(n);
+        let kept = match mark {
+            Some(t) if at_start && tempo.is_none() => {
+                *tempo = Some(t);
+                true
+            }
+            Some(t) => {
+                let why = if at_start {
+                    "a second tempo mark at the start of the bar"
+                } else {
+                    "a tempo mark after the start of a bar"
+                };
+                self.lose(
+                    at,
+                    "tempo",
+                    Some(format!("{why} ({})", playford_core::tempo_words(&t))),
+                );
+                true
+            }
+            None => false,
+        };
         for dt in n.children().filter(|c| c.has_tag_name("direction-type")) {
             for c in dt.children().filter(|c| c.is_element()) {
                 let at = At {
@@ -982,6 +1064,8 @@ impl Reader<'_, '_> {
                         Some("stop" | "continue") => continue,
                         t => ("hairpin", t.map(str::to_string)),
                     },
+                    "words" if kept => continue,
+                    "metronome" if kept => continue,
                     "words" => ("text", c.text().map(clean).filter(|t| !t.is_empty())),
                     "metronome" => ("tempo mark", None),
                     "rehearsal" => ("rehearsal mark", c.text().map(clean)),
@@ -1007,7 +1091,8 @@ impl Reader<'_, '_> {
                 self.lose(at, &what.replace('-', " "), detail);
             }
         }
-        if let Some(s) = child(n, "sound")
+        if !kept
+            && let Some(s) = child(n, "sound")
             && s.attribute("tempo").is_some()
             && !n.descendants().any(|d| d.has_tag_name("metronome"))
         {
@@ -1088,8 +1173,33 @@ impl Reader<'_, '_> {
             );
         }
         let shapes = self.shapes(&parts, count, &mut ids);
-        for s in &shapes {
+        for (i, s) in shapes.iter().enumerate() {
+            // The top part with a tempo mark in this bar gives it.
+            let tempo = parts
+                .iter()
+                .find_map(|p| p.measures.get(i).and_then(|m| m.tempo.clone()));
+            for (pi, p) in parts.iter().enumerate() {
+                if let Some(m) = p.measures.get(i)
+                    && let Some(t) = &m.tempo
+                    && Some(t) != tempo.as_ref()
+                {
+                    let at = At {
+                        part: pi,
+                        measure: i,
+                        line: m.line,
+                    };
+                    self.lose(
+                        at,
+                        "tempo",
+                        Some(format!(
+                            "a different tempo mark from a part above ({})",
+                            playford_core::tempo_words(t)
+                        )),
+                    );
+                }
+            }
             builder.add_measure(Measure {
+                tempo,
                 id: s.id,
                 kind: s.kind,
                 time: s.time_set,

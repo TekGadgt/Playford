@@ -22,7 +22,10 @@
 //! - **Kept:** parts and their names (made unique), instruments, staves, clefs and
 //!   clef changes, transposition (notes and keys come in at concert pitch), time
 //!   and key signatures, pickups (bars marked `implicit`), irregular and free bars,
-//!   notes, chords, rests, voices, tuplets, ties and slurs, title and composer.
+//!   notes, chords, rests, voices, tuplets, ties and slurs, title and composer, and
+//!   tempo marks at the start of a bar (a metronome mark with one beat unit and a
+//!   whole number a minute, or failing that the playback tempo as quarter notes a
+//!   minute; the direction's words become the tempo's text; the top part's mark wins).
 //! - **Voices:** numbered the common way (1 to 4 on the first staff, 5 to 8 on the
 //!   second, and so on) they keep their place; others take the lowest free voice of
 //!   their staff. A staff holds at most four.
@@ -34,7 +37,8 @@
 //!   `backup` past the start of a bar stops at the start.
 //! - **Lost, and reported** with part, bar and line as a [`Loss`]: everything else
 //!   musical, such as dynamics, hairpins, articulations, ornaments, fermatas,
-//!   lyrics, chord symbols, text, tempo marks, repeats and endings, grace and cue
+//!   lyrics, chord symbols, text, tempo marks after the start of a bar or that
+//!   disagree with a part above, other metronome marks, repeats and endings, grace and cue
 //!   notes, key and time changes in the middle of a bar, unusual clefs (read as the
 //!   nearest Playford has), microtones (rounded), nested tuplets, and ties or slurs
 //!   Playford cannot join (to a different voice, or with a missing end).

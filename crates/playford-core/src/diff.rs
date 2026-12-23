@@ -42,6 +42,8 @@ pub struct MeasureInfo {
     pub time: Option<TimeSignature>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<KeySignature>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo: Option<Tempo>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -255,6 +257,7 @@ fn measure_info(score: &Score, m: &Measure) -> MeasureInfo {
         kind: m.kind,
         time: m.time,
         key: m.key,
+        tempo: m.tempo.clone(),
     }
 }
 
@@ -514,7 +517,7 @@ pub fn diff(before: &Score, after: &Score) -> ScoreDiff {
                 before: measure_info(before, m),
             }),
             Some(n) => {
-                if (m.kind, m.time, m.key) != (n.kind, n.time, n.key) {
+                if (m.kind, m.time, m.key, &m.tempo) != (n.kind, n.time, n.key, &n.tempo) {
                     changes.push(Change::MeasureChanged {
                         measure: m.id,
                         before: measure_info(before, m),

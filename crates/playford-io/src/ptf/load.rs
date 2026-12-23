@@ -295,8 +295,10 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
             kind: MeasureKind::Regular,
             time: None,
             key: None,
+            tempo: None,
         };
         if let Some(c) = cell {
+            m.tempo = c.tempo.clone();
             if let Some(t) = c.time {
                 m.time = Some(t);
                 time = (t, source);

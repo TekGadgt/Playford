@@ -555,3 +555,29 @@ fn slur_mistakes_are_reported() {
         assert!(all.contains(want), "{text}\nwanted {want:?} in:\n{all}");
     }
 }
+
+#[test]
+fn tempo_marks_round_trip_and_bad_ones_are_reported() {
+    let text = "ptf 1\npart fl \"Flute\" clefs treble\nglobal 1-3: | time 6/8 key C major tempo 4.=60 \"Andante \\\"con moto\\\"\" | | tempo 8=144 |\nfl 1-3: | R | R | R |\n";
+    let doc = load(text);
+    let s = doc.score();
+    let t = s.tempo_at(1).unwrap();
+    assert_eq!(
+        (t.beat.dots, t.per_minute, t.text.as_deref()),
+        (1, 60, Some("Andante \"con moto\""))
+    );
+    assert_eq!(s.tempo_at(2).unwrap().per_minute, 144);
+    let global = text.lines().find(|l| l.starts_with("global")).unwrap();
+    assert!(plain(s).contains(global), "{}", plain(s));
+    for (bad, want) in [
+        ("tempo 4", "not a metronome mark"),
+        ("tempo q=60", "not a metronome mark"),
+        ("tempo 4=0", "out of range"),
+        ("tempo 4=60 tempo 4=70", "given twice"),
+    ] {
+        let errs = errors(&format!(
+            "ptf 1\npart fl \"Flute\"\nglobal 1: | {bad} |\nfl 1: | R |\n"
+        ));
+        assert!(errs[0].message.contains(want), "{bad}: {errs:#?}");
+    }
+}

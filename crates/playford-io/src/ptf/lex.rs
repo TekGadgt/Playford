@@ -53,7 +53,8 @@ pub(crate) struct Token {
 }
 
 fn is_word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '#' | '.' | '/' | '-' | '!' | '_' | '+' | '♯' | '♭')
+    c.is_ascii_alphanumeric()
+        || matches!(c, '#' | '.' | '/' | '-' | '!' | '_' | '+' | '=' | '♯' | '♭')
 }
 
 /// Tokenizes one line. A `%` outside a string starts a comment.

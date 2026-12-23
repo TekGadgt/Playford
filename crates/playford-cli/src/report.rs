@@ -190,6 +190,12 @@ fn measure_changes(b: &MeasureInfo, a: &MeasureInfo) -> Vec<String> {
             a.key.map_or("none".into(), key)
         ));
     }
+    if b.tempo != a.tempo {
+        let words = |t: &Option<playford_core::Tempo>| {
+            t.as_ref().map_or("none".into(), playford_core::tempo_words)
+        };
+        out.push(format!("tempo {} → {}", words(&b.tempo), words(&a.tempo)));
+    }
     if b.kind != a.kind {
         out.push(format!("{} → {}", kind(b.kind), kind(a.kind)));
     }

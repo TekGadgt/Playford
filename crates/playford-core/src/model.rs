@@ -89,6 +89,8 @@ pub struct Measure {
     pub time: Option<TimeSignature>,
     /// A key signature change starting at this measure. The first measure always has one.
     pub key: Option<KeySignature>,
+    /// A tempo mark at the start of this measure. A score may have none.
+    pub tempo: Option<Tempo>,
 }
 
 /// The content of one staff in one measure: voices 1 to [`MAX_VOICES`], each an
@@ -331,6 +333,17 @@ impl Score {
             .rev()
             .find_map(|i| self.measure_data.get(&self.measures[i]).and_then(|m| m.key))
             .unwrap_or(DEFAULT_KEY)
+    }
+
+    /// The tempo in force at a measure: its own mark or the last one before it.
+    pub fn tempo_at(&self, index: usize) -> Option<&Tempo> {
+        (0..=index.min(self.measures.len().saturating_sub(1)))
+            .rev()
+            .find_map(|i| {
+                self.measure_data
+                    .get(&self.measures[i])
+                    .and_then(|m| m.tempo.as_ref())
+            })
     }
 
     /// The length every voice of this measure must have.

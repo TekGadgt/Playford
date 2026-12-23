@@ -311,6 +311,7 @@ pub(crate) fn shift(
                 kind: MeasureKind::Regular,
                 time: None,
                 key: None,
+                tempo: None,
             },
         );
         score.measures.push_back(*mid);

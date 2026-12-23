@@ -684,6 +684,34 @@ expression: command_schema()
       ],
       "description": "A staff, by ID or by part and staff number."
     },
+    "Tempo": {
+      "description": "A tempo mark: a metronome mark (`beat` = `per_minute`) with optional text such as\n\"Allegro\".",
+      "properties": {
+        "beat": {
+          "$ref": "#/$defs/NoteValue",
+          "description": "The beat the metronome mark counts, such as a quarter or a dotted quarter."
+        },
+        "per_minute": {
+          "description": "Beats per minute, 1 to 1000.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "Text shown with the mark, such as \"Allegro\" or \"Slowly\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "beat",
+        "per_minute"
+      ],
+      "type": "object"
+    },
     "TimeScope": {
       "description": "What `insert_time` and `delete_time` move.",
       "oneOf": [
@@ -1032,6 +1060,33 @@ expression: command_schema()
         "command",
         "measure",
         "key"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Set the tempo mark at the start of a measure, or remove it (leave `tempo` out).\nA tempo lasts until the next tempo mark. A score with no tempo mark plays at\nquarter = 120.",
+      "properties": {
+        "command": {
+          "const": "set_tempo",
+          "type": "string"
+        },
+        "measure": {
+          "$ref": "#/$defs/MeasureRef"
+        },
+        "tempo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tempo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "measure"
       ],
       "type": "object"
     },

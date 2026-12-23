@@ -2,7 +2,7 @@
 //! (bar lengths, ties, IDs) and turned into a score.
 
 use playford_core::{
-    Clef, Fraction, KeySignature, NoteValue, SpelledPitch, TimeSignature, Transposition,
+    Clef, Fraction, KeySignature, NoteValue, SpelledPitch, Tempo, TimeSignature, Transposition,
 };
 
 /// Where something starts in the text (1-based).
@@ -50,6 +50,7 @@ pub struct Cell {
     pub id: Option<u64>,
     pub time: Option<TimeSignature>,
     pub key: Option<KeySignature>,
+    pub tempo: Option<Tempo>,
     pub kind: Option<KindDecl>,
     pub span: Span,
 }

@@ -167,6 +167,11 @@ fn check_measures(c: &mut Checker) {
         {
             c.fail(e, [AnyId::Measure(*mid)]);
         }
+        if let Some(t) = &m.tempo
+            && let Err(e) = t.check()
+        {
+            c.fail(e, [AnyId::Measure(*mid)]);
+        }
         match m.kind {
             MeasureKind::Regular => {}
             MeasureKind::Pickup { length } => {

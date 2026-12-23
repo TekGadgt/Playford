@@ -48,7 +48,7 @@ pub use command::{
 pub use describe::{
     DescribeOptions, EventDescription, MAX_LISTED_EVENTS, NoteDescription, PitchSpelling, Target,
     TupletDescription, Verbosity, accidentals_words, clef_words, describe, describe_event,
-    key_words, pitch_words, time_words,
+    key_words, pitch_words, tempo_words, time_words,
 };
 pub use diff::{
     Change, ClefInfo, EventInfo, MeasureInfo, NoteInfo, PartInfo, ScoreDiff, SlurEndInfo, SlurInfo,
@@ -83,6 +83,6 @@ pub use navigate::{Caret, Move, navigate};
 pub use pitch::{ParsePitchError, SpelledPitch, Step};
 pub use validate::{Violation, validate};
 pub use values::{
-    BaseValue, Clef, KeySignature, MAX_DOTS, MeasureKind, Mode, NoteValue, TimeSignature,
-    Transposition,
+    BaseValue, Clef, KeySignature, MAX_DOTS, MAX_PER_MINUTE, MeasureKind, Mode, NoteValue, Tempo,
+    TimeSignature, Transposition,
 };
