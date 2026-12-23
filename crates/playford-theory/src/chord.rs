@@ -340,7 +340,9 @@ fn read(
         return None;
     }
     score -= 1.0 * extra.len() as f64;
-    score -= 0.3 * respelled.len() as f64;
+    // More than a root in the bass earns, so the spelling decides between readings
+    // that differ only in it (C–E–A♭ is A♭ augmented over C, not C augmented).
+    score -= 0.5 * respelled.len() as f64;
     score -= 0.15 * tones.len().saturating_sub(3) as f64;
     if inversion == Some(0) {
         score += 0.4;
@@ -461,6 +463,12 @@ mod tests {
         assert_eq!(best("C# E G Bb").symbol, "C#dim7");
         assert_eq!(best("C E G#").symbol, "Caug");
         assert_eq!(best("Ab C E").symbol, "Abaug");
+        // The spelling, not the bass, says which note of an augmented triad is the root.
+        let r = best("C E Ab");
+        assert_eq!((r.symbol.as_str(), r.inversion), ("Abaug/C", Some(1)));
+        let r = best("E Ab C");
+        assert_eq!((r.symbol.as_str(), r.inversion), ("Abaug/E", Some(2)));
+        assert_eq!(best("C E G#").inversion, Some(0));
         assert_eq!(best("C E G A").symbol, "C6");
         assert_eq!(best("A C E G").symbol, "Am7");
         assert_eq!(best("C G").symbol, "C5");
