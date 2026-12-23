@@ -355,7 +355,7 @@ M1 is complete.
 - **B. Theory engine** (§6): slices with event IDs, chord identification with ranked readings, key and region estimates, voice-leading checks (common-practice rules by default, each one can be turned off) and range checks, shown by `playford analyze` as text or JSON.
 - **C. Annotation layer**, with harmony spans as its first kind (§7.2): IDs, commands, PTF syntax, descriptions and diffs; and a deterministic voicer that realizes spans in chosen staves.
 - **D. MCP server** (§7.7): commands, PTF chunks, descriptions, navigation, previews and theory facts.
-- **E. AI plumbing** (§7.6): the `Provider` trait, Anthropic and OpenAI adapters (with custom endpoints for local models), keys from the environment or keychain, local logs, mock and record-and-replay providers so tests never call an API, the feature registry and pipeline stages, and `playford ai list/run`. Features are also exposed over MCP.
+- **E. AI plumbing** (§7.6): the `Provider` trait, Anthropic and OpenAI adapters (with custom endpoints for local models), keys from the environment or keychain, local logs, mock and record-and-replay providers so tests never call an API, the feature registry and pipeline stages, and `playford ai list/run`. Features are also exposed over MCP. The AI-facing PTF guide and tool descriptions state that a tempo's beat is a note value independent of the meter, with a 6/8 example (`4.=60`, not `4=60`), so a model does not read it as the meter's beat.
 - **F. Features:** harmonic analysis, harmonic generation, suggest a few measures, then part and full-score generation.
 
 **M3: Desktop app.** Engraving and rendering, GUI editing, fast note entry with chord mode and MIDI step entry (§4.5), playback, and AI previews in the GUI with accept and reject.
