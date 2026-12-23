@@ -4,7 +4,7 @@ Playford is an open-source desktop notation editor (scorewriter) written in Rust
 
 The guiding rule: **the human editor and AI agents use the same core, through the same API.** Anything a person can do with the mouse, keyboard or voice, an AI can do through the same commands, and the reverse.
 
-Status: M1 complete (§10); M2 next. Not yet supported: nested tuplets. Last updated 2026-12-22.
+Status: M1 complete; M2 in progress (§10). Not yet supported: nested tuplets. Last updated 2026-12-22.
 
 ---
 
@@ -20,6 +20,11 @@ Status: M1 complete (§10); M2 next. Not yet supported: nested tuplets. Last upd
 | Sequencing | Core and AI come first. GUI editing, rendering and playback come after milestone 2. |
 | Events | One pitched event type with one or more notes, instead of separate Note and Chord types (see §3.1). |
 | AI features | Modular: each feature is a plug-in built from shared pipeline stages (see §7.1). |
+| Networking | Blocking HTTP for now (no async runtime), behind the `Provider` trait and a small transport layer so an async client can replace it for the GUI without touching features. |
+| MCP | Our own small server over stdio (initialize, tools/list, tools/call), with the protocol kept apart from the tools so `rmcp` can replace it later. Built before our own AI plumbing, so outside agents can use Playford early. |
+| Annotations | A general annotation layer in the score, saved in PTF; harmony spans are its first kind. Lyrics and other kinds come later through the same layer. |
+| Default models | Mid-to-top tier per provider (Opus for Anthropic, its equivalent for OpenAI), configurable, with a per-run token cap that stops repair loops. |
+| Local models | Through the OpenAI adapter with a custom endpoint (Ollama, llama.cpp), in M2. |
 
 ---
 
@@ -344,7 +349,14 @@ Done so far: model, IDs, commands and schema, validation, transactions, undo, pr
 
 M1 is complete.
 
-**M2: Theory and AI.** The theory engine; MIDI export; the provider trait with Anthropic and OpenAI adapters; the feature registry; harmonic analysis; harmonic generation; part and full-score generation; suggest a few measures; and the MCP server. All of it can be used from the CLI.
+**M2: Theory and AI.** The theory engine; MIDI export; the provider trait with Anthropic and OpenAI adapters; the feature registry; harmonic analysis; harmonic generation; part and full-score generation; suggest a few measures; and the MCP server. All of it can be used from the CLI. PDF import (§7.5) comes after M3. In order:
+
+- **A. Foundations.** An instrument table (ranges, comfortable ranges, transposition, default clefs, General MIDI program), named by `add_part`; tempo in global cells (`tempo 4=120`) with its command, description and MusicXML; MIDI export; spoken diffs of previews (§8).
+- **B. Theory engine** (§6): slices with event IDs, chord identification with ranked readings, key and region estimates, voice-leading checks (common-practice rules by default, each one can be turned off) and range checks, shown by `playford analyze` as text or JSON.
+- **C. Annotation layer**, with harmony spans as its first kind (§7.2): IDs, commands, PTF syntax, descriptions and diffs; and a deterministic voicer that realizes spans in chosen staves.
+- **D. MCP server** (§7.7): commands, PTF chunks, descriptions, navigation, previews and theory facts.
+- **E. AI plumbing** (§7.6): the `Provider` trait, Anthropic and OpenAI adapters (with custom endpoints for local models), keys from the environment or keychain, local logs, mock and record-and-replay providers so tests never call an API, the feature registry and pipeline stages, and `playford ai list/run`. Features are also exposed over MCP.
+- **F. Features:** harmonic analysis, harmonic generation, suggest a few measures, then part and full-score generation.
 
 **M3: Desktop app.** Engraving and rendering, GUI editing, fast note entry with chord mode and MIDI step entry (§4.5), playback, and AI previews in the GUI with accept and reject.
 
@@ -360,5 +372,4 @@ M1 is complete.
   If you want any company shipping a modified Playford to publish its changes, choose GPL-3.0. If you want the core crates (model, theory, text format) widely reused, including in closed projects, choose MIT/Apache-2.0. A split is possible: permissive core crates with a GPL app.
 - **GUI toolkit (M3).** It must be native and support AccessKit. Candidates to evaluate: egui (has AccessKit; immediate mode), Slint (has accessibility; declarative), iced (accessibility support is still in progress), or a custom wgpu/vello canvas inside one of these. Notation drawing will be custom in every case, using SMuFL glyphs from the Bravura font (OFL).
 - **Engraving.** This is the largest single risk. The options are to write native layout in Rust, or to embed Verovio, a C++ library that is not a webview, as an interim renderer. The decision affects the license.
-- **PDF import timing and engine.** Late M2 or after M3? Vision model alone, or a classic OMR engine first? Audiveris, the main open-source OMR engine, is AGPL-3.0 and written in Java; running it as a separate program would affect the license choice less than linking it.
-- **Local models.** The Provider trait should be designed so local models can be added later. Is that wanted early?
+- **PDF import engine.** PDF import comes after M3. Vision model alone, or a classic OMR engine first? Audiveris, the main open-source OMR engine, is AGPL-3.0 and written in Java; running it as a separate program would affect the license choice less than linking it.
