@@ -398,6 +398,69 @@ fn read(
     })
 }
 
+/// Whether every tone of a chord is in a key: the major scale, or natural minor with
+/// its raised seventh (the leading tone).
+pub fn diatonic(r: &Reading, key: Key) -> bool {
+    r.quality.template().iter().all(|t| {
+        let pc = (r.root.up(t.interval).pitch_class() as i32 - key.tonic.pitch_class() as i32)
+            .rem_euclid(12);
+        match key.mode {
+            Mode::Major => MAJOR.contains(&pc),
+            Mode::Minor => MINOR.contains(&pc) || pc == 11,
+        }
+    })
+}
+
+/// An applied (secondary) chord: a chromatic dominant or leading-tone chord followed by
+/// the diatonic chord it leads to, other than the tonic. Its numeral is read in the
+/// key of that chord, then "/" and that chord's degree: A7 then Dm in C major is
+/// "V7/ii", F#dim7 then G is "vii°7/V". A dominant's root is a fifth above its
+/// target's, a leading-tone chord's a semitone below. `None` for anything else,
+/// including a resolution elsewhere (a deceptive one, say), which takes a reading of
+/// intent this does not try.
+pub fn applied(r: &Reading, next: &Reading, key: Key) -> Option<String> {
+    if diatonic(r, key) || !diatonic(next, key) {
+        return None;
+    }
+    if matches!(
+        next.quality,
+        Quality::Diminished | Quality::HalfDiminished7 | Quality::Diminished7
+    ) {
+        return None;
+    }
+    let degree = (next.root.step.index() - key.tonic.step.index()).rem_euclid(7) as usize;
+    if degree == 0 {
+        return None;
+    }
+    let steps = (r.root.step.index() - next.root.step.index()).rem_euclid(7);
+    let semis = (r.root.pitch_class() as i32 - next.root.pitch_class() as i32).rem_euclid(12);
+    let dominant = matches!(
+        r.quality,
+        Quality::Major | Quality::Dominant7 | Quality::Dominant9
+    ) && (steps, semis) == (4, 7);
+    let leading = matches!(
+        r.quality,
+        Quality::Diminished | Quality::Diminished7 | Quality::HalfDiminished7
+    ) && (steps, semis) == (6, 11);
+    if !dominant && !leading {
+        return None;
+    }
+    let local = Key {
+        tonic: next.root,
+        mode: if next.quality.is_minor_like() {
+            Mode::Minor
+        } else {
+            Mode::Major
+        },
+    };
+    let target = if next.quality.is_minor_like() {
+        NUMERALS[degree].to_lowercase()
+    } else {
+        NUMERALS[degree].to_string()
+    };
+    Some(format!("{}/{target}", roman(r, local)))
+}
+
 /// Semitones above the tonic of each degree: the major scale, and natural minor.
 const MAJOR: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
 const MINOR: [i32; 7] = [0, 2, 3, 5, 7, 8, 10];
@@ -550,5 +613,36 @@ mod tests {
         assert_eq!(best("C E G").roman(a), "III");
         assert_eq!(best("G C E").roman(c), "I64");
         assert_eq!(best("F G B D").roman(c), "V42");
+    }
+
+    #[test]
+    fn applied_chords_are_read_in_the_key_they_lead_to() {
+        let c = key("C", Mode::Major);
+        let a = key("A", Mode::Minor);
+        let applied = |x: &str, y: &str, k: Key| applied(&best(x), &best(y), k);
+        assert_eq!(applied("A C# E G", "D F A", c).as_deref(), Some("V7/ii"));
+        assert_eq!(applied("D F# A", "G B D", c).as_deref(), Some("V/V"));
+        assert_eq!(applied("F# A C Eb", "G B D", c).as_deref(), Some("vii°7/V"));
+        assert_eq!(applied("E G# B D", "A C E", c).as_deref(), Some("V7/vi"));
+        assert_eq!(
+            applied("C# E G Bb", "D F A", c).as_deref(),
+            Some("vii°7/ii")
+        );
+        assert_eq!(applied("G B D F", "C E G", c), None, "V7 to I is V7");
+        assert_eq!(applied("A C# E G", "F A C", c), None, "a deceptive move");
+        assert_eq!(applied("C E G", "F A C", c), None, "I to IV is diatonic");
+        assert_eq!(applied("E G# B", "A C E", a), None, "V to i");
+        assert_eq!(
+            applied("G B D", "C E G", a),
+            None,
+            "VII is diatonic in minor"
+        );
+        assert_eq!(applied("G B D F", "C E G", a), None);
+        assert_eq!(applied("B D# F# A", "E G# B", a).as_deref(), Some("V7/V"));
+        assert_eq!(
+            applied("C# E G A", "D F A", c).as_deref(),
+            Some("V65/ii"),
+            "inversions are kept"
+        );
     }
 }

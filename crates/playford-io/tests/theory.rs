@@ -120,7 +120,7 @@ fn a_chorale_is_named_and_its_mistakes_are_found() {
             (2, "4", "C5", Some("I(no3)")),
             (3, "1", "C", Some("I")),
             (3, "3", "F", Some("IV")),
-            (4, "1", "E/G#", Some("III6")),
+            (4, "1", "E/G#", Some("V6/vi")),
             (4, "3", "Am", Some("vi")),
         ]
     );
@@ -192,7 +192,7 @@ fn key_regions_follow_modulations_but_not_tonicizations() {
     let d7 = a.chords.iter().find(|c| c.at.bar == 6).unwrap();
     assert_eq!(
         (d7.symbol.as_str(), d7.roman.as_deref()),
-        ("D7", Some("II7"))
+        ("D7", Some("V7/V"))
     );
 }
 
@@ -489,7 +489,7 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
 "#;
 
 #[test]
-fn a_named_mode_breaks_ties_and_one_bar_is_not_a_key() {
+fn a_named_mode_breaks_ties_and_a_tonicization_is_not_a_key() {
     let (_, a) = run(SHORT_ENDING, &Options::default());
     // A minor fits a little better, but the signature says C major.
     assert_eq!(a.key[0].key.to_string(), "C major");
@@ -504,7 +504,29 @@ fn a_named_mode_breaks_ties_and_one_bar_is_not_a_key() {
         a.text(false)
             .contains("The signature breaks a near tie with A minor")
     );
-    // No region is a single bar.
+    // Em A7 | Dm is a tonicization of ii, not a key of its own: A7 is V7/ii.
+    assert_eq!(regions(&a), [(1, 4, "C major".to_string())]);
+    let roman = |bar: i64, beat: &str| {
+        a.chords
+            .iter()
+            .find(|c| c.at.bar == bar && c.at.beat == beat)
+            .and_then(|c| c.roman.clone())
+            .unwrap()
+    };
+    assert_eq!(roman(3, "3"), "V7/ii");
+    assert_eq!(roman(4, "1"), "ii");
+}
+
+#[test]
+fn a_region_is_never_a_single_bar() {
+    // Two bars of C, then one of D minor that is not explained by C (a Bb).
+    let text = r#"ptf 1
+part p "Piano" clefs treble bass
+global 1-3: | time 4/4 key C major | | |
+p.1 1-3: | <C4 E4 G4>:1 | <B3 F4 G4>:1 | <A3 D4 F4>:2 <Bb3 D4 G4>:2 |
+p.2 1-3: | C3:1 | G2:1 | D3:2 G2:2 |
+"#;
+    let (_, a) = run(text, &Options::default());
     assert!(
         a.regions.iter().all(|r| r.last_bar > r.first_bar),
         "{:?}",

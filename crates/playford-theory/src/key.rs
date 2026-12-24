@@ -179,6 +179,13 @@ pub fn estimate(w: &[f64; 12], signature: KeySignature) -> Vec<KeyEstimate> {
     out
 }
 
+/// How well a key fits some bars (by index), as a region's fit is reported.
+pub fn fit_in(slices: &[Slice], bars: std::ops::Range<usize>, key: Key) -> f64 {
+    let w = weights(slices.iter().filter(|s| bars.contains(&s.measure)));
+    let k = (key.tonic.pitch_class() as usize) + if key.mode == Mode::Minor { 12 } else { 0 };
+    (fits(&w)[k] * 1000.0).round() / 1000.0
+}
+
 /// A stretch of bars in one key.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Region {

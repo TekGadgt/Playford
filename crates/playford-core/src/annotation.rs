@@ -112,8 +112,8 @@ impl Harmony {
         let mut out = symbol_words(&self.symbol);
         let mut more = Vec::new();
         match (&self.roman, &self.key) {
-            (Some(r), Some(k)) => more.push(format!("{} in {}", symbol_words(r), k.words())),
-            (Some(r), None) => more.push(symbol_words(r)),
+            (Some(r), Some(k)) => more.push(format!("{} in {}", numeral_words(r), k.words())),
+            (Some(r), None) => more.push(numeral_words(r)),
             (None, Some(k)) => more.push(format!("in {}", k.words())),
             (None, None) => {}
         }
@@ -184,6 +184,15 @@ pub fn symbol_words(s: &str) -> String {
         }
     }
     words.join(" ")
+}
+
+/// A Roman numeral in words: accidentals spelled out, and an applied chord's slash
+/// said as "of": "V7/ii" is "V7 of ii", "bVI" is "flat VI".
+pub fn numeral_words(s: &str) -> String {
+    s.split('/')
+        .map(symbol_words)
+        .collect::<Vec<_>>()
+        .join(" of ")
 }
 
 /// A chord symbol's quality in words: "m7" is "minor 7", "maj9" is "major 9".
@@ -1152,6 +1161,8 @@ mod tests {
         assert_eq!(symbol_words("G7sus4"), "G 7 sus4");
         assert_eq!(symbol_words("Eaug"), "E augmented");
         assert_eq!(symbol_words("bVI"), "flat VI");
+        assert_eq!(numeral_words("V7/ii"), "V7 of ii");
+        assert_eq!(numeral_words("vii°7/bVI"), "vii°7 of flat VI");
         assert_eq!(symbol_words("C"), "C");
         assert_eq!(symbol_words("G7/B"), "G 7 over B");
         assert_eq!(symbol_words("V65"), "V65");

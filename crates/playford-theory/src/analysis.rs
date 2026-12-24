@@ -138,17 +138,22 @@ pub fn analyze(score: &Score, opts: &Options) -> Analysis {
         info.keys[bars.start.min(count - 1)]
     };
 
-    let regions: Vec<Region> = key::regions_in(&info, &slices, bars.clone());
+    let readings: Vec<Vec<Reading>> = slices
+        .iter()
+        .map(|s| identify(&s.names(), PitchName::of(s.bass().pitch), opts.readings))
+        .collect();
+    let regions = tonicizations(
+        &info,
+        &slices,
+        &readings,
+        key::regions_in(&info, &slices, bars.clone()),
+    );
     let region_key = |measure: usize| {
         regions
             .iter()
             .find(|r| (r.first..=r.last).contains(&measure))
             .map(|r| r.key)
     };
-    let readings: Vec<Vec<Reading>> = slices
-        .iter()
-        .map(|s| identify(&s.names(), PitchName::of(s.bass().pitch), opts.readings))
-        .collect();
     let best: Vec<Option<Reading>> = readings.iter().map(|r| r.first().cloned()).collect();
     let keys: Vec<Option<Key>> = slices.iter().map(|s| region_key(s.measure)).collect();
     let issues = check::check(
@@ -202,6 +207,71 @@ pub fn analyze(score: &Score, opts: &Options) -> Analysis {
     }
 }
 
+/// The most bars a tonicization may last: a region no longer than this, with no key
+/// signature of its own, whose chords all belong to the key around it (diatonic, or
+/// applied chords leading to diatonic ones), is part of that key.
+pub const TONICIZATION_BARS: usize = 2;
+
+fn tonicizations(
+    info: &Bars,
+    slices: &[Slice],
+    readings: &[Vec<Reading>],
+    mut regions: Vec<Region>,
+) -> Vec<Region> {
+    let mut i = 0;
+    while i < regions.len() {
+        let r = regions[i];
+        let around = if i > 0 {
+            Some(regions[i - 1].key)
+        } else {
+            regions.get(1).map(|n| n.key)
+        };
+        let own_signature = r.first > 0 && info.keys[r.first] != info.keys[r.first - 1];
+        let short = r.last - r.first < TONICIZATION_BARS;
+        let fits = around.is_some_and(|k| {
+            let chords: Vec<&Reading> = slices
+                .iter()
+                .zip(readings)
+                .filter(|(s, _)| (r.first..=r.last).contains(&s.measure))
+                .filter_map(|(_, rs)| rs.first())
+                .collect();
+            // The chord after the region, which the last may lead to.
+            let after = slices
+                .iter()
+                .zip(readings)
+                .find(|(s, _)| s.measure > r.last)
+                .and_then(|(_, rs)| rs.first());
+            !chords.is_empty()
+                && chords.iter().enumerate().all(|(j, c)| {
+                    crate::chord::diatonic(c, k)
+                        || chords
+                            .get(j + 1..)
+                            .and_then(|rest| rest.iter().find(|n| n.symbol != c.symbol))
+                            .copied()
+                            .or(after)
+                            .is_some_and(|n| crate::chord::applied(c, n, k).is_some())
+                })
+        });
+        if let (Some(k), true, false, true) = (around, short, own_signature, fits) {
+            regions[i].key = k;
+            // Join it to its neighbours in the same key.
+            if i > 0 && regions[i - 1].key == k {
+                regions[i - 1].last = regions[i].last;
+                regions.remove(i);
+                i -= 1;
+            }
+            if regions.get(i + 1).is_some_and(|n| n.key == k) {
+                regions[i].last = regions[i + 1].last;
+                regions.remove(i + 1);
+            }
+            let r = regions[i];
+            regions[i].fit = key::fit_in(slices, r.first..r.last + 1, k);
+        }
+        i += 1;
+    }
+    regions
+}
+
 fn report(score: &Score, bars: &Bars, i: Issue) -> IssueReport {
     IssueReport {
         rule: i.rule,
@@ -243,6 +313,27 @@ fn spans(
             alternatives: readings[i][1..].iter().map(|r| r.symbol.clone()).collect(),
             slices: i..i + 1,
         });
+    }
+    // Applied chords, read from the chord each leads to when it follows at once.
+    for j in 1..out.len() {
+        let (a, b) = (&out[j - 1], &out[j]);
+        if a.slices.end != b.slices.start
+            || slices[a.slices.end - 1].end != slices[b.slices.start].start
+        {
+            continue;
+        }
+        let (Some(x), Some(y), Some(k)) = (
+            readings[a.slices.start].first(),
+            readings[b.slices.start].first(),
+            a.key,
+        ) else {
+            continue;
+        };
+        if b.key == Some(k)
+            && let Some(r) = crate::chord::applied(x, y, k)
+        {
+            out[j - 1].roman = Some(r);
+        }
     }
     out
 }
