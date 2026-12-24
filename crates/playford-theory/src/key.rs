@@ -3,11 +3,13 @@
 //! A passage's pitch classes are weighted by how long they sound and compared with
 //! the Krumhansl–Kessler profiles of all 24 major and minor keys (the correlation is
 //! the key's fit, from -1 to 1). The written key signature breaks near ties: a key it
-//! matches gets a small bonus in the ranking, never in the reported fit.
+//! names gets a small bonus in the ranking, never in the reported fit. A signature
+//! that names its mode ("C major") names only that key, not its relative.
 //!
 //! Regions come from fits bar by bar, each bar weighed with its neighbours, and a cost
 //! for every change of key, so a key changes only when the music stays away long
-//! enough to pay for it (a best path found by dynamic programming).
+//! enough to pay for it (a best path found by dynamic programming). A region is at
+//! least [`MIN_REGION`] bars long, so one chord cannot make a key of its own.
 
 use std::fmt;
 
@@ -81,8 +83,14 @@ pub struct KeyEstimate {
     pub key: Key,
     /// Correlation with the key's profile, from -1 to 1.
     pub fit: f64,
-    /// Whether the written key signature is this key's (or its relative's).
+    /// Whether the written key signature names this key: its own, or its relative's
+    /// when the signature does not say major or minor.
     pub matches_signature: bool,
+}
+
+/// Whether a key signature names a key (see [`KeyEstimate::matches_signature`]).
+pub fn names(signature: KeySignature, key: Key) -> bool {
+    key.fifths() == signature.fifths as i32 && signature.mode.is_none_or(|m| m == key.mode)
 }
 
 /// Krumhansl–Kessler probe-tone profiles, from the tonic up.
@@ -155,7 +163,7 @@ pub fn estimate(w: &[f64; 12], signature: KeySignature) -> Vec<KeyEstimate> {
             KeyEstimate {
                 key,
                 fit: (f[i] * 1000.0).round() / 1000.0,
-                matches_signature: key.fifths() == signature.fifths as i32,
+                matches_signature: names(signature, key),
             }
         })
         .collect();
@@ -188,6 +196,8 @@ const CHANGE_COST: f64 = 0.4;
 const REGION_BONUS: f64 = 0.1;
 /// How much the bars on either side count towards a bar's fit.
 const NEIGHBOUR: f64 = 0.5;
+/// The fewest bars a key region has, unless the passage is shorter.
+pub const MIN_REGION: usize = 2;
 
 /// Key regions over some bars, given their slices (which must lie in those bars).
 pub fn regions(score: &Score, slices: &[Slice], bars: std::ops::Range<usize>) -> Vec<Region> {
@@ -227,42 +237,65 @@ pub fn regions_in(info: &Bars, slices: &[Slice], bars: std::ops::Range<usize>) -
         })
         .collect();
 
-    // Best path: total fit, less the cost of each change.
+    // Best path: total fit, less the cost of each change. The state is a key and how
+    // many bars its region has run so far (counted up to MIN_REGION), and a region
+    // may only end once it has run MIN_REGION bars.
     let signature = |i: usize| info.keys[bars.start + i];
     let bonus = |i: usize, k: usize| {
-        if key_at(k, signature(i)).fifths() == signature(i).fifths as i32 {
+        if names(signature(i), key_at(k, signature(i))) {
             REGION_BONUS
         } else {
             0.0
         }
     };
-    let mut best = vec![[0.0f64; 24]; n];
-    let mut from = vec![[0usize; 24]; n];
+    let min = MIN_REGION.min(n).max(1);
+    const NONE: f64 = f64::NEG_INFINITY;
+    // best[i][k][r]: the best total for bars 0..=i ending in key k, its region r+1 bars
+    // long so far (r = min - 1 meaning at least min).
+    let mut best = vec![vec![[NONE; 24]; min]; n];
+    let mut from = vec![vec![[(0usize, 0usize); 24]; min]; n];
     for k in 0..24 {
-        best[0][k] = local[0][k] + bonus(0, k);
+        best[0][0][k] = local[0][k] + bonus(0, k);
     }
     for i in 1..n {
+        // The best region that may end at bar i - 1.
         let (top, top_k) = (0..24)
-            .map(|k| (best[i - 1][k], k))
+            .map(|k| (best[i - 1][min - 1][k], k))
             .max_by(|a, b| a.0.total_cmp(&b.0))
             .expect("24 keys");
         for k in 0..24 {
-            let stay = best[i - 1][k];
-            let (prev, p) = if stay >= top - CHANGE_COST {
-                (stay, k)
-            } else {
-                (top - CHANGE_COST, top_k)
-            };
-            best[i][k] = prev + local[i][k] + bonus(i, k);
-            from[i][k] = p;
+            let here = local[i][k] + bonus(i, k);
+            // Staying in k: the region grows by a bar.
+            for r in 0..min {
+                let prev = best[i - 1][r][k];
+                if prev == NONE {
+                    continue;
+                }
+                let next = (r + 1).min(min - 1);
+                if prev + here > best[i][next][k] {
+                    best[i][next][k] = prev + here;
+                    from[i][next][k] = (k, r);
+                }
+            }
+            // Changing to k from the best finished region in another key.
+            if top != NONE && top_k != k && top - CHANGE_COST + here > best[i][0][k] {
+                best[i][0][k] = top - CHANGE_COST + here;
+                from[i][0][k] = (top_k, min - 1);
+            }
         }
     }
     let mut path = vec![0usize; n];
-    path[n - 1] = (0..24)
-        .max_by(|a, b| best[n - 1][*a].total_cmp(&best[n - 1][*b]))
-        .expect("24 keys");
-    for i in (1..n).rev() {
-        path[i - 1] = from[i][path[i]];
+    let (mut k, mut r) = (
+        (0..24)
+            .max_by(|a, b| best[n - 1][min - 1][*a].total_cmp(&best[n - 1][min - 1][*b]))
+            .expect("24 keys"),
+        min - 1,
+    );
+    for i in (0..n).rev() {
+        path[i] = k;
+        if i > 0 {
+            (k, r) = from[i][r][k];
+        }
     }
 
     let mut out: Vec<Region> = Vec::new();

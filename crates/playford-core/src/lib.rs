@@ -54,8 +54,8 @@ pub use command::{
 };
 pub use describe::{
     DescribeOptions, EventDescription, MAX_LISTED_EVENTS, NoteDescription, PitchSpelling, Target,
-    TupletDescription, Verbosity, accidentals_words, clef_words, describe, describe_event,
-    key_words, pitch_words, tempo_words, time_words,
+    TupletDescription, Verbosity, accidentals_words, clef_words, describe, describe_bar_chunks,
+    describe_event, key_words, pitch_words, tempo_words, time_words,
 };
 pub use describe_diff::describe_diff;
 pub use diff::{

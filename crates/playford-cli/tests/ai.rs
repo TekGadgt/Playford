@@ -300,6 +300,17 @@ fn mcp_runs_features_from_its_own_environment() {
         json!({"protocolVersion": "2025-06-18", "capabilities": {},
                "clientInfo": {"name": "test", "version": "0"}}),
     );
+    let guide = ask(
+        20,
+        "tools/call",
+        json!({"name": "guide", "arguments": {"topic": "workflow"}}),
+    );
+    assert!(
+        guide["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("ai_run")
+    );
     let list = ask(
         2,
         "tools/call",

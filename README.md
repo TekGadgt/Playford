@@ -46,7 +46,7 @@ Then voice it, check it, and look at it:
 ```sh
 playford voice prog.ptf --part Piano      # write the chords out as notes in the piano part
 playford analyze prog.ptf                 # the key, the chord labels, the voice-leading checks
-playford describe prog.ptf --bars 1-4 --full  # every note in sentences, for screen readers
+playford describe prog.ptf --full         # every note in sentences, a bar to a line
 playford export prog.ptf -o prog.musicxml # open in MuseScore, Dorico and so on, to see and hear it
 playford shell prog.ptf                   # edit it interactively, with undo; type `help`
 ```

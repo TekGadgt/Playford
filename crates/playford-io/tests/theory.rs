@@ -479,3 +479,35 @@ proptest! {
         prop_assert!(sounding == 0 || !a.slices.is_empty());
     }
 }
+
+/// The progression an agent found confusing: C Am | Dm7 G7 | Em A7 | Dm, in C major.
+const SHORT_ENDING: &str = r#"ptf 1
+part p "Piano" clefs treble bass
+global 1-4: | time 4/4 key C major | | | |
+p.1 1-4: | <C4 E4 G4>:2 <C4 E4 A4>:2 | <C4 F4 A4>:2 <B3 F4 G4>:2 | <B3 E4 G4>:2 <C#4 E4 G4>:2 | <A3 D4 F4>:1 |
+p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
+"#;
+
+#[test]
+fn a_named_mode_breaks_ties_and_one_bar_is_not_a_key() {
+    let (_, a) = run(SHORT_ENDING, &Options::default());
+    // A minor fits a little better, but the signature says C major.
+    assert_eq!(a.key[0].key.to_string(), "C major");
+    assert!(a.key[0].matches_signature);
+    assert!(
+        a.key
+            .iter()
+            .filter(|e| e.key.to_string() == "A minor")
+            .all(|e| !e.matches_signature)
+    );
+    assert!(
+        a.text(false)
+            .contains("The signature breaks a near tie with A minor")
+    );
+    // No region is a single bar.
+    assert!(
+        a.regions.iter().all(|r| r.last_bar > r.first_bar),
+        "{:?}",
+        regions(&a)
+    );
+}

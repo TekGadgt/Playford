@@ -400,6 +400,22 @@ impl Analysis {
                     ""
                 };
                 let _ = write!(s, "Key: {} (fit {:.2}{sig}).", best.key, best.fit);
+                let closer: Vec<String> = others
+                    .iter()
+                    .filter(|e| e.fit > best.fit)
+                    .map(|e| format!("{} ({:.2})", e.key, e.fit))
+                    .collect();
+                if best.matches_signature && !closer.is_empty() {
+                    let _ = write!(
+                        s,
+                        " The signature breaks a near tie with {}.",
+                        closer.join(" and ")
+                    );
+                }
+                let others: Vec<_> = others
+                    .iter()
+                    .filter(|e| !(best.matches_signature && e.fit > best.fit))
+                    .collect();
                 if !others.is_empty() {
                     let others: Vec<String> = others
                         .iter()

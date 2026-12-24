@@ -656,6 +656,21 @@ fn describe_bars(
     last: MeasureId,
     opts: DescribeOptions,
 ) -> Result<String, CommandError> {
+    Ok(describe_bar_chunks(score, staves, first, last, opts)?.join(" "))
+}
+
+/// A description of bars in pieces: with full verbosity (or one bar) a piece for each
+/// bar, in order, for a reader to say one at a time and stop between; otherwise one
+/// summary. The pieces joined with spaces are [`describe`]'s text for
+/// [`Target::Bars`]. Each piece says the time or key where they change, and in full
+/// the first piece always says both.
+pub fn describe_bar_chunks(
+    score: &Score,
+    staves: &[StaffId],
+    first: MeasureId,
+    last: MeasureId,
+    opts: DescribeOptions,
+) -> Result<Vec<String>, CommandError> {
     let i0 = score
         .measure_index(first)
         .ok_or_else(|| CommandError::not_found(format!("measure {first}")))?;
@@ -702,6 +717,7 @@ fn describe_bars(
         let mut listed = 0usize;
         for i in i0..=i1 {
             let mid = score.measure_id_at(i).expect("index in range");
+            let mut bar = Vec::new();
             let mut head = format!("Bar {}", score.measure_number(i));
             let mut changes = bar_changes(score, i, Transposition::default());
             if opts.verbosity == Verbosity::Full && i == i0 {
@@ -716,11 +732,11 @@ fn describe_bars(
             if !changes.is_empty() {
                 head += &format!(", {}", changes.join(", "));
             }
-            out.push(format!("{head}."));
+            bar.push(format!("{head}."));
             if let Some(h) =
                 crate::annotation::bar_harmony_words(score, i, opts.verbosity == Verbosity::Full)
             {
-                out.push(h);
+                bar.push(h);
             }
             for &s in &staves {
                 let Some(sm) = score.staff_measure(s, mid) else {
@@ -756,17 +772,19 @@ fn describe_bars(
                             .collect()
                     };
                     listed += items.len();
-                    out.push(format!("{name}: {}.", items.join("; ")));
+                    bar.push(format!("{name}: {}.", items.join("; ")));
                     if listed > MAX_LISTED_EVENTS {
-                        out.push(format!(
+                        bar.push(format!(
                             "Stopped after {MAX_LISTED_EVENTS} events; describe fewer bars to hear the rest."
                         ));
-                        return Ok(out.join(" "));
+                        out.push(bar.join(" "));
+                        return Ok(out);
                     }
                 }
             }
+            out.push(bar.join(" "));
         }
-        return Ok(out.join(" "));
+        return Ok(out);
     }
 
     out.push(format!("Bars {n0} to {n1}."));
@@ -823,7 +841,7 @@ fn describe_bars(
         }
         out.push(format!("{}: {}.", label(s), what.join(", ")));
     }
-    Ok(out.join(" "))
+    Ok(vec![out.join(" ")])
 }
 
 fn describe_score(score: &Score, opts: DescribeOptions) -> String {

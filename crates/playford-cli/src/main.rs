@@ -108,7 +108,8 @@ enum Cmd {
         /// A note, by ID (n12).
         #[arg(long, conflicts_with_all = ["bars", "parts"])]
         note: Option<String>,
-        /// Say everything: list every event of a range of bars, not just counts.
+        /// Say everything: every event, a bar to a line (of the whole score, if no bars
+        /// or parts are given), not just counts.
         #[arg(long)]
         full: bool,
         /// Give concert pitch for transposing parts.

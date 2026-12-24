@@ -275,7 +275,7 @@ fn diffs_say_what_harmony_changes() {
         },
     );
     assert!(
-        words.contains("From bar 1, beat 1 to bar 2, beat 1: adds the harmony F sharp m7 over A (vi7 in A major, tonic)."),
+        words.contains("From bar 1, beat 1 to bar 2, beat 1: adds the harmony F sharp minor 7 over A (vi7 in A major, tonic)."),
         "{words}"
     );
     let brief = describe_diff(&before, d.score(), &dd, DescribeOptions::default());
@@ -320,12 +320,12 @@ fn descriptions_say_the_harmony() {
     };
     let brief = bars(0, 0, Verbosity::Brief);
     assert!(
-        brief.contains("Harmony: C from beat 1, F sharp m7 over A from beat 3."),
+        brief.contains("Harmony: C from beat 1, F sharp minor 7 over A from beat 3."),
         "{brief}"
     );
     let full = bars(1, 1, Verbosity::Full);
     assert!(
-        full.contains("Harmony: F sharp m7 over A (vi7 in A major) continues."),
+        full.contains("Harmony: F sharp minor 7 over A (vi7 in A major) continues."),
         "{full}"
     );
     assert!(!bars(2, 2, Verbosity::Full).contains("Harmony"));

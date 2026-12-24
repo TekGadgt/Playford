@@ -75,16 +75,20 @@ half rest, `<C4 E4 G4>:2` a chord). The `ptf` topic is the full format.
   at 60 is `4.=60`, not `4=60`.
 - Bars are numbered as people number them; a pickup is bar 0.
 
-## AI features
-- `ai_features` lists features that ask a model (Claude or GPT, configured where this
-  server runs) about the score; `ai_run` runs one. `ask` answers a question. Calls are
-  logged on that machine and kept to a token budget. A feature that proposes a change
-  opens it as a preview unless `apply: true`.
-
 ## Other files
 - `export` writes MusicXML (for other notation programs) or MIDI next to the score.
 - `import_musicxml` reads a MusicXML file into a new PTF score and lists what could
   not be kept.
+";
+
+/// Added to the workflow when the AI tools are offered (`--allow-ai`).
+const AI_WORKFLOW: &str = "
+## AI features
+- `ai_features` lists features that ask a model (Claude or GPT, configured where this
+  server runs) about the score; `ai_run` runs one. `ask` answers a question. Calls are
+  logged on that machine, cost the person running the server money, and are kept to a
+  token budget. A feature that proposes a change opens it as a preview unless
+  `apply: true`.
 ";
 
 /// A score being worked on.
@@ -681,6 +685,7 @@ fn args<T: DeserializeOwned>(v: Value) -> Result<T, Failure> {
 impl Playford {
     fn guide(&mut self, a: GuideArgs) -> Result<String, Failure> {
         Ok(match a.topic {
+            Topic::Workflow if self.ai_left.is_some() => format!("{WORKFLOW}{AI_WORKFLOW}"),
             Topic::Workflow => WORKFLOW.to_string(),
             Topic::Ptf => PTF_GUIDE.to_string(),
             Topic::Commands => serde_json::to_string_pretty(&playford_core::transaction_schema())

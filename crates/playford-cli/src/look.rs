@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use playford_core::{
     Caret, DescribeOptions, EventDescription, EventId, Move, NoteId, PartId, Score, StaffId,
-    Target, Verbosity, describe, describe_event, navigate,
+    Target, Verbosity, describe, describe_bar_chunks, describe_event, navigate,
 };
 
 use crate::files::Failure;
@@ -52,14 +52,57 @@ pub fn describe_cmd(score: &Score, ask: Ask, opts: DescribeOptions) -> Result<St
                 .measure_id_at(score.measure_count() - 1)
                 .expect("has bars"),
         }
+    } else if opts.verbosity == Verbosity::Full && score.measure_count() > 0 {
+        // The whole score in full: what it is, then every bar.
+        let head = describe(score, &Target::Score, opts).map_err(fail)?;
+        let all = Target::Bars {
+            staves: Vec::new(),
+            first: score.measure_id_at(0).expect("has bars"),
+            last: score
+                .measure_id_at(score.measure_count() - 1)
+                .expect("has bars"),
+        };
+        return bar_text(score, head.into(), &all, opts, ask.json);
     } else {
         Target::Score
     };
+    if matches!(target, Target::Bars { .. }) {
+        return bar_text(score, None, &target, opts, ask.json);
+    }
     let text = describe(score, &target, opts).map_err(fail)?;
     Ok(if ask.json {
         serde_json::to_string_pretty(&serde_json::json!({ "text": text })).expect("text serializes")
     } else {
         text
+    })
+}
+
+/// Bars described a bar to a line (in full), so a screen reader can go line by line;
+/// as JSON, the text and the bars' pieces.
+fn bar_text(
+    score: &Score,
+    head: Option<String>,
+    target: &Target,
+    opts: DescribeOptions,
+    json: bool,
+) -> Result<String, Failure> {
+    let Target::Bars {
+        staves,
+        first,
+        last,
+    } = target
+    else {
+        unreachable!("only bars are described in pieces")
+    };
+    let bars = describe_bar_chunks(score, staves, *first, *last, opts)
+        .map_err(|e| Failure(report::command_error(&e)))?;
+    let lines: Vec<&str> = head.iter().chain(&bars).map(String::as_str).collect();
+    Ok(if json {
+        let text = lines.join(" ");
+        serde_json::to_string_pretty(&serde_json::json!({ "text": text, "bars": bars }))
+            .expect("text serializes")
+    } else {
+        lines.join("\n")
     })
 }
 

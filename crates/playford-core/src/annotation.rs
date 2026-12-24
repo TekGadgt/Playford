@@ -104,9 +104,10 @@ pub struct Harmony {
 pub const MAX_SYMBOL_LEN: usize = 32;
 
 impl Harmony {
-    /// The span's content in words, for descriptions: "F sharp m7 over A (ii65 in E
-    /// major, predominant)". Accidentals and slashes are spelled out, because screen
-    /// readers do not all read them well; the rest of the symbol is read as written.
+    /// The span's content in words, for descriptions: "F sharp minor 7 over A (ii65 in E
+    /// major, predominant)". Accidentals, slashes and the chord's quality are spelled
+    /// out, because screen readers do not all read them well; Roman numerals are read
+    /// as written.
     pub fn words(&self) -> String {
         let mut out = symbol_words(&self.symbol);
         let mut more = Vec::new();
@@ -133,7 +134,7 @@ impl Harmony {
 }
 
 /// A chord symbol or numeral with its accidentals and slashes in words: "F#m7/A" is
-/// "F sharp m7 over A", "bVI" is "flat VI".
+/// "F sharp minor 7 over A", "bVI" is "flat VI".
 pub fn symbol_words(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut words: Vec<String> = Vec::new();
@@ -170,7 +171,49 @@ pub fn symbol_words(s: &str) -> String {
         }
     }
     flush(&mut word, &mut words);
+    // The chord's quality, after its root and the root's accidental, said in words, as
+    // a screen reader would otherwise say "m" as a letter.
+    let mut root = false;
+    for w in words.iter_mut() {
+        let is_root = w.len() == 1 && "ABCDEFG".contains(w.as_str());
+        if root && w != "sharp" && w != "flat" {
+            *w = quality_words(w);
+            root = false;
+        } else if is_root {
+            root = true;
+        }
+    }
     words.join(" ")
+}
+
+/// A chord symbol's quality in words: "m7" is "minor 7", "maj9" is "major 9".
+fn quality_words(q: &str) -> String {
+    const NAMES: &[(&str, &str)] = &[
+        ("m7b5", "half-diminished 7"),
+        ("maj", "major"),
+        ("min", "minor"),
+        ("dim", "diminished"),
+        ("aug", "augmented"),
+        ("m", "minor"),
+        ("°", "diminished"),
+        ("ø", "half-diminished"),
+        ("+", "augmented"),
+        ("Δ", "major"),
+    ];
+    for (short, long) in NAMES {
+        if let Some(rest) = q.strip_prefix(short) {
+            return if rest.is_empty() {
+                long.to_string()
+            } else {
+                format!("{long} {rest}")
+            };
+        }
+    }
+    match q.find(|c: char| !c.is_ascii_digit()) {
+        // "7sus4": the number, then the rest.
+        Some(i) if i > 0 => format!("{} {}", &q[..i], &q[i..]),
+        _ => q.to_string(),
+    }
 }
 
 /// Whether a character may be part of a chord symbol or Roman numeral: ASCII letters
@@ -1100,8 +1143,14 @@ mod tests {
 
     #[test]
     fn symbols_are_read_in_words() {
-        assert_eq!(symbol_words("F#m7/A"), "F sharp m7 over A");
-        assert_eq!(symbol_words("Bbmaj7"), "B flat maj7");
+        assert_eq!(symbol_words("F#m7/A"), "F sharp minor 7 over A");
+        assert_eq!(symbol_words("Bbmaj7"), "B flat major 7");
+        assert_eq!(symbol_words("Am"), "A minor");
+        assert_eq!(symbol_words("Bm7b5"), "B half-diminished 7");
+        assert_eq!(symbol_words("C#dim7"), "C sharp diminished 7");
+        assert_eq!(symbol_words("Gsus4"), "G sus4");
+        assert_eq!(symbol_words("G7sus4"), "G 7 sus4");
+        assert_eq!(symbol_words("Eaug"), "E augmented");
         assert_eq!(symbol_words("bVI"), "flat VI");
         assert_eq!(symbol_words("C"), "C");
         assert_eq!(symbol_words("G7/B"), "G 7 over B");

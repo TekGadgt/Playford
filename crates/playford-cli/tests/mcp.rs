@@ -127,6 +127,7 @@ fn tools_are_listed_with_object_schemas() {
     }
     let guide = c.ok("guide", json!({"topic": "workflow"}));
     assert!(guide.contains("apply_chunk"));
+    assert!(!guide.contains("ai_run"), "{guide}");
     assert!(c.ok("guide", json!({"topic": "ptf"})).contains("harmony"));
     assert!(
         c.ok("guide", json!({"topic": "commands"}))
