@@ -1,1 +1,26 @@
 //! AI provider adapters and feature pipelines (milestone 2). See docs/DESIGN.md §7.
+//!
+//! - [`provider`]: the provider-neutral request and response, and the [`Provider`] trait.
+//! - [`anthropic`], [`openai`]: adapters. [`mock`]: scripted, recording and replaying
+//!   providers, so nothing in the tests talks to a real API.
+//! - [`config`]: which provider to build; [`keys`]: where keys come from.
+//! - [`pipeline`]: budgeted, logged calls with validate-and-repair; [`log`]: the log.
+//! - [`feature`]: the features themselves.
+
+pub mod anthropic;
+pub mod config;
+pub mod feature;
+pub mod keys;
+pub mod log;
+pub mod mock;
+pub mod openai;
+pub mod pipeline;
+pub mod provider;
+
+pub use config::{Kind, ProviderConfig};
+pub use feature::{Context, Feature, FeatureInfo, Outcome};
+pub use log::Log;
+pub use pipeline::Session;
+pub use provider::{
+    AiError, Effort, Message, Part, Provider, Request, Response, Role, Stop, ToolSpec, Usage,
+};

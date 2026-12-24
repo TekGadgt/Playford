@@ -1,0 +1,489 @@
+//! OpenAI's models, and any server that speaks its Chat Completions API (llama.cpp,
+//! Ollama, LM Studio, vLLM, ...), over blocking HTTP.
+//!
+//! Chat Completions rather than the Responses API because local servers implement it;
+//! everything Playford sends (text, images, PDFs, tools, a JSON schema) fits it.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::provider::{AiError, Message, Part, Provider, Request, Response, Role, Stop, Usage};
+
+/// The default model: GPT-6.2 Sol.
+pub const DEFAULT_MODEL: &str = "gpt-6.2-sol";
+pub const OPENAI_URL: &str = "https://api.openai.com/v1";
+
+const ATTEMPTS: u32 = 3;
+
+pub struct OpenAi {
+    agent: ureq::Agent,
+    base_url: String,
+    model: String,
+    key: Option<String>,
+}
+
+impl OpenAi {
+    /// A client for `base_url` (OpenAI's own when `None`). Local servers usually need
+    /// no key; OpenAI's does.
+    pub fn new(model: &str, key: Option<String>, base_url: Option<&str>) -> Result<Self, AiError> {
+        let base_url = base_url
+            .unwrap_or(OPENAI_URL)
+            .trim_end_matches('/')
+            .to_string();
+        if key.is_none() && base_url == OPENAI_URL {
+            return Err(AiError::NoCredentials {
+                provider: "openai".into(),
+                hint: "set OPENAI_API_KEY or run `playford ai login openai`".into(),
+            });
+        }
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(600)))
+            .build()
+            .into();
+        Ok(OpenAi {
+            agent,
+            base_url,
+            model: model.to_string(),
+            key,
+        })
+    }
+
+    fn official(&self) -> bool {
+        self.base_url == OPENAI_URL
+    }
+}
+
+fn data_url(media_type: &str, data: &str) -> String {
+    format!("data:{media_type};base64,{data}")
+}
+
+fn messages(r: &Request, out: &mut Vec<Value>) {
+    for m in &r.messages {
+        match m.role {
+            Role::User => user(m, out),
+            Role::Assistant => out.push(assistant(m)),
+        }
+    }
+}
+
+fn user(m: &Message, out: &mut Vec<Value>) {
+    // Tool results are messages of their own, and must come straight after the call.
+    let mut parts = Vec::new();
+    let mut only_text = true;
+    for p in &m.content {
+        match p {
+            Part::ToolResult {
+                id,
+                content,
+                is_error,
+            } => {
+                let content = if *is_error {
+                    format!("Error: {content}")
+                } else {
+                    content.clone()
+                };
+                out.push(json!({"role": "tool", "tool_call_id": id, "content": content}));
+            }
+            Part::Text { text } => parts.push(json!({"type": "text", "text": text})),
+            Part::Image { media_type, data } => {
+                only_text = false;
+                parts.push(
+                    json!({"type": "image_url", "image_url": {"url": data_url(media_type, data)}}),
+                );
+            }
+            Part::Pdf { data } => {
+                only_text = false;
+                parts.push(json!({"type": "file", "file": {
+                    "filename": "score.pdf", "file_data": data_url("application/pdf", data),
+                }}));
+            }
+            Part::ToolCall { .. } | Part::Opaque { .. } => {}
+        }
+    }
+    if parts.is_empty() {
+        return;
+    }
+    // Plain strings where possible: some local servers take nothing else.
+    let content = if only_text {
+        json!(
+            parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        )
+    } else {
+        Value::Array(parts)
+    };
+    out.push(json!({"role": "user", "content": content}));
+}
+
+fn assistant(m: &Message) -> Value {
+    let text: String = m
+        .content
+        .iter()
+        .filter_map(|p| match p {
+            Part::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let calls: Vec<Value> = m
+        .content
+        .iter()
+        .filter_map(|p| match p {
+            Part::ToolCall { id, name, input } => Some(json!({
+                "id": id, "type": "function",
+                "function": {"name": name, "arguments": input.to_string()},
+            })),
+            _ => None,
+        })
+        .collect();
+    let mut v = json!({"role": "assistant", "content": if text.is_empty() { Value::Null } else { json!(text) }});
+    if !calls.is_empty() {
+        v["tool_calls"] = Value::Array(calls);
+    }
+    v
+}
+
+/// The Chat Completions request body. `official` is whether it goes to OpenAI itself,
+/// whose newer parameters local servers may not know.
+pub fn body(model: &str, r: &Request, official: bool) -> Value {
+    let mut msgs = Vec::new();
+    if !r.system.is_empty() {
+        msgs.push(json!({"role": "system", "content": r.system}));
+    }
+    messages(r, &mut msgs);
+    let mut b = json!({"model": model, "messages": msgs});
+    if official {
+        b["max_completion_tokens"] = json!(r.max_tokens);
+        if let Some(e) = r.effort {
+            b["reasoning_effort"] = json!(e.name());
+        }
+    } else {
+        b["max_tokens"] = json!(r.max_tokens);
+    }
+    if !r.tools.is_empty() {
+        b["tools"] = r
+            .tools
+            .iter()
+            .map(|t| {
+                json!({"type": "function", "function": {
+                    "name": t.name, "description": t.description, "parameters": t.input_schema,
+                }})
+            })
+            .collect();
+    }
+    if let Some(s) = &r.output_schema {
+        // Not strict: strict mode wants every property required and no extras, which
+        // Playford's schemas do not promise. The pipeline validates the answer itself.
+        b["response_format"] = json!({"type": "json_schema", "json_schema": {
+            "name": "answer", "schema": s, "strict": false,
+        }});
+    }
+    b
+}
+
+/// A Chat Completions reply.
+pub fn parse(v: &Value) -> Result<Response, AiError> {
+    let choice = &v["choices"][0];
+    let msg = &choice["message"];
+    if !msg.is_object() {
+        return Err(AiError::Transport(format!(
+            "a reply without a message: {v}"
+        )));
+    }
+    let mut content = Vec::new();
+    if let Some(t) = msg["content"].as_str().filter(|t| !t.is_empty()) {
+        content.push(Part::text(t));
+    }
+    for c in msg["tool_calls"].as_array().into_iter().flatten() {
+        let args = c["function"]["arguments"].as_str().unwrap_or("{}");
+        content.push(Part::ToolCall {
+            id: c["id"].as_str().unwrap_or_default().to_string(),
+            name: c["function"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            input: serde_json::from_str(args).unwrap_or_else(|_| json!(args)),
+        });
+    }
+    let refusal = msg["refusal"].as_str().map(String::from);
+    let stop = match (choice["finish_reason"].as_str(), refusal) {
+        (_, Some(r)) => Stop::Refusal {
+            explanation: Some(r),
+        },
+        (Some("stop"), None) => Stop::EndTurn,
+        (Some("tool_calls") | Some("function_call"), None) => Stop::ToolUse,
+        (Some("length"), None) => Stop::MaxTokens,
+        (Some("content_filter"), None) => Stop::Refusal { explanation: None },
+        (Some(other), None) => Stop::Other {
+            reason: other.to_string(),
+        },
+        (None, None) => Stop::EndTurn,
+    };
+    Ok(Response {
+        model: v["model"].as_str().unwrap_or_default().to_string(),
+        content,
+        stop,
+        usage: Usage {
+            input_tokens: v["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+            output_tokens: v["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        },
+    })
+}
+
+fn retry_after(resp: &ureq::http::Response<ureq::Body>) -> Option<Duration> {
+    let secs: f64 = resp
+        .headers()
+        .get("retry-after")?
+        .to_str()
+        .ok()?
+        .parse()
+        .ok()?;
+    Some(Duration::from_secs_f64(secs.clamp(0.0, 30.0)))
+}
+
+impl Provider for OpenAi {
+    fn id(&self) -> &str {
+        "openai"
+    }
+
+    fn model(&self) -> &str {
+        &self.model
+    }
+
+    fn complete(&self, r: &Request) -> Result<Response, AiError> {
+        let url = format!("{}/chat/completions", self.base_url);
+        let b = body(&self.model, r, self.official());
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let mut req = self.agent.post(&url);
+            if let Some(k) = &self.key {
+                req = req.header("Authorization", &format!("Bearer {k}"));
+            }
+            let mut resp = match req.send_json(&b) {
+                Ok(resp) => resp,
+                Err(e) if attempt < ATTEMPTS => {
+                    log_retry(&e.to_string());
+                    std::thread::sleep(Duration::from_secs(attempt as u64));
+                    continue;
+                }
+                Err(e) => return Err(AiError::Transport(e.to_string())),
+            };
+            let status = resp.status().as_u16();
+            if (status == 429 || status >= 500) && attempt < ATTEMPTS {
+                let wait = retry_after(&resp).unwrap_or(Duration::from_secs(attempt as u64));
+                log_retry(&format!("status {status}"));
+                std::thread::sleep(wait);
+                continue;
+            }
+            let text = resp
+                .body_mut()
+                .with_config()
+                .limit(64 * 1024 * 1024)
+                .read_to_string()
+                .map_err(|e| AiError::Transport(e.to_string()))?;
+            let v: Value = serde_json::from_str(&text).map_err(|_| {
+                AiError::Transport(format!("status {status}, not JSON: {}", snippet(&text)))
+            })?;
+            if !(200..300).contains(&status) {
+                let message = v["error"]["message"]
+                    .as_str()
+                    .map_or_else(|| snippet(&text), String::from);
+                return Err(AiError::Api {
+                    status: Some(status),
+                    message,
+                });
+            }
+            return parse(&v);
+        }
+    }
+}
+
+fn log_retry(why: &str) {
+    eprintln!("playford: retrying the OpenAI request ({why})");
+}
+
+fn snippet(s: &str) -> String {
+    s.chars().take(300).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{Effort, ToolSpec};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    fn request() -> Request {
+        let mut r = Request::new(
+            "Be brief.",
+            vec![
+                Message::user("Look"),
+                Message::assistant(vec![
+                    Part::text("Calling."),
+                    Part::ToolCall {
+                        id: "c1".into(),
+                        name: "t".into(),
+                        input: json!({"a": 1}),
+                    },
+                ]),
+                Message {
+                    role: Role::User,
+                    content: vec![
+                        Part::ToolResult {
+                            id: "c1".into(),
+                            content: "done".into(),
+                            is_error: false,
+                        },
+                        Part::Image {
+                            media_type: "image/png".into(),
+                            data: "AAAA".into(),
+                        },
+                    ],
+                },
+            ],
+        );
+        r.effort = Some(Effort::Low);
+        r.output_schema = Some(json!({"type": "object"}));
+        r.tools.push(ToolSpec {
+            name: "t".into(),
+            description: "d".into(),
+            input_schema: json!({"type": "object"}),
+        });
+        r
+    }
+
+    #[test]
+    fn requests_are_built_for_chat_completions() {
+        let b = body(DEFAULT_MODEL, &request(), true);
+        let m = b["messages"].as_array().unwrap();
+        assert_eq!(m[0]["role"], "system");
+        assert_eq!(m[1]["content"], "Look");
+        assert_eq!(m[2]["tool_calls"][0]["function"]["arguments"], r#"{"a":1}"#);
+        assert_eq!(m[3]["role"], "tool");
+        assert_eq!(m[3]["tool_call_id"], "c1");
+        assert_eq!(m[4]["content"][0]["type"], "image_url");
+        assert_eq!(b["reasoning_effort"], "low");
+        assert_eq!(b["max_completion_tokens"], 16_000);
+        assert_eq!(b["response_format"]["json_schema"]["strict"], false);
+        assert_eq!(b["tools"][0]["function"]["name"], "t");
+
+        let local = body("llama", &request(), false);
+        assert_eq!(local["max_tokens"], 16_000);
+        assert!(local.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn replies_are_read() {
+        let r = parse(&json!({
+            "model": "gpt-6.2-sol",
+            "choices": [{"finish_reason": "tool_calls", "message": {
+                "content": null,
+                "tool_calls": [{"id": "c", "type": "function",
+                    "function": {"name": "t", "arguments": "{\"x\":2}"}}],
+            }}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+        }))
+        .unwrap();
+        assert_eq!(r.stop, Stop::ToolUse);
+        assert_eq!(r.tool_calls().next().unwrap().2, &json!({"x": 2}));
+        assert_eq!(r.usage.total(), 10);
+
+        let refused = parse(&json!({"choices": [{"finish_reason": "stop",
+            "message": {"content": null, "refusal": "no"}}]}))
+        .unwrap();
+        assert_eq!(
+            refused.stop,
+            Stop::Refusal {
+                explanation: Some("no".into())
+            }
+        );
+    }
+
+    /// A one-shot HTTP server: answers each connection with the next reply in turn,
+    /// and hands back what it was sent.
+    fn serve(replies: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, body) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    head.push_str(&line);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut buf = vec![0; len];
+                reader.read_exact(&mut buf).unwrap();
+                seen.push(head + &String::from_utf8(buf).unwrap());
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nRetry-After: 0\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn a_local_server_is_called_and_busy_answers_are_retried() {
+        let (url, server) = serve(vec![
+            (503, r#"{"error":{"message":"busy"}}"#),
+            (
+                200,
+                r#"{"model":"llama","choices":[{"finish_reason":"stop","message":{"content":"hi"}}]}"#,
+            ),
+        ]);
+        let p = OpenAi::new("llama", None, Some(&url)).unwrap();
+        let r = p
+            .complete(&Request::new("", vec![Message::user("x")]))
+            .unwrap();
+        assert_eq!(r.text(), "hi");
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].starts_with("POST /v1/chat/completions"));
+        assert!(!seen[1].to_ascii_lowercase().contains("authorization"));
+    }
+
+    #[test]
+    fn errors_carry_the_providers_message_and_keys_are_sent() {
+        let (url, server) = serve(vec![(400, r#"{"error":{"message":"bad model"}}"#)]);
+        let p = OpenAi::new("x", Some("sk-test".into()), Some(&url)).unwrap();
+        let e = p
+            .complete(&Request::new("", vec![Message::user("x")]))
+            .unwrap_err();
+        assert_eq!(
+            e,
+            AiError::Api {
+                status: Some(400),
+                message: "bad model".into()
+            }
+        );
+        assert!(server.join().unwrap()[0].contains("Bearer sk-test"));
+    }
+
+    #[test]
+    fn openai_itself_needs_a_key() {
+        assert!(matches!(
+            OpenAi::new(DEFAULT_MODEL, None, None),
+            Err(AiError::NoCredentials { .. })
+        ));
+    }
+}

@@ -299,3 +299,74 @@ pub fn import(path: &str, bytes: &[u8], all: bool) -> Result<(Document, String, 
     let lost = imported.losses.len();
     Ok((imported.document, note, lost))
 }
+
+/// Most tokens (in and out, every call together) one AI run may use, unless asked
+/// otherwise.
+pub const DEFAULT_BUDGET: u64 = 200_000;
+
+/// The AI features, one to a line.
+pub fn features_text() -> String {
+    let mut out = String::new();
+    for f in playford_ai::feature::registry() {
+        let i = f.info();
+        let kind = if i.changes_score {
+            "proposes a change"
+        } else {
+            "answers only"
+        };
+        out += &format!("{:<12} {} ({kind}). {}\n", i.id, i.title, i.description);
+        if let Some(props) = i.args_schema["properties"].as_object() {
+            for (name, p) in props {
+                out += &format!(
+                    "{:<12}   {name}: {}\n",
+                    "",
+                    p["description"].as_str().unwrap_or_default()
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Runs an AI feature on a score. What it says, and a line on what the run used.
+pub fn ai_run(
+    provider: &dyn playford_ai::Provider,
+    score: &Score,
+    feature: &str,
+    args: serde_json::Value,
+    bars: Option<Range<usize>>,
+    budget: u64,
+) -> Result<(playford_ai::Outcome, String), Failure> {
+    let ai = |e: playford_ai::AiError| Failure(e.to_string());
+    let f = playford_ai::feature::find(feature).map_err(ai)?;
+    if !args.is_object() {
+        return Err(Failure(format!(
+            "{feature}: its arguments must be a JSON object"
+        )));
+    }
+    let log = playford_ai::Log::from_env();
+    let session = playford_ai::Session::new(provider, &log, feature, Some(budget));
+    let cx = playford_ai::Context {
+        score,
+        bars,
+        args,
+        session: &session,
+    };
+    let result = f.run(&cx);
+    match &result {
+        Ok(o) => session.finish(Ok(&serde_json::to_value(o).expect("outcomes serialize"))),
+        Err(e) => session.finish(Err(e)),
+    }
+    let outcome = result.map_err(ai)?;
+    let used = session.used();
+    let calls = session.calls();
+    let usage = format!(
+        "({} {}: {calls} call{}, {} tokens in, {} out)",
+        provider.id(),
+        provider.model(),
+        if calls == 1 { "" } else { "s" },
+        used.input_tokens,
+        used.output_tokens
+    );
+    Ok((outcome, usage))
+}

@@ -2,6 +2,7 @@
 //! JSON (the same commands models use). Commands that change a score save it in place,
 //! or to `--output`.
 
+mod ai;
 mod files;
 mod look;
 mod mcp;
@@ -209,6 +210,12 @@ enum Cmd {
         /// Replace the output file if it exists.
         #[arg(long)]
         force: bool,
+    },
+    /// Ask AI models about a score, run AI features, and manage provider keys. Calls
+    /// are logged locally; see `playford ai status`.
+    Ai {
+        #[command(subcommand)]
+        cmd: ai::AiCmd,
     },
     /// Edit a score interactively, with undo and previews. Also reads a script of
     /// shell commands from standard input. Type `help` inside for the commands.
@@ -632,6 +639,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             }
             Ok(())
         }
+        Cmd::Ai { cmd } => ai::run(cmd),
         Cmd::Shell { .. } | Cmd::Mcp { .. } => unreachable!("handled in main"),
         Cmd::Instruments { json } => {
             if json {

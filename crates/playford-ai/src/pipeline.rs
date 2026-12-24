@@ -1,0 +1,304 @@
+//! A feature's run: every call goes through a [`Session`], which keeps to the token
+//! budget, logs, and turns "ask for JSON" into generate → validate → repair.
+
+use std::cell::Cell;
+
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::log::Log;
+use crate::provider::{AiError, Message, Provider, Request, Response, Stop, Usage};
+
+pub struct Session<'a> {
+    provider: &'a dyn Provider,
+    log: &'a Log,
+    feature: String,
+    run_id: String,
+    budget: Option<u64>,
+    used: Cell<Usage>,
+    calls: Cell<u32>,
+}
+
+/// How many times a bad answer is sent back for correction.
+pub const REPAIRS: usize = 2;
+
+impl<'a> Session<'a> {
+    pub fn new(
+        provider: &'a dyn Provider,
+        log: &'a Log,
+        feature: &str,
+        budget: Option<u64>,
+    ) -> Self {
+        Session {
+            provider,
+            log,
+            feature: feature.to_string(),
+            run_id: crate::log::run_id(),
+            budget,
+            used: Cell::new(Usage::default()),
+            calls: Cell::new(0),
+        }
+    }
+
+    pub fn provider(&self) -> &dyn Provider {
+        self.provider
+    }
+
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
+    pub fn used(&self) -> Usage {
+        self.used.get()
+    }
+
+    pub fn calls(&self) -> u32 {
+        self.calls.get()
+    }
+
+    fn entry(&self, kind: &str) -> serde_json::Map<String, Value> {
+        let mut m = serde_json::Map::new();
+        m.insert("kind".into(), json!(kind));
+        m.insert("run".into(), json!(self.run_id));
+        m.insert("feature".into(), json!(self.feature));
+        m.insert("provider".into(), json!(self.provider.id()));
+        m.insert("model".into(), json!(self.provider.model()));
+        m
+    }
+
+    /// One call, within the budget, logged.
+    pub fn call(&self, r: &Request) -> Result<Response, AiError> {
+        let used = self.used.get().total();
+        if let Some(limit) = self.budget
+            && used >= limit
+        {
+            return Err(AiError::Budget { used, limit });
+        }
+        let result = self.provider.complete(r);
+        self.calls.set(self.calls.get() + 1);
+        let mut e = self.entry("call");
+        e.insert("request".into(), json!(r));
+        match &result {
+            Ok(resp) => {
+                let u = self.used.get();
+                self.used.set(Usage {
+                    input_tokens: u.input_tokens + resp.usage.input_tokens,
+                    output_tokens: u.output_tokens + resp.usage.output_tokens,
+                });
+                e.insert("response".into(), json!(resp));
+            }
+            Err(err) => {
+                e.insert("error".into(), json!(err.to_string()));
+            }
+        }
+        self.log.write(Value::Object(e));
+        result
+    }
+
+    /// A prose answer.
+    pub fn text(&self, r: &Request) -> Result<String, AiError> {
+        let resp = self.call(r)?;
+        match resp.stop {
+            Stop::Refusal { explanation } => Err(AiError::Refused(
+                explanation.unwrap_or_else(|| "no reason was given".into()),
+            )),
+            Stop::MaxTokens if resp.text().trim().is_empty() => Err(AiError::Unusable(
+                "the answer ran out of room before it began".into(),
+            )),
+            _ => Ok(resp.text()),
+        }
+    }
+
+    /// An answer as data: the request is sent with `schema` as its output schema,
+    /// the reply is parsed and passed to `check`, and a reply that fails either is
+    /// sent back with what was wrong, up to [`REPAIRS`] times. The conversation only
+    /// ever grows, as providers that check their history require.
+    pub fn structured<T: DeserializeOwned>(
+        &self,
+        mut r: Request,
+        schema: Value,
+        check: impl Fn(&T) -> Result<(), String>,
+    ) -> Result<T, AiError> {
+        r.output_schema = Some(schema);
+        let mut why = String::new();
+        let mut tries = 0;
+        while tries <= REPAIRS {
+            tries += 1;
+            let resp = self.call(&r)?;
+            match &resp.stop {
+                Stop::Refusal { explanation } => {
+                    return Err(AiError::Refused(
+                        explanation
+                            .clone()
+                            .unwrap_or_else(|| "no reason was given".into()),
+                    ));
+                }
+                // The provider threw its answer away; asking again may work.
+                Stop::SchemaFailed => {
+                    why = "the answer did not fit the schema".into();
+                    continue;
+                }
+                _ => {}
+            }
+            let text = resp.text();
+            let parsed = serde_json::from_str::<T>(strip_fences(&text))
+                .map_err(|e| format!("it is not valid JSON for the schema ({e})"))
+                .and_then(|t| check(&t).map(|()| t));
+            match parsed {
+                Ok(t) => return Ok(t),
+                Err(w) => {
+                    why = if resp.stop == Stop::MaxTokens {
+                        format!("{w}; it ran out of room (max_tokens)")
+                    } else {
+                        w
+                    };
+                    r.messages.push(Message::assistant(resp.content));
+                    r.messages.push(Message::user(format!(
+                        "That answer could not be used: {why}. Reply again with the whole answer, corrected, as JSON only."
+                    )));
+                }
+            }
+        }
+        Err(AiError::Unusable(why))
+    }
+
+    /// Logs how the run ended.
+    pub fn finish(&self, outcome: Result<&Value, &AiError>) {
+        let mut e = self.entry("outcome");
+        e.insert("usage".into(), json!(self.used.get()));
+        e.insert("calls".into(), json!(self.calls.get()));
+        match outcome {
+            Ok(v) => e.insert("outcome".into(), v.clone()),
+            Err(err) => e.insert("error".into(), json!(err.to_string())),
+        };
+        self.log.write(Value::Object(e));
+    }
+}
+
+/// The JSON inside a reply that wrapped it in a Markdown code fence anyway.
+pub fn strip_fences(s: &str) -> &str {
+    let t = s.trim();
+    let Some(rest) = t.strip_prefix("```") else {
+        return t;
+    };
+    let rest = rest.split_once('\n').map_or("", |(_, body)| body);
+    rest.trim_end().strip_suffix("```").unwrap_or(rest).trim()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::Scripted;
+    use crate::provider::{Part, Role};
+    use serde::Deserialize;
+
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct Answer {
+        n: u32,
+    }
+
+    fn even(a: &Answer) -> Result<(), String> {
+        if a.n.is_multiple_of(2) {
+            Ok(())
+        } else {
+            Err(format!("{} is odd", a.n))
+        }
+    }
+
+    #[test]
+    fn bad_answers_are_sent_back_and_the_history_only_grows() {
+        let p = Scripted::texts(&["not json", "```json\n{\"n\": 3}\n```", "{\"n\": 4}"]);
+        let log = Log::off();
+        let s = Session::new(&p, &log, "test", None);
+        let r = Request::new("sys", vec![Message::user("give n")]);
+        let a: Answer = s.structured(r, json!({"type": "object"}), even).unwrap();
+        assert_eq!(a, Answer { n: 4 });
+        let seen = p.requests();
+        assert_eq!(seen.len(), 3);
+        for w in seen.windows(2) {
+            assert!(
+                w[1].messages.starts_with(&w[0].messages),
+                "history was edited"
+            );
+        }
+        let last = seen[2].messages.last().unwrap();
+        assert_eq!(last.role, Role::User);
+        assert!(matches!(&last.content[0], Part::Text { text } if text.contains("3 is odd")));
+        assert!(seen[0].output_schema.is_some());
+    }
+
+    #[test]
+    fn repairs_give_up_and_refusals_stop_at_once() {
+        let p = Scripted::texts(&["x", "y", "z", "never asked"]);
+        let log = Log::off();
+        let s = Session::new(&p, &log, "test", None);
+        let r = Request::new("", vec![Message::user("n")]);
+        let e = s
+            .structured::<Answer>(r.clone(), json!({}), even)
+            .unwrap_err();
+        assert!(matches!(e, AiError::Unusable(_)));
+        assert_eq!(s.calls(), 3);
+
+        let refusing = Scripted::new(vec![Ok(Response {
+            stop: Stop::Refusal {
+                explanation: Some("nope".into()),
+            },
+            ..Response::text_answer("m", "")
+        })]);
+        let s = Session::new(&refusing, &log, "test", None);
+        assert_eq!(
+            s.structured::<Answer>(r, json!({}), even).unwrap_err(),
+            AiError::Refused("nope".into())
+        );
+    }
+
+    #[test]
+    fn the_budget_stops_further_calls_and_calls_are_logged() {
+        let mut reply = Response::text_answer("m", "{\"n\": 1}");
+        reply.usage = Usage {
+            input_tokens: 80,
+            output_tokens: 40,
+        };
+        let p = Scripted::new(vec![Ok(reply.clone()), Ok(reply)]);
+        let dir = std::env::temp_dir().join(format!("playford-log-{}", crate::log::run_id()));
+        let log = Log::at(&dir);
+        let s = Session::new(&p, &log, "test", Some(100));
+        let r = Request::new("", vec![Message::user("n")]);
+        let e = s.structured::<Answer>(r, json!({}), even).unwrap_err();
+        assert_eq!(
+            e,
+            AiError::Budget {
+                used: 120,
+                limit: 100
+            }
+        );
+        assert_eq!(s.calls(), 1);
+
+        let file = std::fs::read_dir(&dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let line: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(line["feature"], "test");
+        assert_eq!(line["response"]["usage"]["input_tokens"], 80);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fences_are_stripped() {
+        assert_eq!(strip_fences("```json\n{}\n```"), "{}");
+        assert_eq!(strip_fences(" {} "), "{}");
+        assert_eq!(strip_fences("```\n[1]\n```\n"), "[1]");
+    }
+}

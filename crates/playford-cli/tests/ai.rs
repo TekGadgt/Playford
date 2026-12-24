@@ -1,0 +1,331 @@
+//! `playford ai` and the MCP AI tools, answered from cassettes: no test calls a real
+//! model, and none reads the keychain or the user's own keys.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::{Value, json};
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir() -> Dir {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "playford-ai-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(d.canonicalize().unwrap())
+}
+
+/// The binary, with the environment of a machine that has no keys, logging into `d`.
+fn command(d: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_playford"));
+    c.current_dir(d);
+    for v in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_PROFILE",
+        "OPENAI_API_KEY",
+        "PLAYFORD_ANTHROPIC_API_KEY",
+        "PLAYFORD_OPENAI_API_KEY",
+        "PLAYFORD_PROVIDER",
+        "PLAYFORD_MODEL",
+        "PLAYFORD_BASE_URL",
+        "PLAYFORD_RECORD",
+        "PLAYFORD_REPLAY",
+        "PLAYFORD_LOG",
+    ] {
+        c.env_remove(v);
+    }
+    c.env("PLAYFORD_NO_KEYCHAIN", "1")
+        .env("PLAYFORD_LOG_DIR", d.join("logs"));
+    c
+}
+
+fn run(d: &Path, args: &[&str]) -> Output {
+    command(d).args(args).output().unwrap()
+}
+
+fn ok(d: &Path, args: &[&str]) -> (String, String) {
+    let o = run(d, args);
+    let (out, err) = (
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    );
+    assert!(o.status.success(), "{args:?} failed:\n{out}\n{err}");
+    (out, err)
+}
+
+fn song(d: &Path) {
+    ok(
+        d,
+        &[
+            "new",
+            "song.ptf",
+            "--part",
+            "Piano:treble,bass",
+            "--bars",
+            "2",
+            "--key",
+            "G major",
+        ],
+    );
+}
+
+fn cassette(d: &Path, texts: &[&str]) -> PathBuf {
+    let path = d.join("answers.jsonl");
+    let lines: Vec<String> = texts
+        .iter()
+        .map(|t| {
+            json!({"response": {
+                "model": "claude-opus-5-6",
+                "content": [{"type": "text", "text": t}],
+                "stop": "end_turn",
+                "usage": {"input_tokens": 1200, "output_tokens": 30},
+            }})
+            .to_string()
+        })
+        .collect();
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    path
+}
+
+fn log_lines(d: &Path) -> Vec<Value> {
+    let mut out = Vec::new();
+    for f in std::fs::read_dir(d.join("logs")).unwrap() {
+        let text = std::fs::read_to_string(f.unwrap().path()).unwrap();
+        out.extend(
+            text.lines()
+                .map(|l| serde_json::from_str::<Value>(l).unwrap()),
+        );
+    }
+    out
+}
+
+#[test]
+fn features_are_listed() {
+    let d = dir();
+    let (out, _) = ok(&d.0, &["ai", "list"]);
+    assert!(out.contains("ask"), "{out}");
+    assert!(out.contains("question"), "{out}");
+    let (json, _) = ok(&d.0, &["ai", "list", "--json"]);
+    let v: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v[0]["id"], "ask");
+    assert_eq!(v[0]["changes_score"], false);
+}
+
+#[test]
+fn questions_are_answered_with_the_score_as_context_and_logged() {
+    let d = dir();
+    song(&d.0);
+    let c = cassette(&d.0, &["It is in G major.\u{1b}[31m"]);
+    let (out, err) = ok(
+        &d.0,
+        &[
+            "ai",
+            "ask",
+            "song.ptf",
+            "What",
+            "key?",
+            "--replay",
+            c.to_str().unwrap(),
+        ],
+    );
+    assert!(out.starts_with("It is in G major."), "{out}");
+    // A model's text cannot drive the terminal.
+    assert!(!out.contains('\u{1b}'), "{out:?}");
+    assert!(err.contains("1 call, 1200 tokens in, 30 out"), "{err}");
+
+    let log = log_lines(&d.0);
+    let call = log.iter().find(|l| l["kind"] == "call").unwrap();
+    assert_eq!(call["feature"], "ask");
+    let sent = call["request"]["messages"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(sent.contains("<score ptf>"), "{sent}");
+    assert!(sent.contains("What key?"), "{sent}");
+    assert!(
+        call["request"]["system"]
+            .as_str()
+            .unwrap()
+            .contains("4.=60")
+    );
+    let outcome = log.iter().find(|l| l["kind"] == "outcome").unwrap();
+    assert_eq!(outcome["usage"]["output_tokens"], 30);
+    assert!(outcome["time"].as_str().unwrap().ends_with('Z'));
+}
+
+#[test]
+fn the_budget_and_bad_arguments_are_refused() {
+    let d = dir();
+    song(&d.0);
+    let c = cassette(&d.0, &["one"]);
+    let o = run(
+        &d.0,
+        &[
+            "ai",
+            "run",
+            "ask",
+            "song.ptf",
+            "-a",
+            "question=hi",
+            "--replay",
+            c.to_str().unwrap(),
+            "--max-tokens",
+            "0",
+        ],
+    );
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("token budget"));
+
+    let o = run(
+        &d.0,
+        &[
+            "ai",
+            "run",
+            "nope",
+            "song.ptf",
+            "--replay",
+            c.to_str().unwrap(),
+        ],
+    );
+    assert!(String::from_utf8_lossy(&o.stderr).contains("\"nope\" is not a feature"));
+
+    let o = run(
+        &d.0,
+        &[
+            "ai",
+            "run",
+            "ask",
+            "song.ptf",
+            "--replay",
+            c.to_str().unwrap(),
+        ],
+    );
+    assert!(String::from_utf8_lossy(&o.stderr).contains("ask needs a question"));
+
+    // Logging off writes nothing.
+    let before = log_lines(&d.0).len();
+    let o = command(&d.0)
+        .env("PLAYFORD_LOG", "off")
+        .args([
+            "ai",
+            "run",
+            "ask",
+            "song.ptf",
+            "-a",
+            "question=hi",
+            "--replay",
+        ])
+        .arg(&c)
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert_eq!(log_lines(&d.0).len(), before);
+}
+
+#[test]
+fn status_says_where_keys_are_without_showing_them() {
+    let d = dir();
+    let (out, _) = ok(&d.0, &["ai", "status"]);
+    assert!(out.contains("anthropic: no key"), "{out}");
+    assert!(
+        out.contains("default: anthropic, model claude-opus-5-6"),
+        "{out}"
+    );
+    assert!(out.contains("keychain: off"), "{out}");
+
+    let o = command(&d.0)
+        .env("OPENAI_API_KEY", "sk-secret-value")
+        .args(["ai", "status"])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("openai: a key, from the OPENAI_API_KEY environment variable"),
+        "{out}"
+    );
+    assert!(out.contains("default: openai, model gpt-6.2-sol"), "{out}");
+    assert!(!out.contains("sk-secret"), "{out}");
+
+    // With the keychain off, login refuses rather than writing the key anywhere.
+    let mut child = command(&d.0)
+        .args(["ai", "login", "openai"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "sk-test").unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("keychain is turned off"));
+}
+
+#[test]
+fn mcp_runs_features_from_its_own_environment() {
+    let d = dir();
+    song(&d.0);
+    let c = cassette(&d.0, &["Two bars of rests."]);
+    let mut child = command(&d.0)
+        .args(["mcp", "--root", "."])
+        .env("PLAYFORD_REPLAY", &c)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |id: u64, method: &str, params: Value| -> Value {
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(input, "{msg}").unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    ask(
+        1,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "test", "version": "0"}}),
+    );
+    let list = ask(
+        2,
+        "tools/call",
+        json!({"name": "ai_features", "arguments": {}}),
+    );
+    assert!(
+        list["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("ask")
+    );
+    let r = ask(
+        3,
+        "tools/call",
+        json!({"name": "ai_run", "arguments": {
+            "path": "song.ptf", "feature": "ask", "args": {"question": "What is here?"}, "bars": "1"}}),
+    );
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(text.starts_with("Two bars of rests."), "{text}");
+    assert!(text.contains("replay claude-opus-5-6: 1 call"), "{text}");
+    let r = ask(
+        4,
+        "tools/call",
+        json!({"name": "ai_run", "arguments": {"path": "../x.ptf", "feature": "ask"}}),
+    );
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let _ = child.kill();
+    let _ = child.wait();
+}

@@ -2,10 +2,28 @@
 //! every change to it visible in review.
 
 use playford_core::{command_schema, diff_schema, transaction_schema};
+use serde_json::Value;
+
+/// The schema with every object's keys sorted, so the snapshot does not depend on
+/// whether another crate in the build turned on serde_json's `preserve_order`.
+fn sorted(v: Value) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut pairs: Vec<_> = m.into_iter().collect();
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(pairs.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+        }
+        Value::Array(a) => Value::Array(a.into_iter().map(sorted).collect()),
+        other => other,
+    }
+}
 
 #[test]
 fn command_schema_snapshot() {
-    insta::assert_json_snapshot!("command_schema", command_schema());
+    insta::assert_json_snapshot!(
+        "command_schema",
+        sorted(serde_json::to_value(command_schema()).unwrap())
+    );
 }
 
 #[test]
@@ -41,5 +59,8 @@ fn transaction_schema_includes_every_command() {
 
 #[test]
 fn diff_schema_snapshot() {
-    insta::assert_json_snapshot!("diff_schema", diff_schema());
+    insta::assert_json_snapshot!(
+        "diff_schema",
+        sorted(serde_json::to_value(diff_schema()).unwrap())
+    );
 }

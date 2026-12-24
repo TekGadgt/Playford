@@ -87,7 +87,30 @@ What to know:
 - **Files can be edited alongside.** If a score changes on disk (in a text editor, say), the server reads it again the next time a tool uses it; its undo history starts again.
 - The agent learns the format from the server itself: the `guide` tool gives a workflow, the PTF format and the command schema.
 
-Tools: `guide`, `new_score`, `show_score`, `describe`, `navigate`, `edit` (JSON commands), `apply_chunk` (PTF), `previews`, `undo`, `check_score`, `analyze`, `voice`, `export`, `import_musicxml`.
+Tools: `guide`, `new_score`, `show_score`, `describe`, `navigate`, `edit` (JSON commands), `apply_chunk` (PTF), `previews`, `undo`, `check_score`, `analyze`, `voice`, `export`, `import_musicxml`, `ai_features`, `ai_run`.
+
+## AI features
+
+Playford can ask a model about a score itself, with Claude (`claude-opus-5-6` by default) or an OpenAI model (`gpt-6.2-sol`), or a local model behind an OpenAI-compatible server.
+
+```sh
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+playford ai ask song.ptf "What key is this in, and where does it modulate?"
+playford ai ask song.ptf --bars 5-8 "Is the voice leading here correct?"
+
+# OpenAI: set OPENAI_API_KEY, or keep it in the system keychain
+playford ai login openai
+playford ai ask song.ptf --provider openai "..."
+
+# A local model (Ollama, llama.cpp, LM Studio, vLLM)
+playford ai ask song.ptf --provider openai --base-url http://localhost:11434/v1 --model llama3.3 "..."
+```
+
+- `playford ai list` lists the features (only `ask` so far); `playford ai run FEATURE SCORE -a name=value` runs any of them. A feature that proposes a change shows it and saves nothing unless `--apply`.
+- `playford ai status` says which keys were found and where (never the keys), the default provider and model, and where the logs are. `PLAYFORD_PROVIDER`, `PLAYFORD_MODEL` and `PLAYFORD_BASE_URL` set the defaults; for the MCP server, set them in its environment.
+- **What is sent:** the score (as PTF), its description and Playford's analysis, with your question, to the provider you chose. Claude Opus 5.6 requires your Anthropic organization to keep 30-day data retention; under zero data retention, use `--model claude-opus-5-5`.
+- **Logs:** every request and answer is a JSON line in a file per day under your local data folder (`~/Library/Application Support/playford/logs` on macOS), readable only by you. `PLAYFORD_LOG_DIR` moves them; `PLAYFORD_LOG=off` turns them off. Keys are never logged.
+- **Cost:** each run stops at 200,000 tokens unless `--max-tokens` says otherwise. `--record FILE` saves a run's calls, and `--replay FILE` answers from them without calling a model.
 
 ## License
 

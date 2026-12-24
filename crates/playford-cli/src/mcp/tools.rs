@@ -75,6 +75,12 @@ half rest, `<C4 E4 G4>:2` a chord). The `ptf` topic is the full format.
   at 60 is `4.=60`, not `4=60`.
 - Bars are numbered as people number them; a pickup is bar 0.
 
+## AI features
+- `ai_features` lists features that ask a model (Claude or GPT, configured where this
+  server runs) about the score; `ai_run` runs one. `ask` answers a question. Calls are
+  logged on that machine and kept to a token budget. A feature that proposes a change
+  opens it as a preview unless `apply: true`.
+
 ## Other files
 - `export` writes MusicXML (for other notation programs) or MIDI next to the score.
 - `import_musicxml` reads a MusicXML file into a new PTF score and lists what could
@@ -92,6 +98,8 @@ struct Open {
 pub struct Playford {
     root: PathBuf,
     open: HashMap<PathBuf, Open>,
+    /// The AI provider, made when a tool first needs one.
+    provider: Option<Box<dyn playford_ai::Provider>>,
 }
 
 fn stamp(bytes: &[u8]) -> u64 {
@@ -116,6 +124,7 @@ impl Playford {
         Ok(Playford {
             root,
             open: HashMap::new(),
+            provider: None,
         })
     }
 
@@ -507,6 +516,32 @@ struct UndoArgs {
 struct PathArgs {
     /// The score file (.ptf).
     path: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NoArgs {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AiRunArgs {
+    /// The score file (.ptf).
+    path: String,
+    /// The feature to run (see ai_features), such as "ask".
+    feature: String,
+    /// The feature's arguments, such as {"question": "..."} for ask.
+    #[serde(default)]
+    args: Option<serde_json::Map<String, Value>>,
+    /// Only these bars: "5" or "5-12". All bars when left out.
+    #[serde(default)]
+    bars: Option<String>,
+    /// For a feature that proposes a change: make it at once instead of opening a
+    /// preview.
+    #[serde(default)]
+    apply: bool,
+    /// Most tokens the run may use, in and out (default 200000).
+    #[serde(default)]
+    max_tokens: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -937,6 +972,38 @@ impl Playford {
         Ok(format!("wrote {}", self.shown(Path::new(&written))))
     }
 
+    fn ai_features(&mut self, _: NoArgs) -> Result<String, Failure> {
+        Ok(ops::features_text())
+    }
+
+    fn ai_run(&mut self, a: AiRunArgs) -> Result<String, Failure> {
+        let (p, note) = self.load(&a.path)?;
+        let range = bars(self.doc(&p).score(), &a.bars)?;
+        if self.provider.is_none() {
+            let built = playford_ai::ProviderConfig::default()
+                .with_env()
+                .and_then(|c| c.build())
+                .map_err(|e| Failure(e.to_string()))?;
+            self.provider = Some(built);
+        }
+        let provider = self.provider.as_deref().expect("made above");
+        let args = Value::Object(a.args.unwrap_or_default());
+        let (outcome, usage) = ops::ai_run(
+            provider,
+            self.doc(&p).score(),
+            &a.feature,
+            args,
+            range,
+            a.max_tokens.unwrap_or(ops::DEFAULT_BUDGET),
+        )?;
+        let mut text = report::safe_lines(&outcome.text);
+        if let Some(tx) = &outcome.transaction {
+            text += "\n";
+            text += &self.change(&p, note, tx, !a.apply, fail, |_| Vec::new())?;
+        }
+        Ok(format!("{}\n{usage}", text.trim_end()))
+    }
+
     fn import(&mut self, a: ImportArgs) -> Result<String, Failure> {
         let src = self.resolve(&a.path, &["musicxml", "xml"])?;
         let out = match &a.output {
@@ -1008,6 +1075,10 @@ fn tools() -> Vec<Tool> {
             "Realize the score's harmony spans as notes in four voices: a piano part (chords over a bass, or chorale style) or four one-staff parts. Replaces what those staves held in those bars."),
         tool!("export", "Export", ExportArgs, export, read_only: false, destructive: true,
             "Write the score as MusicXML (for other notation programs) or as a MIDI file."),
+        tool!("ai_features", "AI features", NoArgs, ai_features, read_only: true, destructive: false,
+            "List the AI features ai_run can run, and their arguments."),
+        tool!("ai_run", "Run AI feature", AiRunArgs, ai_run, read_only: false, destructive: false,
+            "Run an AI feature on a score: it asks a language model, with the score and Playford's analysis as context. `ask` answers a question (args: {question}). Changes are previews unless apply: true."),
         tool!("import_musicxml", "Import MusicXML", ImportArgs, import, read_only: false, destructive: true,
             "Read a MusicXML file into a new PTF score, listing what could not be kept."),
     ]

@@ -1,0 +1,334 @@
+//! Claude, through Anthropic's official Rust SDK.
+//!
+//! The SDK is async; this adapter runs it on a small runtime of its own so the
+//! [`Provider`] trait stays blocking. The request is built as the Messages API's JSON
+//! (which the SDK's parameter types read), sent on the beta endpoint with server-side
+//! refusal fallbacks, and the reply is read back from its JSON. Blocks Playford does
+//! not use (thinking, fallback markers) come back as [`Part::Opaque`] and are sent
+//! back unchanged, so conversations stay append-only as the API requires.
+
+use anthropic::types::beta::messages::MessageCreateParams;
+use anthropic::{CallError, Client, ClientBuilder};
+use serde_json::{Value, json};
+
+use crate::provider::{AiError, Message, Part, Provider, Request, Response, Role, Stop, Usage};
+
+/// The default model: Claude Opus 5.6.
+pub const DEFAULT_MODEL: &str = "claude-opus-5-6";
+
+const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+
+pub struct Anthropic {
+    client: Client,
+    model: String,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl Anthropic {
+    /// A client from the environment (`ANTHROPIC_API_KEY`, an `ant auth login`
+    /// profile, ...), or with the key given, and optionally another base URL.
+    pub fn new(model: &str, key: Option<String>, base_url: Option<&str>) -> Result<Self, AiError> {
+        let mut b = ClientBuilder::from_env();
+        if let Some(k) = key {
+            b = b.api_key(k);
+        }
+        if let Some(u) = base_url {
+            b = b.base_url(u);
+        }
+        let client = b.build().map_err(|e| AiError::NoCredentials {
+            provider: "anthropic".into(),
+            hint: format!("{e} (set ANTHROPIC_API_KEY, run `ant auth login`, or `playford ai login anthropic`)"),
+        })?;
+        Self::with_client(client, model)
+    }
+
+    /// An adapter over a client built elsewhere (a test's mock transport, say).
+    pub fn with_client(client: Client, model: &str) -> Result<Self, AiError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| AiError::Transport(e.to_string()))?;
+        Ok(Anthropic {
+            client,
+            model: model.to_string(),
+            runtime,
+        })
+    }
+}
+
+fn block(part: &Part) -> Option<Value> {
+    Some(match part {
+        Part::Text { text } if text.is_empty() => return None,
+        Part::Text { text } => json!({"type": "text", "text": text}),
+        Part::Image { media_type, data } => json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": media_type, "data": data},
+        }),
+        Part::Pdf { data } => json!({
+            "type": "document",
+            "source": {"type": "base64", "media_type": "application/pdf", "data": data},
+        }),
+        Part::ToolCall { id, name, input } => {
+            json!({"type": "tool_use", "id": id, "name": name, "input": input})
+        }
+        Part::ToolResult {
+            id,
+            content,
+            is_error,
+        } => json!({
+            "type": "tool_result", "tool_use_id": id, "content": content, "is_error": is_error,
+        }),
+        Part::Opaque { provider, block } if provider == "anthropic" => block.clone(),
+        Part::Opaque { .. } => return None,
+    })
+}
+
+fn message(m: &Message) -> Value {
+    let role = match m.role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    };
+    let content: Vec<Value> = m.content.iter().filter_map(block).collect();
+    json!({"role": role, "content": content})
+}
+
+/// The Messages API request body for a request.
+pub fn body(model: &str, r: &Request) -> Value {
+    let mut b = json!({
+        "model": model,
+        "max_tokens": r.max_tokens,
+        "messages": r.messages.iter().map(message).collect::<Vec<_>>(),
+        "fallbacks": "default",
+    });
+    if !r.system.is_empty() {
+        b["system"] = json!(r.system);
+    }
+    if !r.tools.is_empty() {
+        b["tools"] = r
+            .tools
+            .iter()
+            .map(|t| {
+                json!({"name": t.name, "description": t.description, "input_schema": t.input_schema})
+            })
+            .collect();
+    }
+    let mut output = serde_json::Map::new();
+    if let Some(e) = r.effort {
+        output.insert("effort".into(), json!(e.name()));
+    }
+    if let Some(s) = &r.output_schema {
+        output.insert("format".into(), json!({"type": "json_schema", "schema": s}));
+    }
+    if !output.is_empty() {
+        b["output_config"] = Value::Object(output);
+    }
+    b
+}
+
+/// A reply, read from the Messages API's JSON. Only what comes after the last
+/// fallback marker is the answer; what comes before is from a model that declined.
+pub fn parse(v: &Value) -> Result<Response, AiError> {
+    let blocks = v["content"]
+        .as_array()
+        .ok_or_else(|| AiError::Transport(format!("a reply without content: {v}")))?;
+    let start = blocks
+        .iter()
+        .rposition(|b| b["type"] == "fallback")
+        .unwrap_or(0);
+    let mut content = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        let part = match b["type"].as_str() {
+            _ if i < start => continue,
+            Some("text") => Part::text(b["text"].as_str().unwrap_or_default()),
+            Some("tool_use") => Part::ToolCall {
+                id: b["id"].as_str().unwrap_or_default().to_string(),
+                name: b["name"].as_str().unwrap_or_default().to_string(),
+                input: b["input"].clone(),
+            },
+            _ => Part::Opaque {
+                provider: "anthropic".into(),
+                block: b.clone(),
+            },
+        };
+        content.push(part);
+    }
+    let stop = match v["stop_reason"].as_str() {
+        Some("end_turn") | Some("stop_sequence") => Stop::EndTurn,
+        Some("tool_use") => Stop::ToolUse,
+        Some("max_tokens") => Stop::MaxTokens,
+        Some("refusal") => Stop::Refusal {
+            explanation: v["stop_details"]["explanation"].as_str().map(String::from),
+        },
+        Some("schema_enforcement_failed") => Stop::SchemaFailed,
+        Some(other) => Stop::Other {
+            reason: other.to_string(),
+        },
+        None => Stop::Other {
+            reason: "none given".into(),
+        },
+    };
+    Ok(Response {
+        model: v["model"].as_str().unwrap_or_default().to_string(),
+        content,
+        stop,
+        usage: Usage {
+            input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0),
+            output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
+        },
+    })
+}
+
+fn call_error(e: CallError) -> AiError {
+    match e {
+        CallError::Api(e) => AiError::Api {
+            status: Some(e.status().as_u16()),
+            message: e.message().map_or_else(|| e.to_string(), String::from),
+        },
+        other => AiError::Transport(other.to_string()),
+    }
+}
+
+impl Provider for Anthropic {
+    fn id(&self) -> &str {
+        "anthropic"
+    }
+
+    fn model(&self) -> &str {
+        &self.model
+    }
+
+    fn complete(&self, r: &Request) -> Result<Response, AiError> {
+        let params: MessageCreateParams = serde_json::from_value(body(&self.model, r))
+            .map_err(|e| AiError::Transport(format!("could not build the request: {e}")))?;
+        let params = params.add_beta(FALLBACK_BETA);
+        let reply = self
+            .runtime
+            .block_on(async { self.client.beta().messages().create(params).await })
+            .map_err(call_error)?;
+        let v = serde_json::to_value(&reply)
+            .map_err(|e| AiError::Transport(format!("could not read the reply: {e}")))?;
+        parse(&v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{Effort, ToolSpec};
+    use anthropic::transport::mock::MockHttpClient;
+
+    fn request() -> Request {
+        let mut r = Request::new(
+            "Be brief.",
+            vec![
+                Message::user("Hi"),
+                Message::assistant(vec![
+                    Part::Opaque {
+                        provider: "anthropic".into(),
+                        block: json!({"type": "thinking", "thinking": "", "signature": "s"}),
+                    },
+                    Part::Opaque {
+                        provider: "openai".into(),
+                        block: json!({"x": 1}),
+                    },
+                    Part::text("Hello"),
+                ]),
+                Message::user("Again"),
+            ],
+        );
+        r.effort = Some(Effort::High);
+        r.output_schema = Some(json!({"type": "object"}));
+        r.tools.push(ToolSpec {
+            name: "t".into(),
+            description: "d".into(),
+            input_schema: json!({"type": "object"}),
+        });
+        r
+    }
+
+    #[test]
+    fn requests_are_built_for_the_messages_api() {
+        let b = body(DEFAULT_MODEL, &request());
+        assert_eq!(b["model"], DEFAULT_MODEL);
+        assert_eq!(b["system"], "Be brief.");
+        assert_eq!(b["fallbacks"], "default");
+        assert_eq!(b["output_config"]["effort"], "high");
+        assert_eq!(b["output_config"]["format"]["type"], "json_schema");
+        assert_eq!(b["tools"][0]["name"], "t");
+        // Its own thinking goes back unchanged; another provider's blocks do not.
+        let assistant = &b["messages"][1]["content"];
+        assert_eq!(assistant.as_array().unwrap().len(), 2);
+        assert_eq!(assistant[0]["type"], "thinking");
+        // The SDK accepts it.
+        let _: MessageCreateParams = serde_json::from_value(b).unwrap();
+    }
+
+    #[test]
+    fn replies_after_a_fallback_are_the_answer() {
+        let v = json!({
+            "model": "claude-opus-4-8",
+            "content": [
+                {"type": "text", "text": "declined"},
+                {"type": "fallback", "model": "claude-opus-4-8"},
+                {"type": "text", "text": "Sure."},
+                {"type": "tool_use", "id": "c1", "name": "t", "input": {"a": 1}},
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        });
+        let r = parse(&v).unwrap();
+        assert_eq!(r.text(), "Sure.");
+        assert_eq!(r.tool_calls().count(), 1);
+        assert_eq!(r.stop, Stop::ToolUse);
+        assert_eq!(r.usage.total(), 15);
+        assert!(matches!(r.content[0], Part::Opaque { .. }));
+    }
+
+    #[test]
+    fn a_call_goes_through_the_sdk() {
+        let mock = MockHttpClient::new();
+        mock.push_json(
+            200,
+            r#"{"id":"m1","type":"message","role":"assistant","model":"claude-opus-5-6",
+                "content":[{"type":"text","text":"{\"ok\":true}"}],"stop_reason":"end_turn",
+                "stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":4}}"#,
+        );
+        let client = Client::builder()
+            .api_key("test")
+            .max_retries(0)
+            .http_client(mock.clone())
+            .build()
+            .unwrap();
+        let p = Anthropic::with_client(client, DEFAULT_MODEL).unwrap();
+        let r = p.complete(&request()).unwrap();
+        assert_eq!(r.text(), r#"{"ok":true}"#);
+        let sent = mock.requests();
+        assert_eq!(sent.len(), 1);
+        let seen = format!("{:?}", sent[0]);
+        assert!(seen.contains(FALLBACK_BETA), "{seen}");
+    }
+
+    #[test]
+    fn api_errors_say_what_happened() {
+        let mock = MockHttpClient::new();
+        mock.push_json(
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"bad thing"}}"#,
+        );
+        let client = Client::builder()
+            .api_key("test")
+            .max_retries(0)
+            .http_client(mock)
+            .build()
+            .unwrap();
+        let p = Anthropic::with_client(client, DEFAULT_MODEL).unwrap();
+        let e = p.complete(&request()).unwrap_err();
+        assert_eq!(
+            e,
+            AiError::Api {
+                status: Some(400),
+                message: "bad thing".into()
+            }
+        );
+    }
+}
