@@ -114,7 +114,9 @@ impl Rule {
             Rule::UnresolvedSeventh => {
                 "The seventh of a chord does not fall by step when the chord changes."
             }
-            Rule::AugmentedInterval => "A line moves by an augmented interval.",
+            Rule::AugmentedInterval => {
+                "A line moves by an augmented interval (a second, fourth or more; a chromatic half step is fine)."
+            }
             Rule::LargeLeap => "A line leaps by more than an octave.",
             Rule::OutOfRange => "A note is outside the instrument's range.",
             Rule::OutsideComfortableRange => {
@@ -338,7 +340,9 @@ impl Checker<'_> {
                 {
                     let d = Distance::between(prev.pitch, n.pitch);
                     let name = self.line_name(n);
-                    if d.is_augmented() {
+                    // A chromatic half step (C to C sharp) is how a line takes a
+                    // chromatic note without a cross-relation: not an augmented leap.
+                    if d.is_augmented() && d.steps != 0 {
                         self.push(
                             Rule::AugmentedInterval,
                             s,

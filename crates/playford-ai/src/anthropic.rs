@@ -25,15 +25,17 @@ pub struct Anthropic {
 }
 
 impl Anthropic {
-    /// A client from the environment (`ANTHROPIC_API_KEY`, an `ant auth login`
-    /// profile, ...), or with the key given, and optionally another base URL.
+    /// A client for Anthropic's API, with the key given or else the credentials the
+    /// SDK finds (`ANTHROPIC_API_KEY`, an `ant auth login` profile, ...); or for
+    /// another endpoint, with only the key given, so Anthropic credentials never go
+    /// anywhere else.
     pub fn new(model: &str, key: Option<String>, base_url: Option<&str>) -> Result<Self, AiError> {
-        let mut b = ClientBuilder::from_env();
+        let mut b = match base_url {
+            Some(u) => Client::builder().base_url(u),
+            None => ClientBuilder::from_env(),
+        };
         if let Some(k) = key {
             b = b.api_key(k);
-        }
-        if let Some(u) = base_url {
-            b = b.base_url(u);
         }
         let client = b.build().map_err(|e| AiError::NoCredentials {
             provider: "anthropic".into(),

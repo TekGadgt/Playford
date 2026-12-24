@@ -97,8 +97,13 @@ impl ProviderConfig {
         }
         let kind = self.kind();
         let model = self.model();
-        let key = keys::find(kind.id()).map(|(k, _)| k);
-        let base = self.base_url.as_deref();
+        let (base, key) = endpoint(
+            kind,
+            self.kind.is_some(),
+            self.base_url.as_deref(),
+            env(ENDPOINT_KEY),
+            || keys::find(kind.id()).map(|(k, _)| k),
+        )?;
         let p: Box<dyn Provider> = match kind {
             Kind::Anthropic => Box::new(anthropic::Anthropic::new(&model, key, base)?),
             Kind::OpenAi => Box::new(openai::OpenAi::new(&model, key, base)?),
@@ -107,5 +112,160 @@ impl ProviderConfig {
             Some(path) => Box::new(mock::Recorder::new(p, path)),
             None => p,
         })
+    }
+}
+
+/// The key for an endpoint other than the provider's own. Provider keys (from the
+/// environment or the keychain) only ever go to the provider itself.
+pub const ENDPOINT_KEY: &str = "PLAYFORD_BASE_URL_API_KEY";
+
+fn official(kind: Kind, url: &str) -> bool {
+    match kind {
+        Kind::Anthropic => url == "https://api.anthropic.com",
+        Kind::OpenAi => url == openai::OPENAI_URL,
+    }
+}
+
+/// Whether a URL's host is this machine.
+pub fn loopback(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    let host = host.to_ascii_lowercase();
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The base URL to use (none for the provider's own) and the key to send there.
+/// A provider's key goes only to that provider; another endpoint gets the key in
+/// [`ENDPOINT_KEY`], if any, and never over plain HTTP to another machine.
+pub fn endpoint(
+    kind: Kind,
+    named: bool,
+    base_url: Option<&str>,
+    endpoint_key: Option<String>,
+    provider_key: impl FnOnce() -> Option<String>,
+) -> Result<(Option<&str>, Option<String>), AiError> {
+    let base = base_url
+        .map(|u| u.trim().trim_end_matches('/'))
+        .filter(|u| !official(kind, u));
+    let Some(url) = base else {
+        return Ok((None, provider_key()));
+    };
+    if !named {
+        return Err(AiError::Invalid(format!(
+            "a base URL ({url}) needs a provider named with it (--provider anthropic or openai, or PLAYFORD_PROVIDER), to say which API it speaks"
+        )));
+    }
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+        return Err(AiError::Invalid(format!(
+            "{url} is not an http:// or https:// URL"
+        )));
+    }
+    if endpoint_key.is_some() && lower.starts_with("http://") && !loopback(url) {
+        return Err(AiError::Invalid(format!(
+            "will not send {ENDPOINT_KEY} to {url} over plain HTTP; use https://"
+        )));
+    }
+    Ok((Some(url), endpoint_key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider_key() -> Option<String> {
+        Some("sk-provider".into())
+    }
+
+    #[test]
+    fn provider_keys_go_only_to_the_provider() {
+        let k = Kind::OpenAi;
+        assert_eq!(
+            endpoint(k, false, None, None, provider_key).unwrap(),
+            (None, provider_key())
+        );
+        // The official URL, written another way, is still the provider.
+        assert_eq!(
+            endpoint(
+                k,
+                true,
+                Some("https://api.openai.com/v1/"),
+                None,
+                provider_key
+            )
+            .unwrap(),
+            (None, provider_key())
+        );
+        // Anywhere else gets only the endpoint's own key, or none.
+        assert_eq!(
+            endpoint(
+                k,
+                true,
+                Some("http://localhost:11434/v1"),
+                None,
+                provider_key
+            )
+            .unwrap(),
+            (Some("http://localhost:11434/v1"), None)
+        );
+        assert_eq!(
+            endpoint(
+                Kind::Anthropic,
+                true,
+                Some("https://gateway.example/anthropic"),
+                Some("gw".into()),
+                provider_key
+            )
+            .unwrap(),
+            (Some("https://gateway.example/anthropic"), Some("gw".into()))
+        );
+    }
+
+    #[test]
+    fn unclear_or_unsafe_endpoints_are_refused() {
+        let k = Kind::OpenAi;
+        assert!(endpoint(k, false, Some("http://localhost:1/v1"), None, provider_key).is_err());
+        assert!(endpoint(k, true, Some("file:///etc/passwd"), None, provider_key).is_err());
+        assert!(
+            endpoint(
+                k,
+                true,
+                Some("http://10.0.0.5/v1"),
+                Some("x".into()),
+                provider_key
+            )
+            .is_err()
+        );
+        assert!(
+            endpoint(
+                k,
+                true,
+                Some("http://127.0.0.1:8080/v1"),
+                Some("x".into()),
+                provider_key
+            )
+            .is_ok()
+        );
+        assert!(
+            endpoint(
+                k,
+                true,
+                Some("http://localhost.evil.example/v1"),
+                Some("x".into()),
+                provider_key
+            )
+            .is_err()
+        );
+        assert!(loopback("http://[::1]:8080/v1"));
+        assert!(!loopback("http://127.0.0.1.evil.example/"));
     }
 }

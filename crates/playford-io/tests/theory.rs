@@ -76,6 +76,22 @@ fn found(a: &Analysis) -> Vec<(String, i64, String)> {
 }
 
 #[test]
+fn chromatic_half_steps_are_not_augmented_leaps() {
+    let text = r#"ptf 1
+part pno "Piano" clefs treble bass
+global 1-1: | time 4/4 key C major |
+pno.1 1-1: | <G4 C5 E5>:2 <G4 C#5 E5>:2 |
+pno.2 1-1: | C3:2 A2:2 |
+"#;
+    let (_, a) = run(text, &Options::default());
+    assert!(
+        !found(&a).iter().any(|(r, ..)| r == "augmented_interval"),
+        "{:?}",
+        found(&a)
+    );
+}
+
+#[test]
 fn a_chorale_is_named_and_its_mistakes_are_found() {
     let (doc, a) = run(CHORALE, &Options::default());
     assert_eq!(a.key[0].key.to_string(), "C major");
