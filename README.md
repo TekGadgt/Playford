@@ -37,6 +37,8 @@ cargo run -p playford-cli -- analyze song.ptf                # key, chords, voic
 cargo run -p playford-cli -- export song.ptf                 # MusicXML 4.0, as song.musicxml (or -o FILE)
 cargo run -p playford-cli -- export song.ptf -o song.mid     # MIDI
 cargo run -p playford-cli -- import score.musicxml           # MusicXML to PTF, listing anything lost
+cargo run -p playford-cli -- analyze song.ptf --write        # save the chords as harmony spans
+cargo run -p playford-cli -- voice song.ptf --part Piano     # voice the harmony as piano chords (or --style chorale)
 cargo run -p playford-cli -- instruments                     # ranges and transpositions
 cargo run -p playford-cli -- shell song.ptf                  # interactive: undo, previews, save; `help` inside
 ```
@@ -46,6 +48,46 @@ Commands that change a score print what changed and save in place, or to `-o FIL
 `analyze` names the key and key regions, the chord at each change (with alternatives and Roman numerals), and checks the part-writing against common-practice rules and each instrument's range. `--rules` lists the checks, `--off RULE` turns one off, `--slices` lists every change in what sounds, and `--json` gives everything with the IDs of the notes involved.
 
 `export` lets you open a score in another notation program (MuseScore, Dorico, Finale, Sibelius) to see it engraved. Pitches are written as the players read them, so transposing parts appear transposed. Accidentals and simple beaming by beat are worked out for the export.
+
+## Using Playford from an AI agent (MCP)
+
+`playford mcp` is a Model Context Protocol server over standard input and output, so any MCP client (Claude Code, Claude Desktop, Codex, Cursor and others) can read, edit, analyze and voice scores through the same validated commands.
+
+Install the `playford` binary (it goes into `~/.cargo/bin`):
+
+```sh
+cargo install --path crates/playford-cli
+```
+
+Then register it with your client, pointing `--root` at the folder that holds your scores. For Claude Code:
+
+```sh
+claude mcp add playford -- playford mcp --root ~/scores
+```
+
+For clients configured with JSON (Claude Desktop's `claude_desktop_config.json`, Cursor's `mcp.json` and similar), use the full path to the binary:
+
+```json
+{
+  "mcpServers": {
+    "playford": {
+      "command": "/Users/you/.cargo/bin/playford",
+      "args": ["mcp", "--root", "/Users/you/scores"]
+    }
+  }
+}
+```
+
+Then ask the agent something like "make a new score for flute and piano in G major and write an eight-bar melody", "describe bars 1 to 4", or "analyze the harmony and voice it for piano".
+
+What to know:
+
+- **Only the root folder.** The server reads and writes files inside `--root` (the folder it was started in, if not given) and nowhere else: scores must be `.ptf`, exports `.musicxml` or `.mid`.
+- **Changes are saved at once.** Each edit is written to the file as it is made, and can be undone (`undo`) for as long as the server runs. An edit made with `preview: true` is shown first and saved only when accepted.
+- **Files can be edited alongside.** If a score changes on disk (in a text editor, say), the server reads it again the next time a tool uses it; its undo history starts again.
+- The agent learns the format from the server itself: the `guide` tool gives a workflow, the PTF format and the command schema.
+
+Tools: `guide`, `new_score`, `show_score`, `describe`, `navigate`, `edit` (JSON commands), `apply_chunk` (PTF), `previews`, `undo`, `check_score`, `analyze`, `voice`, `export`, `import_musicxml`.
 
 ## License
 

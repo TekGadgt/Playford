@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+schemars.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 playford-core.workspace = true
 playford-theory.workspace = true

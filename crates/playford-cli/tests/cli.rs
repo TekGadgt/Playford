@@ -182,7 +182,7 @@ fn analyze_names_keys_and_chords_and_runs_checks() {
     let rules = ok(&["analyze", "--rules"], &d);
     assert!(rules.contains("voice_crossing"), "{rules}");
     let err = fails(&["analyze", "duet.ptf", "--off", "fifths"], &d);
-    assert!(err.contains("no such check"), "{err}");
+    assert!(err.contains("\"fifths\" is not a check"), "{err}");
 }
 
 #[test]

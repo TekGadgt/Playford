@@ -103,6 +103,22 @@ impl AnyId {
     }
 }
 
+impl fmt::Display for AnyId {
+    /// As the ID's own kind writes it: "e12", "n13".
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AnyId::Part(i) => i.fmt(f),
+            AnyId::Staff(i) => i.fmt(f),
+            AnyId::Measure(i) => i.fmt(f),
+            AnyId::Event(i) => i.fmt(f),
+            AnyId::Note(i) => i.fmt(f),
+            AnyId::Tuplet(i) => i.fmt(f),
+            AnyId::Slur(i) => i.fmt(f),
+            AnyId::Annotation(i) => i.fmt(f),
+        }
+    }
+}
+
 /// Issues IDs from one monotonic counter. IDs start at 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdAllocator {

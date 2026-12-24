@@ -427,6 +427,8 @@ dependencies = [
  "playford-core",
  "playford-io",
  "playford-theory",
+ "schemars",
+ "serde",
  "serde_json",
 ]
 

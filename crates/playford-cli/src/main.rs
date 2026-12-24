@@ -4,6 +4,8 @@
 
 mod files;
 mod look;
+mod mcp;
+mod ops;
 mod report;
 mod shell;
 
@@ -169,6 +171,14 @@ enum Cmd {
         #[command(flatten)]
         out: Output,
     },
+    /// Serve Playford's tools to AI agents over the Model Context Protocol, on
+    /// standard input and output. Only files under the root folder can be read or
+    /// written. Changes are saved as they are made.
+    Mcp {
+        /// The folder whose scores the tools can use. Defaults to the current folder.
+        #[arg(long)]
+        root: Option<String>,
+    },
     /// Write a score as MusicXML 4.0, for other notation programs, or as a MIDI file.
     Export {
         path: String,
@@ -274,6 +284,16 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Cmd::Mcp { root } = &command {
+        let root = std::path::PathBuf::from(root.as_deref().unwrap_or("."));
+        return match mcp::run(&root) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(Failure(msg)) => {
+                eprintln!("{}", report::safe_lines(&msg));
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure(msg)) => {
@@ -281,114 +301,6 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-fn quote(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-/// A new score, written as PTF and loaded, so it is checked like any file.
-fn new_score(
-    parts: &[String],
-    bars: u32,
-    time: &str,
-    key: &str,
-    title: Option<&str>,
-    composer: Option<&str>,
-) -> Result<Document, Failure> {
-    let mut text = String::from("ptf 1\n");
-    if let Some(t) = title {
-        text += &format!("title {}\n", quote(t));
-    }
-    if let Some(c) = composer {
-        text += &format!("composer {}\n", quote(c));
-    }
-    for (i, p) in parts.iter().enumerate() {
-        // A name the instrument table knows ("Clarinet in Bb", "Violin II") gives the
-        // part that instrument, and its staves and transposition unless clefs are given.
-        let (name, clefs) = match p.rsplit_once(':') {
-            Some((n, c)) => (
-                n.trim(),
-                Some(c.split(',').map(str::trim).collect::<Vec<_>>().join(" ")),
-            ),
-            None => (p.trim(), None),
-        };
-        let probe = playford_core::Part {
-            id: PartId(0),
-            name: name.to_string(),
-            instrument: None,
-            transposition: Default::default(),
-            staves: Default::default(),
-        };
-        let known = instrument::for_part(&probe);
-        text += &format!("part p{} {}", i + 1, quote(name));
-        if let Some(inst) = known {
-            text += &format!(" instrument {}", quote(inst.id));
-        }
-        let clefs = clefs.unwrap_or_else(|| {
-            known.map_or("treble".to_string(), |i| {
-                i.clefs
-                    .iter()
-                    .map(|c| ptf::clef_name(*c))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-        });
-        text += &format!(" clefs {clefs}");
-        if let Some(t) = known
-            .map(|i| i.transposition)
-            .filter(|t| *t != Default::default())
-        {
-            text += &format!(" transpose {}/{}", t.diatonic, t.chromatic);
-        }
-        text += "\n";
-    }
-    if bars == 0 {
-        return Err(Failure("--bars must be at least 1".into()));
-    }
-    text += &format!("global 1: | time {time} key {key} |\n");
-    if bars > 1 {
-        text += &format!("global {bars}: | |\n");
-    }
-    ptf::load(&text).map_err(|errs| {
-        Failure(
-            errs.iter()
-                .map(|e| format!("cannot create the score: {}", e.message))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-    })
-}
-
-/// The instrument table as text: ID, name, sounding range, comfortable range, and
-/// transposition, one instrument a line.
-fn instruments_text() -> String {
-    let pitch = |m: u8| {
-        const NAMES: [&str; 12] = [
-            "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
-        ];
-        format!("{}{}", NAMES[m as usize % 12], m as i32 / 12 - 1)
-    };
-    let mut out = String::from(
-        "ID               NAME                 RANGE (SOUNDING)  COMFORTABLE  WRITTEN\n",
-    );
-    for i in instrument::INSTRUMENTS {
-        let t = i.transposition;
-        let written = if t == Default::default() {
-            "at pitch".to_string()
-        } else {
-            format!("{}/{}", t.diatonic, t.chromatic)
-        };
-        out += &format!(
-            "{:<16} {:<20} {:<17} {:<12} {}\n",
-            i.id,
-            i.name,
-            format!("{}-{}", pitch(i.range.0), pitch(i.range.1)),
-            format!("{}-{}", pitch(i.comfortable.0), pitch(i.comfortable.1)),
-            written
-        );
-    }
-    out
 }
 
 pub(crate) fn bar_range(score: &Score, spec: &str) -> Result<std::ops::Range<usize>, Failure> {
@@ -480,7 +392,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                     "{path} already exists (use --force to replace it)"
                 )));
             }
-            let doc = new_score(
+            let doc = ops::new_score(
                 &parts,
                 bars,
                 &time,
@@ -574,39 +486,18 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             }
             let bytes = std::fs::read(&path)
                 .map_err(|e| Failure(format!("{}: {e}", report::safe(&path))))?;
-            let imported = playford_io::musicxml::import_bytes(&bytes).map_err(|e| {
-                Failure(format!(
-                    "{}: {}",
-                    report::safe(&path),
-                    report::safe(&e.to_string())
-                ))
-            })?;
-            let losses = report::losses(&imported.losses, all);
-            if strict && !imported.losses.is_empty() {
+            let (document, note, lost) = ops::import(&path, &bytes, all)?;
+            if strict && lost > 0 {
                 return Err(Failure(format!(
-                    "{}: not imported (--strict): {} thing(s) would be lost\n{losses}",
-                    report::safe(&path),
-                    imported.losses.len()
+                    "{}: not imported (--strict): {lost} thing(s) would be lost\n{note}",
+                    report::safe(&path)
                 )));
             }
-            let s = imported.document.score();
-            let summary = format!(
-                "imported {}: {} part(s), {} bar(s), {} event(s)",
-                report::safe(&path),
-                s.part_count(),
-                s.measure_count(),
-                s.event_count()
-            );
-            let note = if losses.is_empty() {
-                summary
-            } else {
-                format!("{summary}\n{losses}")
-            };
             if out == "-" {
-                print!("{}", ptf::save(&imported.document));
+                print!("{}", ptf::save(&document));
                 eprintln!("{note}");
             } else {
-                files::save(&imported.document, &out)?;
+                files::save(&document, &out)?;
                 println!("{note}\nwrote {}", report::safe(&out));
             }
             Ok(())
@@ -672,40 +563,23 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             output,
             dry_run,
         } => {
-            use playford_theory::{Rule, Rules};
             if rules {
-                for r in Rule::ALL {
-                    println!("{:<26} {}", r.id(), r.description());
-                }
+                print!("{}", ops::rules_text());
                 return Ok(());
             }
             let path = path.expect("clap requires a path");
             let mut doc = files::load(&path)?;
             let score = doc.score();
-            let mut opts = playford_theory::Options {
+            let opts = playford_theory::Options {
                 bars: bars.map(|b| bar_range(score, &b)).transpose()?,
-                rules: Rules::all(),
+                rules: ops::rules(&off)?,
                 ..Default::default()
             };
-            for name in &off {
-                let rule = Rule::from_id(name).ok_or_else(|| {
-                    Failure(format!(
-                        "--off {name:?}: no such check (playford analyze --rules lists them)"
-                    ))
-                })?;
-                opts.rules.turn_off(rule);
-            }
-            let analysis = playford_theory::analyze(score, &opts);
             if write {
-                let Some(command) = analysis.harmony_command(score) else {
-                    return Err(Failure("the score has no bars to analyze".into()));
-                };
+                let tx = ops::write_chords(score, &opts)?;
                 let before = score.clone();
-                doc.apply(&playford_core::Transaction {
-                    label: "Write chords from analysis".into(),
-                    commands: vec![command],
-                })
-                .map_err(|e| Failure(report::safe(&e.to_string())))?;
+                doc.apply(&tx)
+                    .map_err(|e| Failure(report::command_error(&e)))?;
                 let out = Output {
                     output,
                     dry_run,
@@ -714,6 +588,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                 };
                 return finish(&path, &before, &doc, &out);
             }
+            let analysis = playford_theory::analyze(score, &opts);
             if json {
                 println!(
                     "{}",
@@ -732,105 +607,32 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             off,
             out,
         } => {
-            use playford_theory::{Rule, Rules, Texture};
             let mut doc = files::load(&path)?;
             let score = doc.score();
-            let ids = part_ids(score, &parts)?.unwrap_or_default();
-            let staves: Vec<Vec<playford_core::StaffId>> = ids
-                .iter()
-                .map(|p| {
-                    score
-                        .part(*p)
-                        .expect("found")
-                        .staves
-                        .iter()
-                        .copied()
-                        .collect()
-                })
-                .collect();
-            let texture = match staves.as_slice() {
-                [s] if s.len() == 2 => {
-                    let (upper, lower) = (s[0], s[1]);
-                    match style {
-                        Style::Keyboard => Texture::Keyboard { upper, lower },
-                        Style::Chorale => Texture::Chorale { upper, lower },
-                    }
-                }
-                [a, b, c, d] if [a, b, c, d].iter().all(|s| s.len() == 1) => {
-                    Texture::Parts([a[0], b[0], c[0], d[0]])
-                }
-                _ => {
-                    return Err(Failure(
-                        "--part: name one part with two staves, or four one-staff parts (soprano first)"
-                            .into(),
-                    ));
-                }
-            };
-            let mut rules = Rules::all();
-            for name in &off {
-                let rule = Rule::from_id(name).ok_or_else(|| {
-                    Failure(format!(
-                        "--off {name:?}: no such check (playford analyze --rules lists them)"
-                    ))
-                })?;
-                rules.turn_off(rule);
-            }
             let range = bars.map(|b| bar_range(score, &b)).transpose()?;
-            let opts = playford_theory::VoiceOptions {
-                bars: range.clone(),
-                texture,
-                weights: playford_theory::Weights::following(&rules),
-            };
-            let voiced =
-                playford_theory::voice(score, &opts).map_err(|e| Failure(report::safe(&e)))?;
+            let plan = ops::plan_voice(
+                score,
+                &parts,
+                style == Style::Chorale,
+                range,
+                ops::rules(&off)?,
+            )?;
             let before = score.clone();
-            doc.apply(&voiced.transaction)
-                .map_err(|e| Failure(report::safe(&e.to_string())))?;
+            doc.apply(&plan.transaction)
+                .map_err(|e| Failure(report::command_error(&e)))?;
             finish(&path, &before, &doc, &out)?;
-            if out.json {
-                return Ok(());
-            }
-            for s in &voiced.skipped {
-                eprintln!(
-                    "bar {}: left {} as rests: {}",
-                    s.bar,
-                    report::safe(&s.symbol),
-                    s.reason
-                );
-            }
-            if voiced.moved > 0 {
-                eprintln!(
-                    "{} span(s) moved to the nearest sixteenth to be written",
-                    voiced.moved
-                );
-            }
-            let voiced_staves: Vec<_> = texture.lines().iter().map(|l| l.staff).collect();
-            let analysis = playford_theory::analyze(
-                doc.score(),
-                &playford_theory::Options {
-                    bars: range,
-                    rules,
-                    ..Default::default()
-                },
-            );
-            for i in &analysis.issues {
-                let ours = i.events.iter().any(|e| {
-                    doc.score()
-                        .event_loc(*e)
-                        .is_some_and(|l| voiced_staves.contains(&l.staff))
-                });
-                if ours {
-                    eprintln!(
-                        "bar {} beat {}: {}",
-                        i.at.bar,
-                        i.at.beat,
-                        report::safe(&i.message)
-                    );
+            if !out.json {
+                for line in plan
+                    .notes
+                    .iter()
+                    .chain(&ops::voice_checks(doc.score(), &plan))
+                {
+                    eprintln!("{line}");
                 }
             }
             Ok(())
         }
-        Cmd::Shell { .. } => unreachable!("handled in main"),
+        Cmd::Shell { .. } | Cmd::Mcp { .. } => unreachable!("handled in main"),
         Cmd::Instruments { json } => {
             if json {
                 println!(
@@ -839,7 +641,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                         .expect("table serializes")
                 );
             } else {
-                print!("{}", instruments_text());
+                print!("{}", ops::instruments_text());
             }
             Ok(())
         }
