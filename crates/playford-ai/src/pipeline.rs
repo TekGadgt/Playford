@@ -22,6 +22,56 @@ pub struct Session<'a> {
 /// How many times a bad answer is sent back for correction.
 pub const REPAIRS: usize = 2;
 
+/// Schema keywords the providers' structured outputs refuse (Anthropic answers 400;
+/// limits like these are checked after parsing instead). Empty when a schema is
+/// fine to send.
+pub fn schema_problems(schema: &Value) -> Vec<String> {
+    const REFUSED: &[&str] = &[
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minLength",
+        "maxLength",
+        "maxItems",
+        "uniqueItems",
+        "minProperties",
+        "maxProperties",
+        "patternProperties",
+        "if",
+        "then",
+        "else",
+        "not",
+    ];
+    let mut out = Vec::new();
+    fn walk(v: &Value, path: &str, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m {
+                    // A property named like a keyword is not one.
+                    let in_properties = path.ends_with("/properties");
+                    if !in_properties && REFUSED.contains(&k.as_str()) {
+                        out.push(format!("{path}/{k}"));
+                    }
+                    if !in_properties && k == "minItems" && x.as_u64().is_some_and(|n| n > 1) {
+                        out.push(format!("{path}/minItems above 1"));
+                    }
+                    walk(x, &format!("{path}/{k}"), out);
+                }
+            }
+            Value::Array(a) => {
+                for (i, x) in a.iter().enumerate() {
+                    walk(x, &format!("{path}/{i}"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(schema, "", &mut out);
+    out
+}
+
 impl<'a> Session<'a> {
     pub fn new(
         provider: &'a dyn Provider,
@@ -131,6 +181,7 @@ impl<'a> Session<'a> {
         schema: Value,
         check: impl Fn(&T) -> Result<(), String>,
     ) -> Result<T, AiError> {
+        debug_assert_eq!(schema_problems(&schema), Vec::<String>::new());
         r.output_schema = Some(schema);
         let mut why = String::new();
         let mut tries = 0;

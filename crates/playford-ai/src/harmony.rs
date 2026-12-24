@@ -72,7 +72,7 @@ pub fn schema() -> Value {
                         "key": {"type": "string", "description": "\"G major\", \"F# minor\"."},
                         "function": {"type": "string", "enum": ["tonic", "predominant", "dominant", "other"]},
                         "cadence": {"type": "string", "enum": ["authentic", "half", "plagal", "deceptive"], "description": "Only on the chord a cadence ends on."},
-                        "confidence": {"type": "integer", "minimum": 0, "maximum": 100},
+                        "confidence": {"type": "integer", "description": "0 to 100."},
                         "rationale": {"type": "string", "description": "One short plain sentence; it may be read aloud."},
                         "implied": {"type": "boolean", "description": "True when the chord's essential tones do not all sound."}
                     },
@@ -507,6 +507,20 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
             session: &session,
         };
         (AnalyzeHarmony.run(&cx), p.requests())
+    }
+
+    #[test]
+    fn the_schema_uses_only_what_providers_accept() {
+        assert_eq!(
+            crate::pipeline::schema_problems(&schema()),
+            Vec::<String>::new()
+        );
+        let bad = json!({"type": "object", "properties": {
+            "maximum": {"type": "integer", "minimum": 0}}});
+        assert_eq!(
+            crate::pipeline::schema_problems(&bad),
+            vec!["/properties/maximum/minimum".to_string()]
+        );
     }
 
     #[test]
