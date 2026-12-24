@@ -37,7 +37,8 @@ pub fn export(score: &Score) -> Result<String, ExportError> {
         ));
     }
     let shapes = score.measure_shapes();
-    let divisions = divisions(score, &shapes)?;
+    let harmony = super::harmony::marks(score);
+    let divisions = divisions(score, &shapes, &harmony)?;
     let mut w = Writer {
         score,
         shapes,
@@ -45,13 +46,18 @@ pub fn export(score: &Score) -> Result<String, ExportError> {
         out: String::new(),
         depth: 0,
         slurs: slur_numbers(score),
+        harmony,
     };
     w.document();
     Ok(w.out)
 }
 
 /// Ticks per quarter note: the least that makes every duration a whole number.
-fn divisions(score: &Score, shapes: &[(TimeSignature, Fraction)]) -> Result<i64, ExportError> {
+fn divisions(
+    score: &Score,
+    shapes: &[(TimeSignature, Fraction)],
+    harmony: &[Vec<(Fraction, super::harmony::Mark)>],
+) -> Result<i64, ExportError> {
     let too_fine = || {
         ExportError(format!(
             "the score's tuplets need finer timing than MusicXML programs handle \
@@ -72,6 +78,9 @@ fn divisions(score: &Score, shapes: &[(TimeSignature, Fraction)]) -> Result<i64,
     };
     for (_, len) in shapes {
         add(*len)?;
+    }
+    for (o, _) in harmony.iter().flatten() {
+        add(*o)?;
     }
     for staff in score.staves() {
         for i in 0..score.measure_count() {
@@ -107,6 +116,8 @@ struct Writer<'a> {
     depth: usize,
     /// Slur marks on each event (`None`: its first note) or chord note.
     slurs: SlurMarks,
+    /// Chord symbols to write above the top part, by measure.
+    harmony: Vec<Vec<(Fraction, super::harmony::Mark)>>,
 }
 
 /// For each event (`None`) or chord note: its slur marks, as `start` or `stop` and a number.
@@ -397,8 +408,20 @@ impl Writer<'_> {
                     let whole_bar_rest =
                         events.len() == 1 && !matches!(measure.kind, MeasureKind::Pickup { .. });
                     let mut pos = Fraction::ZERO;
+                    // Chord symbols go with the top part's first voice.
+                    let chords = if index == 0 && s == 0 && *v == 1 {
+                        self.harmony[m].clone()
+                    } else {
+                        Vec::new()
+                    };
                     for (e, mark) in events.iter().zip(marks) {
                         let ev = self.score.event(*e).expect("event exists").clone();
+                        let dur = self.score.event_duration(&ev);
+                        for (o, h) in chords.iter().filter(|(o, _)| *o >= pos && *o < pos + dur) {
+                            for l in super::harmony::element(h, self.duration(*o - pos), part.transposition) {
+                                self.line(&l);
+                            }
+                        }
                         for ((o, c), owner) in changes.iter().zip(&owners) {
                             if *o == pos && *owner == Some(*v) {
                                 self.open("attributes");
@@ -804,7 +827,7 @@ fn accidental_name(alter: i8) -> Option<&'static str> {
     })
 }
 
-fn escape(s: &str) -> String {
+pub(super) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {

@@ -14,6 +14,7 @@ pub mod chord;
 pub mod key;
 pub mod name;
 pub mod slice;
+pub mod symbol;
 
 pub use analysis::{Analysis, Options, analyze};
 pub use check::{Issue, Rule, Rules, Severity};
@@ -21,3 +22,4 @@ pub use chord::{Quality, Reading, identify};
 pub use key::{Key, KeyEstimate, Region};
 pub use name::{Distance, Interval, PitchName};
 pub use slice::{Bars, Line, Slice, Sounding, slices};
+pub use symbol::ChordSymbol;

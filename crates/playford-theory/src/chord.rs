@@ -40,6 +40,35 @@ pub enum Quality {
 }
 
 impl Quality {
+    pub const ALL: [Quality; 20] = [
+        Quality::Major,
+        Quality::Minor,
+        Quality::Diminished,
+        Quality::Augmented,
+        Quality::Power,
+        Quality::Sus2,
+        Quality::Sus4,
+        Quality::Major6,
+        Quality::Minor6,
+        Quality::Dominant7,
+        Quality::Major7,
+        Quality::Minor7,
+        Quality::HalfDiminished7,
+        Quality::Diminished7,
+        Quality::MinorMajor7,
+        Quality::Dominant7Sus4,
+        Quality::Add9,
+        Quality::Dominant9,
+        Quality::Major9,
+        Quality::Minor9,
+    ];
+
+    /// The chord's tones above the root, in stacking order (root first), with whether
+    /// each is essential (a fifth usually is not).
+    pub fn intervals(self) -> Vec<(Interval, bool)> {
+        self.template().iter().map(|t| (t.interval, t.required)).collect()
+    }
+
     /// The chord-symbol suffix after the root: "m", "7", "m7b5".
     pub fn suffix(self) -> &'static str {
         match self {

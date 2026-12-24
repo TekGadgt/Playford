@@ -15,6 +15,10 @@
 //!   restatement there cannot be told from none.
 //! - Which end of a slur on a chord is narrowed to the chord's first note, and which
 //!   covers the whole chord: both are written on the first note.
+//! - Of a harmony span, only its chord symbol, as a `<harmony>` above the top part
+//!   (at written pitch if that part transposes), with an N.C. where a span ends and no
+//!   other starts. Roman numerals, keys, functions, cadences, confidences, reasons and
+//!   notes are not written, nor spans whose symbols `playford-theory` cannot read.
 //!
 //! Import reads `score-partwise` (any version; `.mxl` and timewise files are refused
 //! for now). A score exported by Playford comes back unchanged, apart from the list
@@ -25,7 +29,10 @@
 //!   notes, chords, rests, voices, tuplets, ties and slurs, title and composer, and
 //!   tempo marks at the start of a bar (a metronome mark with one beat unit and a
 //!   whole number a minute, or failing that the playback tempo as quarter notes a
-//!   minute; the direction's words become the tempo's text; the top part's mark wins).
+//!   minute; the direction's words become the tempo's text; the top part's mark wins),
+//!   and chord symbols of the kinds Playford reads, from any part, each lasting until
+//!   the next (the top part's wins where two parts have one at the same time; N.C.
+//!   ends one).
 //! - **Voices:** numbered the common way (1 to 4 on the first staff, 5 to 8 on the
 //!   second, and so on) they keep their place; others take the lowest free voice of
 //!   their staff. A staff holds at most four.
@@ -37,7 +44,7 @@
 //!   `backup` past the start of a bar stops at the start.
 //! - **Lost, and reported** with part, bar and line as a [`Loss`]: everything else
 //!   musical, such as dynamics, hairpins, articulations, ornaments, fermatas,
-//!   lyrics, chord symbols, text, tempo marks after the start of a bar or that
+//!   lyrics, chord symbols of other kinds or with changed degrees, text, tempo marks after the start of a bar or that
 //!   disagree with a part above, other metronome marks, repeats and endings, grace and cue
 //!   notes, key and time changes in the middle of a bar, unusual clefs (read as the
 //!   nearest Playford has), microtones (rounded), nested tuplets, and ties or slurs
@@ -48,6 +55,7 @@
 //!   styles and playback settings.
 
 mod export;
+mod harmony;
 mod import;
 
 use std::fmt;

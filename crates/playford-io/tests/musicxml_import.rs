@@ -21,7 +21,11 @@ fn rests_alike(score: &Score) -> String {
     // which they are is what export loses.
     text.lines()
         .map(|line| {
-            if !line.contains(':') || line.starts_with("global") || !line.contains('|') {
+            if !line.contains(':')
+                || line.starts_with("global")
+                || line.starts_with("harmony")
+                || !line.contains('|')
+            {
                 return line.to_string();
             }
             line.split('|')
@@ -60,11 +64,14 @@ fn import(xml: &str) -> Imported {
 ///
 /// Also, an irregular bar as long as its time signature is a regular bar.
 fn canonical(mut doc: Document) -> Document {
-    // Harmony spans are not exported yet (M2 phase C will write them as chord symbols).
+    // MusicXML carries a harmony span's chord symbol only.
     let spans: Vec<serde_json::Value> = doc
         .score()
         .annotations()
-        .map(|a| serde_json::json!({"command": "remove_annotation", "annotation": a.id}))
+        .map(|a| {
+            let symbol = &a.harmony().unwrap().harmony.symbol;
+            serde_json::json!({"command": "set_harmony", "annotation": a.id, "symbol": symbol})
+        })
         .collect();
     if !spans.is_empty() {
         let tx: Transaction =
@@ -766,4 +773,58 @@ fn tempo_marks_are_imported_at_the_start_of_a_bar() {
             .unwrap()
             .contains("after the start of a bar")
     );
+}
+
+#[test]
+fn chord_symbols_of_every_quality_come_back() {
+    let suffixes = [
+        "", "m", "dim", "aug", "5", "sus2", "sus4", "6", "m6", "7", "maj7", "m7", "m7b5", "dim7",
+        "m(maj7)", "7sus4", "add9", "9", "maj9", "m9",
+    ];
+    let roots = ["C", "F#", "Bb", "Eb", "G", "Ab", "D", "C#", "A", "E"];
+    let cells: Vec<String> = (0..10)
+        .map(|i| {
+            let bass = if i == 4 { "/E" } else { "" };
+            format!(
+                "{}{}{bass}:4 r:8 {}{}:8 ~:2",
+                roots[i],
+                suffixes[2 * i],
+                roots[(i + 3) % 10],
+                suffixes[2 * i + 1]
+            )
+        })
+        .collect();
+    // A transposing part: chord symbols are written at its written pitch.
+    let text = format!(
+        "ptf 1\npart cl \"Clarinet\" instrument \"clarinet-bb\" clefs treble transpose 1/2\n\
+         harmony 1-10: | {} |\ncl 1-10: | {} |\n",
+        cells.join(" | "),
+        ["C5:2. D5:4"; 10].join(" | ")
+    );
+    let doc = ptf::load(&text).unwrap();
+    let xml = musicxml::export(doc.score()).unwrap();
+    assert!(xml.contains("<root-step>D</root-step>"), "C is written D for a B-flat clarinet");
+    let back = import(&xml);
+    assert_eq!(back.losses, Vec::<Loss>::new());
+    assert_eq!(plain(back.document.score()), plain(doc.score()));
+}
+
+#[test]
+fn chords_playford_cannot_hold_are_reported() {
+    let xml = r#"<?xml version="1.0"?>
+<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>A</part-name></score-part></part-list>
+<part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+<harmony><root><root-step>C</root-step></root><kind>dominant-13th</kind></harmony>
+<note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+<harmony><root><root-step>G</root-step></root><kind>dominant</kind><degree><degree-value>9</degree-value><degree-alter>1</degree-alter><degree-type>alter</degree-type></degree></harmony>
+<harmony><root><root-step>F</root-step></root><kind>major</kind><offset>1</offset></harmony>
+<note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>half</type></note>
+</measure></part></score-partwise>"#;
+    let back = import(xml);
+    let lost: Vec<&str> = back.losses.iter().map(|l| l.what.as_str()).collect();
+    assert_eq!(lost, ["chord symbol", "chord symbol"]);
+    let spans = back.document.score().harmony_spans();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].1.harmony.symbol, "F");
+    assert_eq!(spans[0].1.start.offset, Fraction::new(3, 4));
 }
