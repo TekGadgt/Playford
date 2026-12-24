@@ -149,6 +149,13 @@ impl Playford {
         let real = match full.canonicalize() {
             Ok(p) => p,
             Err(_) => {
+                // Not there yet. A link that leads nowhere is refused rather than
+                // followed later.
+                if full.symlink_metadata().is_ok() {
+                    return Err(Failure(format!(
+                        "{path:?} is a link to a file that does not exist"
+                    )));
+                }
                 let parent = full.parent().unwrap_or(&self.root);
                 let parent = parent
                     .canonicalize()
@@ -917,7 +924,8 @@ impl Playford {
                     Some(files::Format::Midi) => "mid",
                     _ => "musicxml",
                 };
-                p.with_extension(ext)
+                let derived = p.with_extension(ext);
+                self.resolve(&derived.to_string_lossy(), &[ext])?
             }
         };
         let written = files::export(
@@ -933,7 +941,7 @@ impl Playford {
         let src = self.resolve(&a.path, &["musicxml", "xml"])?;
         let out = match &a.output {
             Some(o) => self.resolve(o, &["ptf"])?,
-            None => src.with_extension("ptf"),
+            None => self.resolve(&src.with_extension("ptf").to_string_lossy(), &["ptf"])?,
         };
         if out.exists() && !a.overwrite {
             return Err(Failure(format!(

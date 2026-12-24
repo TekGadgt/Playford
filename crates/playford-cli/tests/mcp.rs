@@ -253,6 +253,13 @@ fn files_outside_the_folder_are_refused() {
         );
         assert!(e.contains("outside"), "{e}");
         assert!(!outside.0.join("x.ptf").exists());
+        std::os::unix::fs::symlink(outside.0.join("gone.ptf"), d.0.join("dangling.ptf")).unwrap();
+        let e = c.err(
+            "new_score",
+            json!({"path": "dangling.ptf", "parts": ["Flute"]}),
+        );
+        assert!(e.contains("outside") || e.contains("link"), "{e}");
+        assert!(!outside.0.join("gone.ptf").exists());
     }
     c.ok("new_score", json!({"path": "a.ptf", "parts": ["Flute"]}));
     let e = c.err("new_score", json!({"path": "a.ptf", "parts": ["Oboe"]}));
