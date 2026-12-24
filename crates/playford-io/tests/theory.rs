@@ -219,6 +219,59 @@ fn an_empty_score_has_no_key() {
     assert!(a.text(true).contains("Nothing sounds"));
 }
 
+fn write_chords(doc: &mut Document, opts: &Options) -> ScoreDiff {
+    let before = doc.score().clone();
+    let Some(command) = analyze(&before, opts).harmony_command(&before) else {
+        assert_eq!(before.measure_count(), 0);
+        return diff(&before, &before);
+    };
+    doc.apply(&Transaction {
+        label: String::new(),
+        commands: vec![command],
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    diff(&before, doc.score())
+}
+
+#[test]
+fn chords_are_written_as_spans_and_written_ones_are_kept() {
+    let text = MODULATE.replace(
+        "p.1 1-12:",
+        "harmony 1-2: | {key C major} C=I:2{cad authentic conf 70} F:2 | r:1 |\np.1 1-12:",
+    );
+    let mut doc = ptf::load(&text).unwrap_or_else(|e| panic!("{e:?}"));
+    let opts = Options {
+        bars: Some(0..2),
+        ..Default::default()
+    };
+    write_chords(&mut doc, &opts);
+    let s = doc.score();
+    let spans = s.harmony_spans();
+    let got: Vec<_> = spans
+        .iter()
+        .map(|(_, h)| {
+            let h = &h.harmony;
+            format!("{} {}", h.symbol, h.roman.as_deref().unwrap_or("-"))
+        })
+        .collect();
+    assert_eq!(got, ["C I", "F IV", "G V", "C I"]);
+    // The span written by hand keeps what was written on it, and gains notes.
+    let first = &spans[0].1.harmony;
+    assert_eq!(first.cadence, Some(Cadence::Authentic));
+    assert_eq!(first.confidence, Some(70));
+    assert_eq!(first.notes.len(), 4);
+    for n in &first.notes {
+        assert!(s.note(*n).is_some());
+    }
+    // Bars outside the range are left alone, and writing again changes nothing.
+    assert!(
+        spans
+            .iter()
+            .all(|(_, h)| s.measure_index(h.end.measure) < Some(2))
+    );
+    assert!(write_chords(&mut doc, &opts).changes.is_empty());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
 
@@ -265,5 +318,25 @@ proptest! {
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         prop_assert!(parsed.is_object(), "not an object");
         let _ = a.text(true);
+    }
+
+    /// The chords of any score can be written into it as spans, one for each chord,
+    /// and writing them again changes nothing.
+    #[test]
+    fn chords_can_always_be_written(ops in prop::collection::vec(op_strategy(), 1..40)) {
+        let mut doc = start();
+        for op in &ops {
+            if let Some(tx) = to_transaction(doc.score(), op) {
+                let _ = doc.apply(&tx);
+            }
+        }
+        let opts = Options::default();
+        let chords = analyze(doc.score(), &opts).chords.len();
+        write_chords(&mut doc, &opts);
+        let spans = doc.score().harmony_spans();
+        prop_assert!(spans.len() <= chords);
+        prop_assert!(validate(doc.score()).is_empty());
+        let d = write_chords(&mut doc, &opts);
+        prop_assert!(d.changes.is_empty(), "{:?}", d.changes);
     }
 }

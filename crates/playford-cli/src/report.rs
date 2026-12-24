@@ -327,15 +327,32 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
                 before: b,
                 after: a,
                 ..
-            } => format!(
-                "harmony {} ({} to {}) → {} ({} to {})",
-                safe(&harmony(&b.harmony)),
-                b.from,
-                b.to,
-                safe(&harmony(&a.harmony)),
-                a.from,
-                a.to
-            ),
+            } => {
+                let (x, y) = (&b.harmony, &a.harmony);
+                let others: Vec<&str> = [
+                    ("function", x.function != y.function),
+                    ("cadence", x.cadence != y.cadence),
+                    ("confidence", x.confidence != y.confidence),
+                    ("rationale", x.rationale != y.rationale),
+                    ("notes", x.notes != y.notes),
+                ]
+                .into_iter()
+                .filter_map(|(what, differs)| differs.then_some(what))
+                .collect();
+                let mut line = format!(
+                    "harmony {} ({} to {}) → {} ({} to {})",
+                    safe(&harmony(x)),
+                    b.from,
+                    b.to,
+                    safe(&harmony(y)),
+                    a.from,
+                    a.to
+                );
+                if !others.is_empty() {
+                    line += &format!("; {} changed", others.join(", "));
+                }
+                line
+            }
             Change::ClefChanged {
                 at,
                 before: b,

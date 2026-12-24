@@ -136,6 +136,16 @@ enum Cmd {
         /// List the checks and what each one looks for.
         #[arg(long)]
         rules: bool,
+        /// Save the chords into the score as harmony spans, replacing any harmony
+        /// the analyzed bars had, and print what changed (as JSON with --json).
+        #[arg(long, conflicts_with = "slices")]
+        write: bool,
+        /// With --write: save to this file instead of changing the original.
+        #[arg(short, long, requires = "write")]
+        output: Option<String>,
+        /// With --write: show what would change without saving.
+        #[arg(long, requires = "write")]
+        dry_run: bool,
     },
     /// Write a score as MusicXML 4.0, for other notation programs, or as a MIDI file.
     Export {
@@ -630,6 +640,9 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             slices,
             json,
             rules,
+            write,
+            output,
+            dry_run,
         } => {
             use playford_theory::{Rule, Rules};
             if rules {
@@ -638,7 +651,8 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                 }
                 return Ok(());
             }
-            let doc = files::load(path.as_deref().expect("clap requires a path"))?;
+            let path = path.expect("clap requires a path");
+            let mut doc = files::load(&path)?;
             let score = doc.score();
             let mut opts = playford_theory::Options {
                 bars: bars.map(|b| bar_range(score, &b)).transpose()?,
@@ -654,6 +668,24 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                 opts.rules.turn_off(rule);
             }
             let analysis = playford_theory::analyze(score, &opts);
+            if write {
+                let Some(command) = analysis.harmony_command(score) else {
+                    return Err(Failure("the score has no bars to analyze".into()));
+                };
+                let before = score.clone();
+                doc.apply(&playford_core::Transaction {
+                    label: "Write chords from analysis".into(),
+                    commands: vec![command],
+                })
+                .map_err(|e| Failure(report::safe(&e.to_string())))?;
+                let out = Output {
+                    output,
+                    dry_run,
+                    json,
+                    words: None,
+                };
+                return finish(&path, &before, &doc, &out);
+            }
             if json {
                 println!(
                     "{}",

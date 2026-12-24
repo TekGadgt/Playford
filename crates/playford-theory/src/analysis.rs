@@ -6,7 +6,10 @@
 use std::fmt::Write;
 use std::ops::Range;
 
-use playford_core::{EventId, Fraction, MeasureId, NoteId, Score, beat_text};
+use playford_core::{
+    Command, EventId, Fraction, HARMONY_GRID, Harmony, HarmonySpanSpec, KeyName, MeasureId,
+    MeasureRef, NoteId, Score, TimeRef, beat_text, symbol_problem,
+};
 use serde::Serialize;
 
 use crate::check::{self, Context, Issue, Rule, Rules, Severity};
@@ -117,6 +120,9 @@ pub struct Analysis {
     pub chords: Vec<ChordSpan>,
     pub issues: Vec<IssueReport>,
     pub slices: Vec<SliceReport>,
+    /// The bar indices analyzed.
+    #[serde(skip)]
+    range: Range<usize>,
 }
 
 /// Analyzes a score, or some of its bars.
@@ -192,6 +198,7 @@ pub fn analyze(score: &Score, opts: &Options) -> Analysis {
                 readings,
             })
             .collect(),
+        range: bars,
     }
 }
 
@@ -241,6 +248,136 @@ fn spans(
 }
 
 impl Analysis {
+    /// The chords as harmony spans: a `replace_harmony` over the bars analyzed, so
+    /// applying it replaces whatever harmony those bars had. Each span has its symbol,
+    /// its Roman numeral and key when there is one, and the notes it explains (those
+    /// its reading does not call extra). Points between those of the harmony grid,
+    /// which only unusual tuplets make, are moved to the nearest grid point, and a
+    /// span that comes to nothing is left out. A span already in the score with the
+    /// same times and symbol is kept, with its ID and everything written on it; the
+    /// analysis only fills in a Roman numeral and notes it lacks. `None` when no bars
+    /// were analyzed.
+    pub fn harmony_command(&self, score: &Score) -> Option<Command> {
+        let bars = Bars::of(score);
+        let count = score.measure_count();
+        let range = self.range.start.min(count)..self.range.end.min(count);
+        if range.is_empty() {
+            return None;
+        }
+        // A time as a bar index and an offset on the grid, the start of the next bar
+        // rather than the end of one; the end of the score is (count, 0).
+        let point = |t: Fraction| -> (usize, Fraction) {
+            let i = bars.starts.partition_point(|s| *s <= t).saturating_sub(1);
+            if i >= count {
+                return (count, Fraction::ZERO);
+            }
+            let grid = Fraction::from_int(HARMONY_GRID);
+            let ticks = ((t - bars.starts[i]) * grid + Fraction::new(1, 2)).floor();
+            let offset = Fraction::new(ticks, HARMONY_GRID);
+            if offset >= score.measure_length(i) {
+                (i + 1, Fraction::ZERO)
+            } else {
+                (i, offset)
+            }
+        };
+        let time_ref = |(i, offset): (usize, Fraction)| match score.measure_id_at(i) {
+            Some(id) => TimeRef {
+                measure: MeasureRef::Id { id },
+                beat: Some(beat_text(bars.times[i], offset)),
+            },
+            None => TimeRef {
+                measure: MeasureRef::Number {
+                    number: score.measure_number(count - 1) + 1,
+                },
+                beat: None,
+            },
+        };
+        let existing: Vec<_> = score
+            .harmony_spans()
+            .into_iter()
+            .filter_map(|(id, h)| {
+                let s = score.measure_index(h.start.measure)?;
+                let e = score.measure_index(h.end.measure)?;
+                let end = if h.end.offset >= score.measure_length(e) {
+                    (e + 1, Fraction::ZERO)
+                } else {
+                    (e, h.end.offset)
+                };
+                Some(((s, h.start.offset), end, id, h.harmony.clone()))
+            })
+            .collect();
+        let mut spans = Vec::new();
+        for c in &self.chords {
+            let covered = &self.slices[c.slices.clone()];
+            let (Some(first), Some(last)) = (covered.first(), covered.last()) else {
+                continue;
+            };
+            let (from, to) = (point(first.start), point(last.start + last.duration));
+            if from >= to || symbol_problem("chord symbol", &c.symbol).is_some() {
+                continue;
+            }
+            let mut notes: Vec<NoteId> = Vec::new();
+            for slice in covered {
+                let extra = slice.readings.first().map_or(&[][..], |r| &r.extra[..]);
+                for n in &slice.notes {
+                    if !extra.contains(&PitchName::of(n.pitch)) && !notes.contains(&n.note) {
+                        notes.push(n.note);
+                    }
+                }
+            }
+            let roman = c
+                .roman
+                .clone()
+                .filter(|r| symbol_problem("Roman numeral", r).is_none());
+            let key = c.key.filter(|_| roman.is_some()).and_then(|k| {
+                (-2..=2).contains(&k.tonic.alter).then_some(KeyName {
+                    step: k.tonic.step,
+                    alter: k.tonic.alter,
+                    mode: k.mode,
+                })
+            });
+            let roman = roman.filter(|_| key.is_some());
+            let kept = existing
+                .iter()
+                .find(|(s, e, _, h)| *s == from && *e == to && h.symbol == c.symbol);
+            let (id, harmony) = match kept {
+                Some((_, _, id, h)) => {
+                    let mut h = h.clone();
+                    if h.roman.is_none() {
+                        (h.roman, h.key) = (roman, key);
+                    }
+                    if h.notes.is_empty() {
+                        h.notes = notes;
+                    }
+                    (Some(*id), h)
+                }
+                None => (
+                    None,
+                    Harmony {
+                        symbol: c.symbol.clone(),
+                        roman,
+                        key,
+                        notes,
+                        ..Default::default()
+                    },
+                ),
+            };
+            spans.push(HarmonySpanSpec {
+                id,
+                from: time_ref(from),
+                to: time_ref(to),
+                harmony,
+            });
+        }
+        Some(Command::ReplaceHarmony {
+            from: MeasureRef::Id {
+                id: score.measure_id_at(range.start)?,
+            },
+            count: range.len() as u32,
+            spans,
+        })
+    }
+
     /// The analysis in words and short lines, for reading aloud or in a terminal.
     /// With `slices`, every slice is listed too.
     pub fn text(&self, slices: bool) -> String {
