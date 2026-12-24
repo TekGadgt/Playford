@@ -2,7 +2,7 @@
 //! (bar lengths, ties, IDs) and turned into a score.
 
 use playford_core::{
-    Clef, Fraction, KeySignature, NoteValue, SpelledPitch, Tempo, TimeSignature, Transposition,
+    Clef, Fraction, Harmony, KeyName, KeySignature, NoteValue, SpelledPitch, Tempo, TimeSignature, Transposition,
 };
 
 /// Where something starts in the text (1-based).
@@ -20,6 +20,7 @@ pub struct Ast {
     pub parts: Vec<PartDecl>,
     pub globals: Vec<GlobalLine>,
     pub lines: Vec<MusicLine>,
+    pub harmony: Vec<HarmonyLine>,
     /// The largest ID written anywhere, or 0.
     pub max_id: u64,
 }
@@ -159,6 +160,44 @@ pub struct NoteAst {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlurMark {
     pub open: bool,
+    pub id: Option<u64>,
+    pub span: Span,
+}
+
+/// A harmony line: one cell per bar, like a global line. An empty cell has no harmony;
+/// any other cell's lengths add up to the bar's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HarmonyLine {
+    pub first: i64,
+    pub bars: Vec<HarmonyBar>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HarmonyBar {
+    pub items: Vec<HarmonyItem>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum HarmonyItem {
+    /// `{key G major}` or `{key none}`: the key of the spans after it in the line.
+    Key(Option<KeyName>, Span),
+    /// `G7=V7:2{fn dominant}@a5`: a span starting here.
+    Chord(ChordAst),
+    /// `~:2`: the span before goes on for this long.
+    Continue(Fraction, Span),
+    /// `r:4`: no harmony for this long.
+    Rest(Fraction, Span),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChordAst {
+    /// Everything but the key, which comes from `Key` items.
+    pub harmony: Harmony,
+    /// Notes named by their one-note events (`notes e22`), as edit IDs write them.
+    pub note_events: Vec<u64>,
+    pub length: Fraction,
     pub id: Option<u64>,
     pub span: Span,
 }

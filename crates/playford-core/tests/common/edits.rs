@@ -112,6 +112,24 @@ pub enum Op {
     RemoveSlur {
         pick: usize,
     },
+    /// A harmony span from `start` eighths into a picked bar, `len` eighths long,
+    /// sometimes naming a picked note.
+    AddHarmony {
+        measure: usize,
+        start: u32,
+        len: u32,
+        note: Option<usize>,
+    },
+    /// Replace the harmony in `count` bars from a picked one with spans at these
+    /// (start, length) in eighths from the first bar's start.
+    ReplaceHarmony {
+        measure: usize,
+        count: u32,
+        spans: Vec<(u32, u32)>,
+    },
+    RemoveAnnotation {
+        pick: usize,
+    },
     /// Insert or delete time at the start of a picked event, in its voice or in the
     /// whole score.
     ShiftTime {
@@ -173,6 +191,11 @@ pub fn op_strategy() -> impl Strategy<Value = Op> {
         1 => any::<usize>().prop_map(|pick| Op::RemoveSlur { pick }),
         3 => (any::<usize>(), value_strategy(), 1u32..3, any::<bool>(), any::<bool>())
             .prop_map(|(pick, value, count, whole_score, delete)| Op::ShiftTime { pick, value, count, whole_score, delete }),
+        3 => (any::<usize>(), 0u32..12, 1u32..20, prop::option::of(any::<usize>()))
+            .prop_map(|(measure, start, len, note)| Op::AddHarmony { measure, start, len, note }),
+        2 => (any::<usize>(), 1u32..3, prop::collection::vec((0u32..16, 1u32..8), 0..4))
+            .prop_map(|(measure, count, spans)| Op::ReplaceHarmony { measure, count, spans }),
+        1 => any::<usize>().prop_map(|pick| Op::RemoveAnnotation { pick }),
         2 => Just(Op::Undo),
         1 => Just(Op::Redo),
     ]
@@ -302,6 +325,26 @@ fn position_at(
         serde_json::json!({"position": {"part": {"id": part}, "staff": staff_no, "voice": voice,
         "measure": score.measure_number(mi), "beat": beat}}),
     )
+}
+
+/// A time point JSON value `t` whole notes from the start of bar `first`, for a span's
+/// start or (with `end`) its end, or `None` if it is past the score.
+fn time_json(score: &Score, first: usize, t: Fraction, end: bool) -> Option<serde_json::Value> {
+    let shapes = score.measure_shapes();
+    let mut start = Fraction::ZERO;
+    for (k, (time, len)) in shapes.iter().enumerate().skip(first) {
+        let bar_end = start + *len;
+        if t < bar_end {
+            return Some(serde_json::json!({"measure": {"number": score.measure_number(k)},
+                "beat": beat_text(*time, t - start)}));
+        }
+        if end && t == bar_end {
+            // Beat 1 of the next bar, which may be the bar after the last.
+            return Some(serde_json::json!({"measure": {"number": score.measure_number(k) + 1}}));
+        }
+        start = bar_end;
+    }
+    None
 }
 
 fn to_command(score: &Score, op: &Op) -> Option<Command> {
@@ -499,6 +542,48 @@ fn to_command(score: &Score, op: &Op) -> Option<Command> {
             let mut slurs: Vec<SlurId> = score.slurs().map(|s| s.id).collect();
             slurs.sort();
             json!({"command": "remove_slur", "slur": pick(&slurs, *p)?})
+        }
+        Op::AddHarmony {
+            measure,
+            start,
+            len,
+            note,
+        } => {
+            let n = score.measure_count();
+            let first = (n > 0).then(|| measure % n)?;
+            let eighth = Fraction::new(1, 8);
+            let s = eighth * Fraction::from_int(*start as i64);
+            let e = s + eighth * Fraction::from_int(*len as i64);
+            let notes: Vec<NoteId> = note.and_then(|p| pick(&notes, p)).into_iter().collect();
+            json!({"command": "add_harmony", "from": time_json(score, first, s, false)?,
+                   "to": time_json(score, first, e, true)?, "symbol": "C7/E", "roman": "I7",
+                   "key": "C major", "notes": notes})
+        }
+        Op::ReplaceHarmony {
+            measure,
+            count,
+            spans,
+        } => {
+            let n = score.measure_count();
+            let first = (n > 0).then(|| measure % n)?;
+            let count = (*count as usize).min(n - first);
+            let eighth = Fraction::new(1, 8);
+            let specs: Vec<serde_json::Value> = spans
+                .iter()
+                .filter_map(|(s, l)| {
+                    let s = eighth * Fraction::from_int(*s as i64);
+                    let e = s + eighth * Fraction::from_int(*l as i64);
+                    Some(json!({"from": time_json(score, first, s, false)?,
+                                "to": time_json(score, first, e, true)?, "symbol": "Dm"}))
+                })
+                .collect();
+            json!({"command": "replace_harmony", "from": {"number": score.measure_number(first)},
+                   "count": count, "spans": specs})
+        }
+        Op::RemoveAnnotation { pick: p } => {
+            let mut all: Vec<AnnotationId> = score.annotations().map(|a| a.id).collect();
+            all.sort();
+            json!({"command": "remove_annotation", "annotation": pick(&all, *p)?})
         }
         Op::ShiftTime {
             pick: p,

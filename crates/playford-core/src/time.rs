@@ -287,6 +287,28 @@ pub(crate) fn shift(
         clefs.sort_by_key(|(s, t, _)| (*s, *t));
     }
 
+    // Harmony spans move with the music when the whole score moves.
+    let mut spans = Vec::new();
+    if scope == TimeScope::Score {
+        spans = crate::annotation::take_points(score, &mids, &starts[..run]);
+        crate::annotation::map_points(&mut spans, |t, side| {
+            use crate::annotation::Side;
+            let after = match side {
+                Side::Start => t >= t0,
+                Side::End => t > t0,
+            };
+            if !after {
+                t
+            } else if !delete {
+                t + length
+            } else if t >= cut_end {
+                t - length
+            } else {
+                t0
+            }
+        });
+    }
+
     // 5. Apply: clear the moved voices, add bars, put everything back.
     for (original, last) in &slur_moves {
         crate::slur::end_on_last_piece(score, original, last);
@@ -326,6 +348,7 @@ pub(crate) fn shift(
         };
         score.put_clef_change(staff, all_mids[k], o, Some(c));
     }
+    crate::annotation::place_points(score, spans, &all_mids, &starts, &lens);
 
     let shapes = score.measure_shapes();
     for (k, mid) in all_mids.iter().enumerate() {

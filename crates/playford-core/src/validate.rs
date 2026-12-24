@@ -45,6 +45,7 @@ pub fn validate(score: &Score) -> Vec<Violation> {
     check_tuplets(&mut c);
     check_clefs(&mut c);
     check_slurs(&mut c);
+    check_annotations(&mut c);
     c.out
 }
 
@@ -571,6 +572,54 @@ fn check_slurs(c: &mut Checker) {
         }
         if s.event_time(slur.start.event) >= s.event_time(slur.end.event) {
             c.fail(format!("slur {id} does not start before it ends"), at);
+        }
+    }
+}
+
+fn check_annotations(c: &mut Checker) {
+    let s = c.score;
+    if s.annotations.is_empty() {
+        return;
+    }
+    let tl = crate::annotation::Timeline::of(s);
+    let mut spans = Vec::new();
+    for (id, a) in &s.annotations {
+        let at = [AnyId::Annotation(*id)];
+        if a.id != *id {
+            c.fail(format!("annotation {id} is stored under the wrong ID"), at);
+        }
+        let Some(h) = a.harmony() else { continue };
+        if let Some(p) = h.harmony.problem() {
+            c.fail(format!("harmony span {id}: {p}"), at);
+        }
+        for n in &h.harmony.notes {
+            if s.note(*n).is_none() {
+                c.fail(format!("harmony span {id} names note {n}, which does not exist"), at);
+            }
+        }
+        let (Some(si), Some(ei)) = (tl.index(h.start.measure), tl.index(h.end.measure)) else {
+            c.fail(format!("harmony span {id} is in a measure that does not exist"), at);
+            continue;
+        };
+        if h.start.offset < Fraction::ZERO || h.start.offset >= tl.lens[si] {
+            c.fail(format!("harmony span {id} starts outside its bar"), at);
+        }
+        if h.end.offset <= Fraction::ZERO || h.end.offset > tl.lens[ei] {
+            c.fail(format!("harmony span {id} ends outside its bar"), at);
+        }
+        let (st, et) = (tl.starts[si] + h.start.offset, tl.starts[ei] + h.end.offset);
+        if st >= et {
+            c.fail(format!("harmony span {id} does not end after it starts"), at);
+        }
+        spans.push((st, et, *id));
+    }
+    spans.sort();
+    for w in spans.windows(2) {
+        if w[1].0 < w[0].1 {
+            c.fail(
+                format!("harmony spans {} and {} overlap", w[0].2, w[1].2),
+                [AnyId::Annotation(w[0].2), AnyId::Annotation(w[1].2)],
+            );
         }
     }
 }

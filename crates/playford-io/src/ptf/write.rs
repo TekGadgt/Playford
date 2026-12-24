@@ -61,7 +61,7 @@ pub fn write(score: &Score, opts: &WriteOptions) -> String {
     write_with_next(score, opts, None)
 }
 
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -609,6 +609,11 @@ fn write_with_next(score: &Score, opts: &WriteOptions, next_id: Option<u64>) -> 
         let last_without_music = parts.is_empty() && end == range.end;
         if opts.ids != IdMode::None || last_without_music || cells.iter().any(|c| !c.is_empty()) {
             lines.push((format!("global {range_text}:"), render_cells(&cells)));
+        }
+
+        // Harmony line.
+        if let Some(cells) = super::harmony::cells(score, start, end, range.start, opts.ids) {
+            lines.push((format!("harmony {range_text}:"), render_cells(&cells)));
         }
 
         // Music lines.

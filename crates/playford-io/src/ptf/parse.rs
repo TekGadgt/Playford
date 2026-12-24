@@ -1,16 +1,19 @@
 //! Text to [`Ast`]. Checks syntax only; [`super::load`] checks the music.
 
 use playford_core::{
-    BaseValue, Clef, Fraction, KeySignature, MAX_DOTS, MAX_MEASURES, Mode, NoteValue, SpelledPitch,
-    Tempo, TimeSignature, Transposition,
+    BaseValue, Cadence, Clef, Fraction, HarmonicFunction, Harmony, KeyName, KeySignature, MAX_DOTS,
+    MAX_MEASURES, Mode, NoteId, NoteValue, SpelledPitch, Tempo, TimeSignature, Transposition,
+    symbol_problem, text_problem,
 };
 
 use super::ast::*;
-use super::lex::{Tok, Token, lex_line};
+use super::lex::{Tok, Token, lex_line_in};
 use super::{MAX_DOCUMENT_BYTES, MAX_ERRORS, MAX_ID, PtfError};
 
 /// Words that cannot be part aliases, because they start other kinds of line.
-pub(crate) const RESERVED: [&str; 6] = ["ptf", "title", "composer", "next-id", "part", "global"];
+pub(crate) const RESERVED: [&str; 7] = [
+    "ptf", "title", "composer", "next-id", "part", "global", "harmony",
+];
 
 /// Parses a PTF document. Every line is checked; all syntax errors are returned (up to a
 /// limit), not just the first.
@@ -29,7 +32,8 @@ pub fn parse(text: &str) -> Result<Ast, Vec<PtfError>> {
             break;
         }
         let line = i + 1;
-        let toks = match lex_line(raw, line) {
+        let harmony = raw.trim_start().strip_prefix("harmony").is_some_and(|r| r.starts_with(char::is_whitespace));
+        let toks = match lex_line_in(raw, line, harmony) {
             Ok(t) => t,
             Err(e) => {
                 errors.push(e);
@@ -263,6 +267,12 @@ impl Parser<'_> {
                 ast.globals.push(g);
                 Ok(())
             }
+            "harmony" => {
+                self.i += 1;
+                let h = self.harmony(span)?;
+                ast.harmony.push(h);
+                Ok(())
+            }
             _ => {
                 let m = self.music(span)?;
                 ast.lines.push(m);
@@ -422,6 +432,205 @@ impl Parser<'_> {
         }
         self.check_count(first, last, cells.len(), rspan)?;
         Ok(GlobalLine { first, cells, span })
+    }
+
+    fn harmony(&mut self, span: Span) -> R<HarmonyLine> {
+        let (first, last, rspan) = self.range_open()?;
+        let mut bars = Vec::new();
+        while self.i < self.toks.len() {
+            let bar = first + bars.len() as i64;
+            bars.push(self.harmony_bar(bar)?);
+        }
+        self.check_count(first, last, bars.len(), rspan)?;
+        Ok(HarmonyLine { first, bars, span })
+    }
+
+    /// A span's length: a note value (`2`, `4.`) or a fraction of a whole note (`3/8`).
+    fn harmony_length(&mut self, bar: i64) -> R<Fraction> {
+        self.expect(Tok::Colon, "\":\" and a length")?;
+        let (w, ws) = self.word("a length, such as 2, 4. or 3/8")?;
+        if let Some(v) = parse_value(&w) {
+            return Ok(v.length());
+        }
+        w.parse::<Fraction>()
+            .ok()
+            .filter(|f| *f > Fraction::ZERO && *f <= Fraction::from_int(super::MAX_BAR_LENGTH))
+            .ok_or_else(|| {
+                PtfError::at(ws.line, ws.col, format!("{w:?} is not a length"))
+                    .hint("write a note value (1, 2, 4., 8) or a fraction of a whole note (3/8)")
+                    .bar(bar)
+            })
+    }
+
+    fn harmony_bar(&mut self, bar: i64) -> R<HarmonyBar> {
+        let mut out = HarmonyBar {
+            items: Vec::new(),
+            span: self.span(),
+        };
+        loop {
+            let s = self.span();
+            match self.peek() {
+                None => {
+                    return Err(self
+                        .err("this bar is not closed")
+                        .hint("every bar ends with \"|\"")
+                        .bar(bar));
+                }
+                Some(Tok::Bar) => {
+                    self.i += 1;
+                    return Ok(out);
+                }
+                Some(Tok::LBrace) => {
+                    self.i += 1;
+                    let (w, ws) = self.word("key")?;
+                    if w != "key" {
+                        return Err(PtfError::at(ws.line, ws.col, format!("expected key, found {w:?}"))
+                            .hint("between spans, braces set the key: {key G major} or {key none}")
+                            .bar(bar));
+                    }
+                    let (tonic, ts) = self.word("a key such as G major, or none")?;
+                    let key = if tonic == "none" {
+                        None
+                    } else {
+                        let (mode, _) = self.word("major or minor")?;
+                        Some(
+                            format!("{tonic} {mode}")
+                                .parse::<KeyName>()
+                                .map_err(|e| PtfError::at(ts.line, ts.col, e).bar(bar))?,
+                        )
+                    };
+                    self.expect(Tok::RBrace, "\"}\"")?;
+                    out.items.push(HarmonyItem::Key(key, s));
+                }
+                Some(Tok::Tilde) => {
+                    self.i += 1;
+                    let len = self.harmony_length(bar)?;
+                    out.items.push(HarmonyItem::Continue(len, s));
+                }
+                _ => {
+                    let (w, ws) = self.word("a chord symbol, r, ~ or \"|\"")?;
+                    if w == "r" {
+                        let len = self.harmony_length(bar)?;
+                        out.items.push(HarmonyItem::Rest(len, s));
+                        continue;
+                    }
+                    let (symbol, roman) = match w.split_once('=') {
+                        Some((a, b)) => (a.to_string(), Some(b.to_string())),
+                        None => (w.clone(), None),
+                    };
+                    let bad = |m: String| PtfError::at(ws.line, ws.col, m).bar(bar);
+                    if let Some(p) = symbol_problem("chord symbol", &symbol) {
+                        return Err(bad(p));
+                    }
+                    if let Some(p) = roman.as_deref().and_then(|r| symbol_problem("Roman numeral", r)) {
+                        return Err(bad(p));
+                    }
+                    let length = self.harmony_length(bar)?;
+                    let mut harmony = Harmony {
+                        symbol,
+                        roman,
+                        ..Harmony::default()
+                    };
+                    let mut note_events = Vec::new();
+                    if self.peek() == Some(&Tok::LBrace)
+                        && !matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Word(w)) if w == "key")
+                    {
+                        self.i += 1;
+                        self.harmony_attrs(&mut harmony, &mut note_events, bar)?;
+                    }
+                    let id = self.id("a", false)?.map(|x| x.1);
+                    out.items.push(HarmonyItem::Chord(ChordAst {
+                        harmony,
+                        note_events,
+                        length,
+                        id,
+                        span: s,
+                    }));
+                }
+            }
+        }
+    }
+
+    /// `fn dominant cad authentic conf 80 why "..." notes n12 n14 }`, after the `{`.
+    fn harmony_attrs(&mut self, h: &mut Harmony, events: &mut Vec<u64>, bar: i64) -> R<()> {
+        loop {
+            if self.eat(&Tok::RBrace) {
+                return Ok(());
+            }
+            let (w, ws) = self.word("fn, cad, conf, why, notes or \"}\"")?;
+            let twice = || PtfError::at(ws.line, ws.col, format!("{w} is given twice")).bar(bar);
+            match w.as_str() {
+                "fn" => {
+                    let (v, vs) = self.word("tonic, predominant, dominant or other")?;
+                    if h.function.is_some() {
+                        return Err(twice());
+                    }
+                    h.function = Some(HarmonicFunction::from_name(&v).ok_or_else(|| {
+                        PtfError::at(vs.line, vs.col, format!("{v:?} is not a function"))
+                            .hint("functions are tonic, predominant, dominant and other")
+                            .bar(bar)
+                    })?);
+                }
+                "cad" => {
+                    let (v, vs) = self.word("authentic, half, plagal or deceptive")?;
+                    if h.cadence.is_some() {
+                        return Err(twice());
+                    }
+                    h.cadence = Some(Cadence::from_name(&v).ok_or_else(|| {
+                        PtfError::at(vs.line, vs.col, format!("{v:?} is not a cadence"))
+                            .hint("cadences are authentic, half, plagal and deceptive")
+                            .bar(bar)
+                    })?);
+                }
+                "conf" => {
+                    let (v, vs) = self.word("a confidence from 0 to 100")?;
+                    if h.confidence.is_some() {
+                        return Err(twice());
+                    }
+                    h.confidence = Some(v.parse::<u8>().ok().filter(|c| *c <= 100).ok_or_else(|| {
+                        PtfError::at(vs.line, vs.col, format!("{v:?} is not a confidence from 0 to 100")).bar(bar)
+                    })?);
+                }
+                "why" => {
+                    if h.rationale.is_some() {
+                        return Err(twice());
+                    }
+                    let r = self.string("a reason in quotes")?;
+                    if let Some(p) = text_problem("reason", &r) {
+                        return Err(PtfError::at(ws.line, ws.col, p).bar(bar));
+                    }
+                    h.rationale = Some(r);
+                }
+                "notes" => {
+                    while let Some(Tok::Word(n)) = self.peek() {
+                        let n = n.clone();
+                        let ns = self.span();
+                        let (kind, rest) = n.split_at(n.chars().next().map_or(0, char::len_utf8));
+                        let id = rest
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|v| (1..=MAX_ID).contains(v) && (kind == "n" || kind == "e"))
+                            .ok_or_else(|| {
+                                PtfError::at(ns.line, ns.col, format!("{n:?} is not a note ID"))
+                                    .hint("notes are named by note ID (n12), or by the ID of a one-note event (e12)")
+                                    .bar(bar)
+                            })?;
+                        self.max_id = self.max_id.max(id);
+                        if kind == "n" {
+                            h.notes.push(NoteId(id));
+                        } else {
+                            events.push(id);
+                        }
+                        self.i += 1;
+                    }
+                }
+                _ => {
+                    return Err(PtfError::at(ws.line, ws.col, format!("{w:?} is not a harmony attribute"))
+                        .hint("attributes are fn, cad, conf, why and notes")
+                        .bar(bar));
+                }
+            }
+        }
     }
 
     fn cell(&mut self, bar: i64) -> R<Cell> {

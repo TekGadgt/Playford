@@ -60,6 +60,17 @@ fn import(xml: &str) -> Imported {
 ///
 /// Also, an irregular bar as long as its time signature is a regular bar.
 fn canonical(mut doc: Document) -> Document {
+    // Harmony spans are not exported yet (M2 phase C will write them as chord symbols).
+    let spans: Vec<serde_json::Value> = doc
+        .score()
+        .annotations()
+        .map(|a| serde_json::json!({"command": "remove_annotation", "annotation": a.id}))
+        .collect();
+    if !spans.is_empty() {
+        let tx: Transaction =
+            serde_json::from_value(serde_json::json!({ "commands": spans })).unwrap();
+        doc.apply(&tx).unwrap();
+    }
     let shapes = doc.score().measure_shapes();
     for (i, (time, _)) in shapes.into_iter().enumerate() {
         let m = doc

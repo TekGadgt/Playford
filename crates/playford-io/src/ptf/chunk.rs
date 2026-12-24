@@ -13,7 +13,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use playford_core::{
-    BarItem, Clef, ClefChangeSpec, Command, CommandError, Document, EventId, EventRef, EventSpec,
+    AnnotationId, BarItem, Clef, HarmonySpanSpec, TimeRef, beat_text, ClefChangeSpec, Command, CommandError, Document, EventId, EventRef, EventSpec,
     Fraction, KeySignature, MeasureRef, NoteId, NoteSpec, NoteValue, PartId, PartRef, Position,
     PreviewId, Score, SlurId, SlurRegion, SlurSpec, SpelledPitch, StaffId, StaffRef, Transaction,
     TupletId, TupletSpec,
@@ -298,6 +298,7 @@ impl Checker<'_> {
         if self.errors.is_empty() {
             self.slurs(&regions, &mut commands, &mut lines);
         }
+        self.harmony(&ast.harmony, &mut commands, &mut lines);
         let bars: Vec<i64> = ast
             .lines
             .iter()
@@ -751,6 +752,91 @@ impl Checker<'_> {
             slurs: specs,
         });
         lines.push(line);
+    }
+
+    /// Harmony lines: one `replace_harmony` per run of bars they cover. A span written
+    /// with its ID from the bar where the chunk starts (or to where it ends) keeps its
+    /// part outside the chunk.
+    fn harmony(&mut self, harmony: &[HarmonyLine], commands: &mut Vec<Command>, lines: &mut Vec<usize>) {
+        if harmony.is_empty() {
+            return;
+        }
+        let score = self.score;
+        let spans = match super::harmony::read(harmony, |bar| {
+            let i = score.measure_index_for_number(bar)?;
+            Some((score.measure_id_at(i)?, score.measure_length(i)))
+        }) {
+            Ok(s) => s,
+            Err(es) => {
+                for e in es {
+                    self.err(e);
+                }
+                return;
+            }
+        };
+        // Runs of covered bars, as measure indexes, with the first line of each.
+        let mut covered: Vec<(usize, usize, usize)> = Vec::new();
+        let mut order: Vec<&HarmonyLine> = harmony.iter().collect();
+        order.sort_by_key(|l| l.first);
+        for l in order {
+            let Some(a) = score.measure_index_for_number(l.first) else { continue };
+            let b = a + l.bars.len();
+            match covered.last_mut() {
+                Some(last) if last.1 == a => last.1 = b,
+                _ => covered.push((a, b, l.span.line)),
+            }
+        }
+        let (orig, planned) = (self.orig, self.score);
+        let point = |i: usize, offset: Fraction| TimeRef {
+            measure: measure_ref(orig, planned, i),
+            beat: Some(beat_text(score.time_signature_at(i), offset)),
+        };
+        for (a, b, line) in covered {
+            let mut specs = Vec::new();
+            for h in &spans {
+                let Some(si) = score.measure_index(h.start.measure) else { continue };
+                if !(a..b).contains(&si) {
+                    continue;
+                }
+                let ei = score.measure_index(h.end.measure).expect("read from these bars");
+                let to = if h.end.offset < score.measure_length(ei) {
+                    point(ei, h.end.offset)
+                } else if ei + 1 < score.measure_count() {
+                    point(ei + 1, Fraction::ZERO)
+                } else {
+                    TimeRef {
+                        measure: MeasureRef::Number {
+                            number: score.measure_number(ei) + 1,
+                        },
+                        beat: None,
+                    }
+                };
+                let mut harmony = h.harmony.clone();
+                // Notes named by their one-note events.
+                for e in &h.note_events {
+                    match self.orig.event(EventId(*e)).filter(|ev| ev.note_count() == 1) {
+                        Some(ev) => harmony.notes.extend(ev.notes().map(|n| n.id)),
+                        None => self.err(
+                            PtfError::at(h.span.line, h.span.col, format!("e{e} is not an event with one note"))
+                                .hint("name the notes of chords by their note IDs")
+                                .bar(h.bar),
+                        ),
+                    }
+                }
+                specs.push(HarmonySpanSpec {
+                    id: h.id.map(AnnotationId),
+                    from: point(si, h.start.offset),
+                    to,
+                    harmony,
+                });
+            }
+            commands.push(Command::ReplaceHarmony {
+                from: self.mref(a),
+                count: (b - a) as u32,
+                spans: specs,
+            });
+            lines.push(line);
+        }
     }
 
     fn echoes(&mut self, bar: &Bar, number: i64, i: usize) {

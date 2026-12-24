@@ -44,7 +44,8 @@ proptest! {
                             let forward = diff(&before, doc.score()).counts();
                             let backward = diff(doc.score(), &before).counts();
                             for (add, remove) in [("events_added", "events_removed"), ("parts_added", "parts_removed"),
-                                ("measures_added", "measures_removed"), ("tuplets_added", "tuplets_removed")] {
+                                ("measures_added", "measures_removed"), ("tuplets_added", "tuplets_removed"),
+                                ("harmony_added", "harmony_removed")] {
                                 prop_assert_eq!(forward.get(add), backward.get(remove));
                                 prop_assert_eq!(forward.get(remove), backward.get(add));
                             }

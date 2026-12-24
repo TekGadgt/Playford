@@ -136,6 +136,7 @@ fn summary(before: &Score, after: &Score, diff: &ScoreDiff) -> String {
     let mut other = Vec::new();
     // Added, changed and removed (tuplets: added and removed).
     let (mut slurs, mut clefs, mut tuplets) = ([0usize; 3], [0usize; 3], [0usize; 2]);
+    let mut harmony = [0usize; 3];
     let (mut bars_added, mut bars_removed) = (BTreeSet::new(), BTreeSet::new());
     // Bars whose time signature, key, tempo or kind changes.
     let mut bars_changed: [BTreeSet<i64>; 4] = Default::default();
@@ -197,6 +198,9 @@ fn summary(before: &Score, after: &Score, diff: &ScoreDiff) -> String {
             Change::SlurAdded { .. } => slurs[0] += 1,
             Change::SlurChanged { .. } => slurs[1] += 1,
             Change::SlurRemoved { .. } => slurs[2] += 1,
+            Change::HarmonyAdded { .. } => harmony[0] += 1,
+            Change::HarmonyChanged { .. } => harmony[1] += 1,
+            Change::HarmonyRemoved { .. } => harmony[2] += 1,
         }
     }
 
@@ -235,7 +239,7 @@ fn summary(before: &Score, after: &Score, diff: &ScoreDiff) -> String {
             other.push(format!("changes the {what} at {}", bars_words(at)));
         }
     }
-    let counted: [(&[&str], &[usize], &str, &str); 3] = [
+    let counted: [(&[&str], &[usize], &str, &str); 4] = [
         (&["adds", "removes"], &tuplets, "tuplet", "tuplets"),
         (
             &["adds", "changes", "removes"],
@@ -244,6 +248,12 @@ fn summary(before: &Score, after: &Score, diff: &ScoreDiff) -> String {
             "clef changes",
         ),
         (&["adds", "changes", "removes"], &slurs, "slur", "slurs"),
+        (
+            &["adds", "changes", "removes"],
+            &harmony,
+            "harmony span",
+            "harmony spans",
+        ),
     ];
     for (verbs, counts, one, many) in counted {
         for (verb, n) in verbs.iter().zip(counts) {
@@ -559,6 +569,47 @@ impl Speaker<'_> {
                 a.start.position,
                 a.end.position
             ),
+            Change::HarmonyAdded { after: h, .. } => format!(
+                "From {} to {}: adds the harmony {}.",
+                h.from,
+                h.to,
+                h.harmony.words()
+            ),
+            Change::HarmonyRemoved { before: h, .. } => format!(
+                "From {} to {}: removes the harmony {}.",
+                h.from,
+                h.to,
+                h.harmony.words()
+            ),
+            Change::HarmonyChanged {
+                before: b,
+                after: a,
+                ..
+            } => {
+                if (&b.from, &b.to) == (&a.from, &a.to) {
+                    format!(
+                        "From {} to {}: the harmony {} becomes {}.",
+                        a.from,
+                        a.to,
+                        b.harmony.words(),
+                        a.harmony.words()
+                    )
+                } else {
+                    format!(
+                        "The harmony {} from {} to {} now goes from {} to {}{}.",
+                        b.harmony.words(),
+                        b.from,
+                        b.to,
+                        a.from,
+                        a.to,
+                        if a.harmony == b.harmony {
+                            String::new()
+                        } else {
+                            format!(" and becomes {}", a.harmony.words())
+                        }
+                    )
+                }
+            }
         }
     }
 }

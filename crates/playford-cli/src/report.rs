@@ -202,6 +202,18 @@ fn measure_changes(b: &MeasureInfo, a: &MeasureInfo) -> Vec<String> {
     out
 }
 
+/// A harmony span's content as written: "G7 = V7 in C major".
+fn harmony(h: &playford_core::Harmony) -> String {
+    let mut out = h.symbol.clone();
+    if let Some(r) = &h.roman {
+        out += &format!(" = {r}");
+    }
+    if let Some(k) = &h.key {
+        out += &format!(" in {k}");
+    }
+    out
+}
+
 /// One line per change.
 pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
     d.changes
@@ -299,6 +311,31 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
                 after: a,
                 ..
             } => format!("slur {} → {}", slur_place(before, b), slur_place(after, a)),
+            Change::HarmonyAdded { after: h, .. } => format!(
+                "{} to {}: added harmony {}",
+                h.from,
+                h.to,
+                safe(&harmony(&h.harmony))
+            ),
+            Change::HarmonyRemoved { before: h, .. } => format!(
+                "{} to {}: removed harmony {}",
+                h.from,
+                h.to,
+                safe(&harmony(&h.harmony))
+            ),
+            Change::HarmonyChanged {
+                before: b,
+                after: a,
+                ..
+            } => format!(
+                "harmony {} ({} to {}) → {} ({} to {})",
+                safe(&harmony(&b.harmony)),
+                b.from,
+                b.to,
+                safe(&harmony(&a.harmony)),
+                a.from,
+                a.to
+            ),
             Change::ClefChanged {
                 at,
                 before: b,

@@ -186,6 +186,23 @@ pub(crate) fn execute(
             crate::slur::remove_slur(score, *slur)?;
             Vec::new()
         }
+        Command::AddHarmony { from, to, harmony } => {
+            crate::annotation::add_harmony(score, ids, from, to, harmony)?
+        }
+        Command::SetHarmony {
+            annotation,
+            harmony,
+        } => {
+            crate::annotation::set_harmony(score, *annotation, harmony)?;
+            Vec::new()
+        }
+        Command::RemoveAnnotation { annotation } => {
+            crate::annotation::remove_annotation(score, *annotation)?;
+            Vec::new()
+        }
+        Command::ReplaceHarmony { from, count, spans } => {
+            crate::annotation::replace_harmony(score, ids, from, *count, spans)?
+        }
         Command::ReplaceSlurs { regions, slurs } => {
             crate::slur::replace_slurs(score, ids, regions, slurs)?
         }
@@ -431,6 +448,7 @@ fn remove_measures(score: &mut Score, from: &MeasureRef, count: u32) -> Result<(
         }
     }
     crate::clef::carry_over_removed(score, start, end);
+    crate::annotation::cut_removed(score, start, end);
     let removed: Vec<MeasureId> = (start..end).map(|i| score.measures[i]).collect();
     let staves: Vec<StaffId> = score.staves.keys().copied().collect();
     for mid in &removed {

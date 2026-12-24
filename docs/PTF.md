@@ -50,6 +50,14 @@ pno.2 0-3: | r:4 | G3:2. | R | R |
 13. **Native files** are PTF with full IDs. Loading one checks the whole score with the validator; filler rests are regrouped the way Playford groups them, so hand-written files need not get rest grouping exactly right.
 14. **Parts** are declared once: `part cl "Clarinet" instrument "clarinet-bb" clefs treble transpose 1/2`. The instrument is free text; an ID, name or alias from Playford's instrument table (`playford instruments`) gives the part that instrument's ranges for checks and generation, and a part with no recognized instrument is matched by its name ("Violin II" is a violin). A document states its clefs and transposition; they are not taken from the table.
 
+15. **Harmony lines** (DESIGN §3.9) hold harmony spans, one cell per bar like global lines: `harmony 1-3: | {key G major} G=I:2 C=IV:2 | D7=V7:1{fn dominant} | ~:2 G=I:4{cad authentic} r:4 |`.
+    - A span is a chord symbol, optionally `=` and a Roman numeral, then `:` and its length in this bar: a note value (`2`, `4.`) or a fraction of a whole note (`3/8`). Symbols and numerals have no spaces and none of `: = | { } ~ % " @ [ ]`; they may hold parentheses and signs such as ø and ° (`Cm(maj7)`, `viiø7`, `I(add9)`).
+    - `~:2` goes on with the span before it: later in the bar, or past the bar line into the next bar, or into the next harmony line when it starts at the next bar. `r:4` is time with no harmony. An empty cell has no harmony; any other cell adds up to the bar's length.
+    - `{key G major}` between spans sets the key of the spans after it in the line, until the next one; `{key none}` clears it. Each line starts with no key, so Playford writes the key at the start of each line.
+    - Braces right after a span's length hold its other attributes, in any order: `fn tonic|predominant|dominant|other`, `cad authentic|half|plagal|deceptive`, `conf 0-100`, `why "reason"`, and `notes n12 n14` (the notes it explains; with edit IDs, a one-note event's note is named by the event, `e22`). Then its ID: `G=I:2{fn tonic}@a31`.
+    - Harmony lines do not make bars: every bar they name must exist. Notes a span names that the document does not have are dropped.
+    - **In chunks**, a harmony line replaces every span in its bars (`replace_harmony`): spans that cross the edges are cut back to the outside, except that a span written with its ID from the chunk's first bar (or to its last) keeps its part outside. A chunk without harmony lines leaves harmony alone.
+
 ## Grammar
 
 ```
@@ -58,12 +66,17 @@ header     = "ptf" INT
            | "title" STRING | "composer" STRING | "next-id" INT
            | "part" ALIAS STRING part-opt* id?
 part-opt   = "instrument" STRING | "clefs" (CLEF id?)+ | "transpose" SIGNED "/" SIGNED
-line       = global-line | music-line
+line       = global-line | harmony-line | music-line
 global-line = "global" range ":" "|" (cell "|")+
 cell       = ("new"? id? attr*)          ; may be empty; "new" only in chunks
 attr       = "time" INT "/" INT | "key" key | "tempo" VALUE "=" INT STRING?
            | "pickup" FRACTION | "irregular" FRACTION | "free" FRACTION | "regular"
 key        = NOTE-NAME ("major" | "minor")? | INT ("#" | "b") | "0"
+harmony-line = "harmony" range ":" "|" (hcell "|")+
+hcell      = ("{" "key" (NOTE-NAME ("major" | "minor") | "none") "}" | hspan | "~" ":" LENGTH | "r" ":" LENGTH)*
+hspan      = SYMBOL ("=" SYMBOL)? ":" LENGTH hattrs? id?
+hattrs     = "{" ("fn" WORD | "cad" WORD | "conf" INT | "why" STRING | "notes" ("n" INT | "e" INT)*)* "}"
+LENGTH     = VALUE "."* | INT "/" INT
 music-line = ALIAS ("." INT)? ("/v" INT)? range ":" "|" (bar "|")+
 range      = INT ("-" INT)?
 bar        = echo* ("R" id? | (item | clef)*)   ; empty only in voices 2-4; R after a clef echo only
@@ -78,7 +91,7 @@ tie        = "~" ("n" INT)?               ; optional explicit target note
 slur       = ("(" | ")") ("sp" INT)?      ; slur start or end, optionally with its ID
 VALUE      = "breve" | "1" | "2" | "4" | "8" | "16" | "32" | "64" | "128"
 CLEF       = "treble" | "bass" | "alto" | "tenor" | "treble8vb" | "percussion"
-id         = "@" ("p" | "m" | "e" | "n" | "t") INT ("n" INT)?
+id         = "@" ("p" | "m" | "e" | "n" | "t" | "a") INT ("n" INT)?
 comment    = "%" to end of line
 ```
 

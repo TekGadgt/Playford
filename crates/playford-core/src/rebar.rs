@@ -92,6 +92,7 @@ pub(crate) fn rebar_run(
     let staves: Vec<StaffId> = score.staves().map(|s| s.id).collect();
 
     let clefs = crate::clef::take_from_run(score, &old_measures, old_lens);
+    let spans = crate::annotation::take_from_run(score, &old_measures, old_lens);
 
     // 1. Flatten every staff and voice of the run into a timeline.
     let mut timelines: BTreeMap<(StaffId, u8), Vec<Timed>> = BTreeMap::new();
@@ -306,6 +307,7 @@ pub(crate) fn rebar_run(
     }
 
     crate::clef::place_in_run(score, clefs, &measures, new_len);
+    crate::annotation::place_in_run(score, spans, &measures, new_len);
 
     // 4. Rebuild every staff in every new bar.
     let time = score.time_signature_at(first);

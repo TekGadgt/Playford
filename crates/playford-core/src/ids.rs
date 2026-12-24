@@ -69,6 +69,10 @@ id_type!(
     /// A slur (DESIGN §3.7).
     SlurId, "sp"
 );
+id_type!(
+    /// An annotation, such as a harmony span (DESIGN §3.9).
+    AnnotationId, "a"
+);
 
 /// An ID of any kind, used where a result or a location can refer to anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -81,6 +85,7 @@ pub enum AnyId {
     Note(NoteId),
     Tuplet(TupletId),
     Slur(SlurId),
+    Annotation(AnnotationId),
 }
 
 impl AnyId {
@@ -93,6 +98,7 @@ impl AnyId {
             AnyId::Note(i) => i.0,
             AnyId::Tuplet(i) => i.0,
             AnyId::Slur(i) => i.0,
+            AnyId::Annotation(i) => i.0,
         }
     }
 }
@@ -147,6 +153,10 @@ impl IdAllocator {
 
     pub fn slur(&mut self) -> SlurId {
         SlurId(self.take())
+    }
+
+    pub fn annotation(&mut self) -> AnnotationId {
+        AnnotationId(self.take())
     }
 }
 

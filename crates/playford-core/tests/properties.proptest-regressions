@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 378dd1555d253f248a09908aaba336c594a2b42d3a8c00b98bd4ccd86cca6c5f # shrinks to ops = [RemoveTuplet { pick: 0 }, RemoveMeasures { at: 0, count: 1 }, Kind { at: 0, kind: 2, sixteenths: 9 }, CreateTuplet { staff: 245, measure: 10434490691912741268, step: 12, kind: 0, overwrite: true }, CreateTuplet { staff: 4539429406568581862, measure: 1997827531533998966, step: 13, kind: 3, overwrite: false }, TimeSig { at: 3813129038238279678, num: 5, den: 4 }]
+cc c3e8c8b4f332506baaf57d305364e5a62a9d30dfe73850cd4ebe992a5864809a # shrinks to ops = [RemoveMeasures { at: 13081533456251566869, count: 2 }, Write { staff: 0, measure: 0, voice: 1, step: 0, triplet_grid: false, value: (1, 0), pitches: [], overwrite: false, split: false }, RemoveMeasures { at: 0, count: 1 }, AddHarmony { measure: 0, start: 0, len: 1, note: None }]

@@ -9,6 +9,7 @@
 
 pub mod ast;
 mod chunk;
+mod harmony;
 mod lex;
 mod load;
 mod parse;
@@ -89,6 +90,9 @@ impl fmt::Display for PtfError {
 }
 
 impl std::error::Error for PtfError {}
+
+/// The longest bar PTF reads, and the longest harmony span length, in whole notes.
+pub(crate) const MAX_BAR_LENGTH: i64 = 16;
 
 /// The most errors reported for one document; past this, later lines are not checked.
 pub(crate) const MAX_ERRORS: usize = 100;

@@ -223,6 +223,8 @@ pub struct Score {
     /// staff's own clef). See `crate::clef`.
     pub(crate) clef_changes: HashMap<StaffId, HashMap<MeasureId, OrdMap<Fraction, Clef>>>,
     pub(crate) slurs: HashMap<SlurId, Slur>,
+    /// Annotations (DESIGN §3.9). See `crate::annotation`.
+    pub(crate) annotations: HashMap<AnnotationId, crate::annotation::Annotation>,
     // Indexes. Derived from the tables above; the validator checks they agree.
     pub(crate) event_loc: HashMap<EventId, EventLoc>,
     pub(crate) note_owner: HashMap<NoteId, EventId>,
@@ -529,6 +531,7 @@ impl Score {
         let notes = self.note_owner.keys().map(|i| i.0);
         let tuplets = self.tuplets.keys().map(|i| i.0);
         let slurs = self.slurs.keys().map(|i| i.0);
+        let annotations = self.annotations.keys().map(|i| i.0);
         parts
             .chain(staves)
             .chain(measures)
@@ -536,6 +539,7 @@ impl Score {
             .chain(notes)
             .chain(tuplets)
             .chain(slurs)
+            .chain(annotations)
             .max()
             .unwrap_or(0)
     }

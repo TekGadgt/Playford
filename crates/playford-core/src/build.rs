@@ -178,6 +178,13 @@ impl ScoreBuilder {
         }
     }
 
+    /// Adds an annotation. The validator checks its place and content.
+    pub fn add_annotation(&mut self, annotation: crate::annotation::Annotation) {
+        if self.claim(AnyId::Annotation(annotation.id), annotation.id.0) {
+            self.score.annotations.insert(annotation.id, annotation);
+        }
+    }
+
     /// Adds a clef change on a staff (after its opening clef). The validator checks
     /// that an event starts there and that it changes the clef.
     pub fn add_clef_change(

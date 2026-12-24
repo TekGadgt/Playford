@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use imbl::Vector;
 use playford_core::{
-    AnyId, BaseValue, Clef, DEFAULT_KEY, DEFAULT_TIME, Document, Event, EventId, EventKind,
+    Annotation, AnnotationId, AnnotationKind, AnyId, BaseValue, Harmony, HarmonySpan, Clef, DEFAULT_KEY, DEFAULT_TIME, Document, Event, EventId, EventKind,
     EventLoc, Fraction, IdAllocator, KeySignature, Measure, MeasureId, MeasureKind, Metadata, Note,
     NoteId, NoteValue, Part, PartId, ScoreBuilder, Slur, SlurEnd, SlurId, Staff, StaffId,
     TimeSignature, Tuplet, TupletId,
@@ -15,8 +15,8 @@ use super::ast::*;
 use super::parse::{clef_name, key_text, parse};
 use super::{MAX_ERRORS, MAX_LOADED_ID, PtfError};
 
-/// Longest irregular or free bar, in whole notes (as for the set_measure_kind command).
-const MAX_BAR_LENGTH: i64 = 16;
+// Longest irregular or free bar, in whole notes (as for the set_measure_kind command).
+use super::MAX_BAR_LENGTH;
 
 /// Parses and loads a PTF document into a new [`Document`] with no history.
 pub fn load(text: &str) -> Result<Document, Vec<PtfError>> {
@@ -239,7 +239,8 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
         .globals
         .iter()
         .map(|g| (g.first, g.span))
-        .chain(ast.lines.iter().map(|m| (m.first, m.span)));
+        .chain(ast.lines.iter().map(|m| (m.first, m.span)))
+        .chain(ast.harmony.iter().map(|h| (h.first, h.span)));
     for (first, span) in starts {
         if first == 0 && !pickup {
             l.err(
@@ -631,6 +632,18 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
     }
 
     let clef_changes = resolve_clefs(&mut l, clef_marks, &opening_clefs, &lengths);
+    let harmony = match super::harmony::read(&ast.harmony, |bar| {
+        let i = bar.checked_sub(first_number)? as usize;
+        Some((*measure_ids.get(i)?, *lengths.get(i)?))
+    }) {
+        Ok(h) => h,
+        Err(es) => {
+            for e in es {
+                l.err(e);
+            }
+            Vec::new()
+        }
+    };
     let slurs = if l.errors.is_empty() {
         pair_slurs(&mut l)
     } else {
@@ -639,6 +652,21 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
 
     if !l.errors.is_empty() {
         return Err(l.errors);
+    }
+
+    // A span's notes that the document does not have are dropped, as they are after an
+    // edit removes them: a document written with edit IDs leaves out single notes' IDs.
+    let mut note_ids: HashSet<NoteId> = HashSet::new();
+    let mut single: HashMap<u64, NoteId> = HashMap::new();
+    for slot in slots.values() {
+        if let Slot::Events(evs) = slot {
+            for e in evs {
+                note_ids.extend(e.notes().map(|n| n.id));
+                if let (1, Some(n)) = (e.note_count(), e.notes().next()) {
+                    single.insert(e.id.raw(), n.id);
+                }
+            }
+        }
     }
 
     // Assemble, in staff order then measure order so IDs from R come out predictably.
@@ -689,6 +717,31 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
         slur_at.insert(s.id, (span, bar));
         builder.add_slur(s);
     }
+    let mut harmony_at = HashMap::new();
+    for h in harmony {
+        let id = l.id(h.id, AnnotationId, IdAllocator::annotation);
+        let mut notes: Vec<NoteId> = Vec::new();
+        for n in &h.harmony.notes {
+            let n = NoteId(l.raw(n.raw()));
+            if note_ids.contains(&n) {
+                notes.push(n);
+            }
+        }
+        for e in &h.note_events {
+            if let Some(n) = single.get(&l.raw(*e)) {
+                notes.push(*n);
+            }
+        }
+        harmony_at.insert(id, (h.span, h.bar));
+        builder.add_annotation(Annotation {
+            id,
+            kind: AnnotationKind::Harmony(HarmonySpan {
+                start: h.start,
+                end: h.end,
+                harmony: Harmony { notes, ..h.harmony },
+            }),
+        });
+    }
     builder.finish(l.fresh.peek()).map_err(|problems| {
         problems
             .into_iter()
@@ -697,6 +750,11 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
                 // A slur's problem is reported where the slur starts.
                 if let Some(AnyId::Slur(id)) = v.location.first()
                     && let Some((span, bar)) = slur_at.get(id)
+                {
+                    return PtfError::at(span.line, span.col, v.message).bar(*bar);
+                }
+                if let Some(AnyId::Annotation(id)) = v.location.first()
+                    && let Some((span, bar)) = harmony_at.get(id)
                 {
                     return PtfError::at(span.line, span.col, v.message).bar(*bar);
                 }
@@ -836,6 +894,7 @@ fn describe_id(id: &AnyId) -> String {
         AnyId::Note(i) => i.to_string(),
         AnyId::Tuplet(i) => i.to_string(),
         AnyId::Slur(i) => i.to_string(),
+        AnyId::Annotation(i) => i.to_string(),
     }
 }
 

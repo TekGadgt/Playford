@@ -4,6 +4,12 @@ expression: diff_schema()
 ---
 {
   "$defs": {
+    "AnnotationId": {
+      "description": "An annotation, such as a harmony span (DESIGN §3.9).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
     "BaseValue": {
       "description": "The undotted written value of a note or rest.",
       "enum": [
@@ -16,6 +22,16 @@ expression: diff_schema()
         "32nd",
         "64th",
         "128th"
+      ],
+      "type": "string"
+    },
+    "Cadence": {
+      "description": "A cadence ending on a span.",
+      "enum": [
+        "authentic",
+        "half",
+        "plagal",
+        "deceptive"
       ],
       "type": "string"
     },
@@ -440,6 +456,71 @@ expression: diff_schema()
             "after"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/HarmonyInfo"
+            },
+            "annotation": {
+              "$ref": "#/$defs/AnnotationId"
+            },
+            "change": {
+              "const": "harmony_added",
+              "type": "string"
+            }
+          },
+          "required": [
+            "change",
+            "annotation",
+            "after"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "annotation": {
+              "$ref": "#/$defs/AnnotationId"
+            },
+            "before": {
+              "$ref": "#/$defs/HarmonyInfo"
+            },
+            "change": {
+              "const": "harmony_removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "change",
+            "annotation",
+            "before"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The span moved, or what it says changed.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/HarmonyInfo"
+            },
+            "annotation": {
+              "$ref": "#/$defs/AnnotationId"
+            },
+            "before": {
+              "$ref": "#/$defs/HarmonyInfo"
+            },
+            "change": {
+              "const": "harmony_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "change",
+            "annotation",
+            "before",
+            "after"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -560,6 +641,107 @@ expression: diff_schema()
     "Fraction": {
       "description": "An exact fraction of a whole note, e.g. \"1/4\" for a quarter note or \"3/8\".",
       "pattern": "^-?[0-9]+(/[0-9]+)?$",
+      "type": "string"
+    },
+    "HarmonicFunction": {
+      "description": "A harmonic function.",
+      "enum": [
+        "tonic",
+        "predominant",
+        "dominant",
+        "other"
+      ],
+      "type": "string"
+    },
+    "HarmonyInfo": {
+      "description": "A harmony span as it is in one score.",
+      "properties": {
+        "cadence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cadence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A cadence that ends on this span."
+        },
+        "confidence": {
+          "description": "How sure the analysis is, from 0 to 100.",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "Readable start, e.g. \"bar 3, beat 2\".",
+          "type": "string"
+        },
+        "function": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarmonicFunction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The key the span is read in: \"G major\", \"F# minor\"."
+        },
+        "notes": {
+          "description": "The notes the span explains (its chord tones), when the analysis names them.",
+          "items": {
+            "$ref": "#/$defs/NoteId"
+          },
+          "type": "array"
+        },
+        "rationale": {
+          "description": "A short reason for the reading.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roman": {
+          "description": "A Roman numeral in `key`: \"I\", \"V65\", \"viiø7\", \"bVI\". No spaces.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "symbol": {
+          "description": "The chord symbol, as written: \"C\", \"F#m7\", \"G7/B\", \"Bbmaj7\", \"Dsus4\". No spaces.",
+          "type": "string"
+        },
+        "to": {
+          "description": "Readable end: \"bar 4, beat 1\", or \"the end of bar 8\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "symbol"
+      ],
+      "type": "object"
+    },
+    "KeyName": {
+      "description": "A key: tonic and mode, such as \"G major\" or \"F# minor\".",
+      "pattern": "^[A-G](##|#|bb|b)? (major|minor)$",
       "type": "string"
     },
     "KeySignature": {

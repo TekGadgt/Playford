@@ -58,7 +58,19 @@ fn is_word_char(c: char) -> bool {
 }
 
 /// Tokenizes one line. A `%` outside a string starts a comment.
+#[cfg(test)]
 pub(crate) fn lex_line(text: &str, line: usize) -> Result<Vec<Token>, PtfError> {
+    lex_line_in(text, line, false)
+}
+
+/// In a harmony line, chord symbols and Roman numerals may hold parentheses and signs
+/// such as ø, ° and Δ (`Cm(maj7)`, `viiø7`, `I(add9)`), so those are word characters.
+fn is_harmony_word_char(c: char) -> bool {
+    is_word_char(c) || c == '(' || c == ')' || (!c.is_ascii() && !c.is_whitespace() && !c.is_control())
+}
+
+pub(crate) fn lex_line_in(text: &str, line: usize, harmony: bool) -> Result<Vec<Token>, PtfError> {
+    let word_char = if harmony { is_harmony_word_char } else { is_word_char };
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -80,6 +92,7 @@ pub(crate) fn lex_line(text: &str, line: usize) -> Result<Vec<Token>, PtfError> 
             ')' => Some(Tok::RParen),
             _ => None,
         };
+        let single = single.filter(|_| !(harmony && (c == '(' || c == ')')));
         if let Some(tok) = single {
             out.push(Token { tok, col });
             i += 1;
@@ -125,9 +138,9 @@ pub(crate) fn lex_line(text: &str, line: usize) -> Result<Vec<Token>, PtfError> 
                 tok: Tok::Str(s),
                 col,
             });
-        } else if is_word_char(c) {
+        } else if word_char(c) {
             let start = i;
-            while i < chars.len() && is_word_char(chars[i]) {
+            while i < chars.len() && word_char(chars[i]) {
                 i += 1;
             }
             out.push(Token {

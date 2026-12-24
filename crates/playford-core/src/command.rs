@@ -7,6 +7,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::annotation::Harmony;
 use crate::ids::*;
 use crate::pitch::SpelledPitch;
 use crate::values::*;
@@ -215,6 +216,28 @@ pub struct ClefChangeSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beat: Option<String>,
     pub clef: Clef,
+}
+
+/// A point in time for an annotation: a bar and a beat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TimeRef {
+    pub measure: MeasureRef,
+    /// Beat within the bar, counting from 1. Defaults to "1".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beat: Option<String>,
+}
+
+/// A harmony span written by `replace_harmony`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HarmonySpanSpec {
+    /// Keep this existing span's ID. Leave out for a new span.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<AnnotationId>,
+    pub from: TimeRef,
+    /// Where the span ends: beat 1 of a bar ends it at the bar line before.
+    pub to: TimeRef,
+    #[serde(flatten)]
+    pub harmony: Harmony,
 }
 
 /// A tuplet written by `replace_bars`.
@@ -457,6 +480,35 @@ pub enum Command {
         #[serde(default)]
         changes: Vec<ClefChangeSpec>,
     },
+    /// Add a harmony span (a chord symbol and, optionally, its Roman numeral, key,
+    /// function, cadence, confidence, rationale and notes) from one point to another.
+    /// Spans may not overlap. `to` may be beat 1 of the bar after the last. Returns the
+    /// span's ID.
+    AddHarmony {
+        from: TimeRef,
+        to: TimeRef,
+        #[serde(flatten)]
+        harmony: Harmony,
+    },
+    /// Replace what a harmony span says, keeping its place.
+    SetHarmony {
+        annotation: AnnotationId,
+        #[serde(flatten)]
+        harmony: Harmony,
+    },
+    RemoveAnnotation {
+        annotation: AnnotationId,
+    },
+    /// Replace every harmony span in `count` measures from `from` with these (how a PTF
+    /// chunk or an analysis writes harmony). Spans crossing the edges of the range are
+    /// cut back to the outside; new spans must lie inside it and not overlap. Returns
+    /// the IDs of new spans.
+    ReplaceHarmony {
+        from: MeasureRef,
+        count: u32,
+        #[serde(default)]
+        spans: Vec<HarmonySpanSpec>,
+    },
     /// Insert time at a point: `count` times `value` of rests, pushing the music from
     /// there on later and re-flowing it into the bars, so notes that come to cross a bar
     /// line become tied notes. Bars are added at the end of the score when the music
@@ -540,6 +592,10 @@ impl Command {
             Command::AddSlur { .. } => "add_slur",
             Command::RemoveSlur { .. } => "remove_slur",
             Command::ReplaceSlurs { .. } => "replace_slurs",
+            Command::AddHarmony { .. } => "add_harmony",
+            Command::SetHarmony { .. } => "set_harmony",
+            Command::RemoveAnnotation { .. } => "remove_annotation",
+            Command::ReplaceHarmony { .. } => "replace_harmony",
             Command::InsertTime { .. } => "insert_time",
             Command::DeleteTime { .. } => "delete_time",
         }

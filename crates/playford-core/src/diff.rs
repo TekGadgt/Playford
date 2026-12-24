@@ -187,6 +187,31 @@ pub enum Change {
         before: SlurInfo,
         after: SlurInfo,
     },
+    HarmonyAdded {
+        annotation: AnnotationId,
+        after: HarmonyInfo,
+    },
+    HarmonyRemoved {
+        annotation: AnnotationId,
+        before: HarmonyInfo,
+    },
+    /// The span moved, or what it says changed.
+    HarmonyChanged {
+        annotation: AnnotationId,
+        before: HarmonyInfo,
+        after: HarmonyInfo,
+    },
+}
+
+/// A harmony span as it is in one score.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HarmonyInfo {
+    /// Readable start, e.g. "bar 3, beat 2".
+    pub from: String,
+    /// Readable end: "bar 4, beat 1", or "the end of bar 8".
+    pub to: String,
+    #[serde(flatten)]
+    pub harmony: crate::annotation::Harmony,
 }
 
 /// A slur as it is in one score.
@@ -382,6 +407,27 @@ fn order_key(
         Change::ClefRemoved { at: info, .. } => clef_at(before, info),
         Change::SlurAdded { slur, .. } | Change::SlurChanged { slur, .. } => slur_at(after, *slur),
         Change::SlurRemoved { slur, .. } => slur_at(before, *slur),
+        Change::HarmonyAdded { annotation, .. } | Change::HarmonyChanged { annotation, .. } => {
+            harmony_at(after, *annotation)
+        }
+        Change::HarmonyRemoved { annotation, .. } => harmony_at(before, *annotation),
+    }
+}
+
+fn harmony_at(s: &Score, id: AnnotationId) -> (u8, usize, Fraction, usize, u8, u64) {
+    let start = s.annotation(id).and_then(|a| a.harmony()).map(|h| h.start);
+    let (bar, offset) = start
+        .map(|p| (s.measure_index(p.measure).unwrap_or(usize::MAX), p.offset))
+        .unwrap_or((usize::MAX, Fraction::ZERO));
+    (3, bar, offset, usize::MAX, 0, id.raw())
+}
+
+fn harmony_info(s: &Score, h: &crate::annotation::HarmonySpan) -> HarmonyInfo {
+    let (from, to) = crate::annotation::describe_span(s, h);
+    HarmonyInfo {
+        from,
+        to,
+        harmony: h.harmony.clone(),
     }
 }
 
@@ -652,6 +698,36 @@ pub fn diff(before: &Score, after: &Score) -> ScoreDiff {
         }
     }
 
+    // Harmony spans: compared by place and content.
+    for (id, b) in &before.annotations {
+        let Some(bh) = b.harmony() else { continue };
+        match after.annotations.get(id).and_then(|a| a.harmony()) {
+            None => changes.push(Change::HarmonyRemoved {
+                annotation: *id,
+                before: harmony_info(before, bh),
+            }),
+            Some(ah) => {
+                if ah != bh {
+                    changes.push(Change::HarmonyChanged {
+                        annotation: *id,
+                        before: harmony_info(before, bh),
+                        after: harmony_info(after, ah),
+                    });
+                }
+            }
+        }
+    }
+    for (id, a) in &after.annotations {
+        if let Some(ah) = a.harmony()
+            && !before.annotations.contains_key(id)
+        {
+            changes.push(Change::HarmonyAdded {
+                annotation: *id,
+                after: harmony_info(after, ah),
+            });
+        }
+    }
+
     let mut keyed: Vec<_> = changes
         .into_iter()
         .map(|c| (order_key(&c, before, after), c))
@@ -686,6 +762,9 @@ impl ScoreDiff {
                 Change::SlurAdded { .. } => "slurs_added",
                 Change::SlurRemoved { .. } => "slurs_removed",
                 Change::SlurChanged { .. } => "slurs_changed",
+                Change::HarmonyAdded { .. } => "harmony_added",
+                Change::HarmonyRemoved { .. } => "harmony_removed",
+                Change::HarmonyChanged { .. } => "harmony_changed",
             };
             *m.entry(k).or_insert(0) += 1;
         }

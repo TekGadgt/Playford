@@ -4,6 +4,12 @@ expression: command_schema()
 ---
 {
   "$defs": {
+    "AnnotationId": {
+      "description": "An annotation, such as a harmony span (DESIGN §3.9).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
     "BarItem": {
       "anyOf": [
         {
@@ -35,6 +41,16 @@ expression: command_schema()
         "32nd",
         "64th",
         "128th"
+      ],
+      "type": "string"
+    },
+    "Cadence": {
+      "description": "A cadence ending on a span.",
+      "enum": [
+        "authentic",
+        "half",
+        "plagal",
+        "deceptive"
       ],
       "type": "string"
     },
@@ -165,6 +181,112 @@ expression: command_schema()
       "pattern": "^-?[0-9]+(/[0-9]+)?$",
       "type": "string"
     },
+    "HarmonicFunction": {
+      "description": "A harmonic function.",
+      "enum": [
+        "tonic",
+        "predominant",
+        "dominant",
+        "other"
+      ],
+      "type": "string"
+    },
+    "HarmonySpanSpec": {
+      "description": "A harmony span written by `replace_harmony`.",
+      "properties": {
+        "cadence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cadence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A cadence that ends on this span."
+        },
+        "confidence": {
+          "description": "How sure the analysis is, from 0 to 100.",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "from": {
+          "$ref": "#/$defs/TimeRef"
+        },
+        "function": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarmonicFunction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnnotationId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keep this existing span's ID. Leave out for a new span."
+        },
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The key the span is read in: \"G major\", \"F# minor\"."
+        },
+        "notes": {
+          "description": "The notes the span explains (its chord tones), when the analysis names them.",
+          "items": {
+            "$ref": "#/$defs/NoteId"
+          },
+          "type": "array"
+        },
+        "rationale": {
+          "description": "A short reason for the reading.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roman": {
+          "description": "A Roman numeral in `key`: \"I\", \"V65\", \"viiø7\", \"bVI\". No spaces.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "symbol": {
+          "description": "The chord symbol, as written: \"C\", \"F#m7\", \"G7/B\", \"Bbmaj7\", \"Dsus4\". No spaces.",
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/TimeRef",
+          "description": "Where the span ends: beat 1 of a bar ends it at the bar line before."
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "symbol"
+      ],
+      "type": "object"
+    },
     "InsertPoint": {
       "anyOf": [
         {
@@ -201,6 +323,11 @@ expression: command_schema()
         }
       ],
       "description": "Where to write a new event."
+    },
+    "KeyName": {
+      "description": "A key: tonic and mode, such as \"G major\" or \"F# minor\".",
+      "pattern": "^[A-G](##|#|bb|b)? (major|minor)$",
+      "type": "string"
     },
     "KeySignature": {
       "description": "A key signature as a count of sharps (positive) or flats (negative).",
@@ -709,6 +836,25 @@ expression: command_schema()
       "required": [
         "beat",
         "per_minute"
+      ],
+      "type": "object"
+    },
+    "TimeRef": {
+      "description": "A point in time for an annotation: a bar and a beat.",
+      "properties": {
+        "beat": {
+          "description": "Beat within the bar, counting from 1. Defaults to \"1\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "measure": {
+          "$ref": "#/$defs/MeasureRef"
+        }
+      },
+      "required": [
+        "measure"
       ],
       "type": "object"
     },
@@ -1521,6 +1667,226 @@ expression: command_schema()
       "required": [
         "command",
         "staff",
+        "from",
+        "count"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Add a harmony span (a chord symbol and, optionally, its Roman numeral, key,\nfunction, cadence, confidence, rationale and notes) from one point to another.\nSpans may not overlap. `to` may be beat 1 of the bar after the last. Returns the\nspan's ID.",
+      "properties": {
+        "cadence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cadence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A cadence that ends on this span."
+        },
+        "command": {
+          "const": "add_harmony",
+          "type": "string"
+        },
+        "confidence": {
+          "description": "How sure the analysis is, from 0 to 100.",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "from": {
+          "$ref": "#/$defs/TimeRef"
+        },
+        "function": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarmonicFunction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The key the span is read in: \"G major\", \"F# minor\"."
+        },
+        "notes": {
+          "description": "The notes the span explains (its chord tones), when the analysis names them.",
+          "items": {
+            "$ref": "#/$defs/NoteId"
+          },
+          "type": "array"
+        },
+        "rationale": {
+          "description": "A short reason for the reading.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roman": {
+          "description": "A Roman numeral in `key`: \"I\", \"V65\", \"viiø7\", \"bVI\". No spaces.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "symbol": {
+          "description": "The chord symbol, as written: \"C\", \"F#m7\", \"G7/B\", \"Bbmaj7\", \"Dsus4\". No spaces.",
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/TimeRef"
+        }
+      },
+      "required": [
+        "command",
+        "from",
+        "to",
+        "symbol"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Replace what a harmony span says, keeping its place.",
+      "properties": {
+        "annotation": {
+          "$ref": "#/$defs/AnnotationId"
+        },
+        "cadence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Cadence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A cadence that ends on this span."
+        },
+        "command": {
+          "const": "set_harmony",
+          "type": "string"
+        },
+        "confidence": {
+          "description": "How sure the analysis is, from 0 to 100.",
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "function": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarmonicFunction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The key the span is read in: \"G major\", \"F# minor\"."
+        },
+        "notes": {
+          "description": "The notes the span explains (its chord tones), when the analysis names them.",
+          "items": {
+            "$ref": "#/$defs/NoteId"
+          },
+          "type": "array"
+        },
+        "rationale": {
+          "description": "A short reason for the reading.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roman": {
+          "description": "A Roman numeral in `key`: \"I\", \"V65\", \"viiø7\", \"bVI\". No spaces.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "symbol": {
+          "description": "The chord symbol, as written: \"C\", \"F#m7\", \"G7/B\", \"Bbmaj7\", \"Dsus4\". No spaces.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "annotation",
+        "symbol"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "annotation": {
+          "$ref": "#/$defs/AnnotationId"
+        },
+        "command": {
+          "const": "remove_annotation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "annotation"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Replace every harmony span in `count` measures from `from` with these (how a PTF\nchunk or an analysis writes harmony). Spans crossing the edges of the range are\ncut back to the outside; new spans must lie inside it and not overlap. Returns\nthe IDs of new spans.",
+      "properties": {
+        "command": {
+          "const": "replace_harmony",
+          "type": "string"
+        },
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "$ref": "#/$defs/MeasureRef"
+        },
+        "spans": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/HarmonySpanSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
         "from",
         "count"
       ],
