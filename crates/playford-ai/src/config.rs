@@ -121,7 +121,7 @@ pub const ENDPOINT_KEY: &str = "PLAYFORD_BASE_URL_API_KEY";
 
 fn official(kind: Kind, url: &str) -> bool {
     match kind {
-        Kind::Anthropic => url == "https://api.anthropic.com",
+        Kind::Anthropic => url == anthropic::OFFICIAL_URL,
         Kind::OpenAi => url == openai::OPENAI_URL,
     }
 }

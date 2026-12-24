@@ -115,6 +115,12 @@ fn tools_are_listed_with_object_schemas() {
     let r = c.request("tools/list", json!({}));
     let tools = r["result"]["tools"].as_array().unwrap();
     assert!(tools.len() >= 14);
+    // The AI tools spend money, so they are offered only with --allow-ai.
+    assert!(
+        tools
+            .iter()
+            .all(|t| !t["name"].as_str().unwrap().starts_with("ai_"))
+    );
     for t in tools {
         assert_eq!(t["inputSchema"]["type"], "object", "{t}");
         assert!(t["description"].as_str().unwrap().len() > 20);
@@ -217,6 +223,8 @@ fn a_score_is_written_previewed_undone_and_voiced() {
 
     let x = c.ok("export", json!({"path": "song.ptf"}));
     assert!(x.contains("song.musicxml"), "{x}");
+    c.err("export", json!({"path": "song.ptf"}));
+    c.ok("export", json!({"path": "song.ptf", "overwrite": true}));
     let back = c.ok(
         "import_musicxml",
         json!({"path": "song.musicxml", "output": "again.ptf"}),
@@ -260,12 +268,32 @@ fn files_outside_the_folder_are_refused() {
         );
         assert!(e.contains("outside") || e.contains("link"), "{e}");
         assert!(!outside.0.join("gone.ptf").exists());
+        // A score name that links to another kind of file inside the folder.
+        std::fs::write(d.0.join("notes.txt"), "SECRET=1\n").unwrap();
+        std::os::unix::fs::symlink(d.0.join("notes.txt"), d.0.join("n.ptf")).unwrap();
+        let e = c.err("show_score", json!({"path": "n.ptf"}));
+        assert!(
+            e.contains("not a .ptf file") && !e.contains("SECRET"),
+            "{e}"
+        );
     }
     c.ok("new_score", json!({"path": "a.ptf", "parts": ["Flute"]}));
     let e = c.err("new_score", json!({"path": "a.ptf", "parts": ["Oboe"]}));
     assert!(e.contains("already exists"), "{e}");
     let e = c.err("export", json!({"path": "a.ptf", "output": "a.ptf"}));
     assert!(e.contains("expected"), "{e}");
+    // Exports do not replace a file unless asked.
+    std::fs::write(d.0.join("pom.xml"), "<project/>").unwrap();
+    let e = c.err("export", json!({"path": "a.ptf", "output": "pom.xml"}));
+    assert!(e.contains("already exists"), "{e}");
+    assert_eq!(
+        std::fs::read_to_string(d.0.join("pom.xml")).unwrap(),
+        "<project/>"
+    );
+    c.ok(
+        "export",
+        json!({"path": "a.ptf", "output": "pom.xml", "overwrite": true}),
+    );
     let e = c.err("show_score", json!({"path": "a.ptf", "bogus": 1}));
     assert!(e.contains("bad arguments"), "{e}");
 }

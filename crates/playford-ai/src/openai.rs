@@ -242,7 +242,9 @@ fn retry_after(resp: &ureq::http::Response<ureq::Body>) -> Option<Duration> {
         .ok()?
         .parse()
         .ok()?;
-    Some(Duration::from_secs_f64(secs.clamp(0.0, 30.0)))
+    // "NaN" parses, and would panic in from_secs_f64.
+    secs.is_finite()
+        .then(|| Duration::from_secs_f64(secs.clamp(0.0, 30.0)))
 }
 
 impl Provider for OpenAi {

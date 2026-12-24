@@ -277,7 +277,7 @@ fn mcp_runs_features_from_its_own_environment() {
     song(&d.0);
     let c = cassette(&d.0, &["Two bars of rests."]);
     let mut child = command(&d.0)
-        .args(["mcp", "--root", "."])
+        .args(["mcp", "--root", ".", "--allow-ai", "--ai-budget", "1500"])
         .env("PLAYFORD_REPLAY", &c)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -326,6 +326,31 @@ fn mcp_runs_features_from_its_own_environment() {
         json!({"name": "ai_run", "arguments": {"path": "../x.ptf", "feature": "ask"}}),
     );
     assert_eq!(r["result"]["isError"], true, "{r}");
+    // ai_run is marked as reaching outside the machine.
+    let list = ask(5, "tools/list", json!({}));
+    let run = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "ai_run")
+        .unwrap()
+        .clone();
+    assert_eq!(run["annotations"]["openWorldHint"], true);
+    // The session budget (1500) is nearly spent: the next run is refused.
+    let r = ask(
+        6,
+        "tools/call",
+        json!({"name": "ai_run", "arguments": {
+            "path": "song.ptf", "feature": "ask", "args": {"question": "Again?"}}}),
+    );
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert!(
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("budget"),
+        "{r}"
+    );
     let _ = child.kill();
     let _ = child.wait();
 }

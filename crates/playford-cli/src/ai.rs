@@ -142,8 +142,15 @@ pub fn run(cmd: AiCmd) -> Result<(), Failure> {
             let bars = bars.map(|b| bar_range(score, &b)).transpose()?;
             let p = provider.build()?;
             let args = json!({"question": question.join(" ")});
-            let (outcome, usage) =
-                ops::ai_run(p.as_ref(), score, "ask", args, bars, provider.max_tokens)?;
+            let (outcome, usage) = ops::ai_run(
+                p.as_ref(),
+                score,
+                "ask",
+                args,
+                bars,
+                provider.max_tokens,
+                &mut 0,
+            )?;
             println!("{}", report::safe_lines(&outcome.text));
             eprintln!("{usage}");
             Ok(())
@@ -164,8 +171,15 @@ pub fn run(cmd: AiCmd) -> Result<(), Failure> {
             let bars = bars.map(|b| bar_range(score, &b)).transpose()?;
             let args = feature_args(&args, args_json.as_deref())?;
             let p = provider.build()?;
-            let (outcome, usage) =
-                ops::ai_run(p.as_ref(), score, &feature, args, bars, provider.max_tokens)?;
+            let (outcome, usage) = ops::ai_run(
+                p.as_ref(),
+                score,
+                &feature,
+                args,
+                bars,
+                provider.max_tokens,
+                &mut 0,
+            )?;
             if out.json {
                 println!(
                     "{}",

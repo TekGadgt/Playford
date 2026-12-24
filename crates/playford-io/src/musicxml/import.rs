@@ -100,11 +100,15 @@ fn import_limited(text: &str, max_events: usize) -> Result<Imported, ImportError
         }
     }
     let mut r = Reader {
-        xml: &xml,
         tpq: ticks_per_quarter(root)?,
         losses: Vec::new(),
         events: 0,
         max_events,
+        line_starts: xml
+            .input_text()
+            .match_indices('\n')
+            .map(|(i, _)| i + 1)
+            .collect(),
     };
     r.score(root)
 }
@@ -150,14 +154,16 @@ struct RawLoss {
     line: u32,
 }
 
-struct Reader<'x, 'i> {
-    xml: &'x roxmltree::Document<'i>,
+struct Reader {
     /// Ticks per quarter note.
     tpq: i64,
     losses: Vec<RawLoss>,
     /// Events made so far, kept under the model's limit as they are made.
     events: usize,
     max_events: usize,
+    /// Byte offsets where each line after the first starts, for line numbers in
+    /// constant work per lookup (roxmltree's own lookup rescans the file).
+    line_starts: Vec<usize>,
 }
 
 /// Where a loss is: a part and measure index, and the node.
@@ -310,9 +316,10 @@ fn base_value(name: &str) -> Option<BaseValue> {
     BaseValue::ALL.into_iter().find(|b| b.name() == name)
 }
 
-impl Reader<'_, '_> {
+impl Reader {
     fn line(&self, n: Node) -> u32 {
-        self.xml.text_pos_at(n.range().start).row
+        let at = n.range().start;
+        (self.line_starts.partition_point(|&s| s <= at) + 1) as u32
     }
 
     fn at(&self, part: usize, measure: usize, n: Node) -> At {
@@ -757,8 +764,9 @@ impl Reader<'_, '_> {
                 "transpose" => {
                     let num = |name| {
                         text(c, name)
-                            .and_then(|t| t.parse::<i32>().ok())
+                            .and_then(|t| t.parse::<i64>().ok())
                             .unwrap_or(0)
+                            .clamp(-1000, 1000)
                     };
                     let octaves = num("octave-change");
                     let d = num("diatonic") + 7 * octaves;
@@ -811,7 +819,7 @@ impl Reader<'_, '_> {
         // Additive numerators such as 3+2 are summed.
         let mut sum: u32 = 0;
         for piece in b.split('+') {
-            sum += piece.trim().parse::<u32>().ok()?;
+            sum = sum.checked_add(piece.trim().parse::<u32>().ok()?)?;
         }
         if b.contains('+') {
             self.lose(

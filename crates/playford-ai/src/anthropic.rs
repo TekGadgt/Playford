@@ -16,6 +16,9 @@ use crate::provider::{AiError, Message, Part, Provider, Request, Response, Role,
 /// The default model: Claude Opus 5.6.
 pub const DEFAULT_MODEL: &str = "claude-opus-5-6";
 
+/// Anthropic's own API.
+pub const OFFICIAL_URL: &str = "https://api.anthropic.com";
+
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 
 pub struct Anthropic {
@@ -32,7 +35,9 @@ impl Anthropic {
     pub fn new(model: &str, key: Option<String>, base_url: Option<&str>) -> Result<Self, AiError> {
         let mut b = match base_url {
             Some(u) => Client::builder().base_url(u),
-            None => ClientBuilder::from_env(),
+            // Pinned, so Anthropic credentials go only to Anthropic even when the
+            // environment or a profile names another base URL.
+            None => ClientBuilder::from_env().base_url(OFFICIAL_URL),
         };
         if let Some(k) = key {
             b = b.api_key(k);

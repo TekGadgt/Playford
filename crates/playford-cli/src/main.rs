@@ -179,6 +179,14 @@ enum Cmd {
         /// The folder whose scores the tools can use. Defaults to the current folder.
         #[arg(long)]
         root: Option<String>,
+        /// Offer the AI tools (ai_features, ai_run), which call a model with your
+        /// key and so cost money. Off unless given.
+        #[arg(long)]
+        allow_ai: bool,
+        /// With --allow-ai: most tokens the AI tools may use in all, for as long as
+        /// the server runs.
+        #[arg(long, requires = "allow_ai", default_value_t = 1_000_000)]
+        ai_budget: u64,
     },
     /// Write a score as MusicXML 4.0, for other notation programs, or as a MIDI file.
     Export {
@@ -291,9 +299,14 @@ fn main() -> ExitCode {
             }
         };
     }
-    if let Cmd::Mcp { root } = &command {
+    if let Cmd::Mcp {
+        root,
+        allow_ai,
+        ai_budget,
+    } = &command
+    {
         let root = std::path::PathBuf::from(root.as_deref().unwrap_or("."));
-        return match mcp::run(&root) {
+        return match mcp::run(&root, allow_ai.then_some(*ai_budget)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(Failure(msg)) => {
                 eprintln!("{}", report::safe_lines(&msg));
@@ -468,7 +481,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             let doc = files::load(&path)?;
             let out = files::export(&doc, &path, output.as_deref(), format)?;
             if out != "-" {
-                println!("wrote {out}");
+                println!("wrote {}", report::safe(&out));
             }
             Ok(())
         }
@@ -491,7 +504,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                     report::safe(&out)
                 )));
             }
-            let bytes = std::fs::read(&path)
+            let bytes = files::read_limited(std::path::Path::new(&path), files::MAX_IMPORT)
                 .map_err(|e| Failure(format!("{}: {e}", report::safe(&path))))?;
             let (document, note, lost) = ops::import(&path, &bytes, all)?;
             if strict && lost > 0 {
@@ -514,7 +527,8 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             let s = doc.score();
             let staves = s.staves().count();
             println!(
-                "{path}: ok: {} part(s), {} staff(s), {} bar(s), {} event(s)",
+                "{}: ok: {} part(s), {} staff(s), {} bar(s), {} event(s)",
+                report::safe(&path),
                 s.part_count(),
                 staves,
                 s.measure_count(),

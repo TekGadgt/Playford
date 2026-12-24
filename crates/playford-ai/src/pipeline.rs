@@ -66,13 +66,25 @@ impl<'a> Session<'a> {
         m
     }
 
-    /// One call, within the budget, logged.
+    /// One call, within the budget, logged. The request's input is estimated (a
+    /// token per four bytes) and its `max_tokens` cut to what the budget has left,
+    /// so even a first call cannot run far past it.
     pub fn call(&self, r: &Request) -> Result<Response, AiError> {
         let used = self.used.get().total();
-        if let Some(limit) = self.budget
-            && used >= limit
-        {
-            return Err(AiError::Budget { used, limit });
+        let mut clamped;
+        let mut r = r;
+        if let Some(limit) = self.budget {
+            let input = serde_json::to_string(r).map_or(0, |s| s.len() as u64 / 4);
+            let need = used + input;
+            if need >= limit {
+                return Err(AiError::Budget { used: need, limit });
+            }
+            let room = u32::try_from(limit - need).unwrap_or(u32::MAX);
+            if room < r.max_tokens {
+                clamped = r.clone();
+                clamped.max_tokens = room;
+                r = &clamped;
+            }
         }
         let result = self.provider.complete(r);
         self.calls.set(self.calls.get() + 1);
@@ -265,14 +277,13 @@ mod tests {
         let s = Session::new(&p, &log, "test", Some(100));
         let r = Request::new("", vec![Message::user("n")]);
         let e = s.structured::<Answer>(r, json!({}), even).unwrap_err();
-        assert_eq!(
-            e,
-            AiError::Budget {
-                used: 120,
-                limit: 100
-            }
+        assert!(
+            matches!(e, AiError::Budget { used, limit: 100 } if used >= 120),
+            "{e:?}"
         );
         assert_eq!(s.calls(), 1);
+        // Even the first call was asked for no more than the budget had room for.
+        assert!(p.requests()[0].max_tokens < 100);
 
         let file = std::fs::read_dir(&dir)
             .unwrap()

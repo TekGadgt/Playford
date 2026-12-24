@@ -100,6 +100,8 @@ pub struct Playford {
     open: HashMap<PathBuf, Open>,
     /// The AI provider, made when a tool first needs one.
     provider: Option<Box<dyn playford_ai::Provider>>,
+    /// Tokens the AI tools may still use this session; `None` when they are off.
+    ai_left: Option<u64>,
 }
 
 fn stamp(bytes: &[u8]) -> u64 {
@@ -113,8 +115,9 @@ fn fail(e: &playford_core::CommandError) -> Failure {
 }
 
 impl Playford {
-    /// Tools for the files under `root`, which must be a folder.
-    pub fn new(root: &Path) -> Result<Playford, Failure> {
+    /// Tools for the files under `root`, which must be a folder. The AI tools are
+    /// offered only with a token budget for the session.
+    pub fn new(root: &Path, ai_budget: Option<u64>) -> Result<Playford, Failure> {
         let root = root
             .canonicalize()
             .map_err(|e| Failure(format!("{}: {e}", root.display())))?;
@@ -125,6 +128,7 @@ impl Playford {
             root,
             open: HashMap::new(),
             provider: None,
+            ai_left: ai_budget,
         })
     }
 
@@ -178,6 +182,22 @@ impl Playford {
                 self.root.display()
             )));
         }
+        // A link inside the folder must lead to the same kind of file, so a score
+        // name cannot be used to read or replace some other file.
+        let real_ext = real
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if !extensions.contains(&real_ext.as_str()) {
+            return Err(Failure(format!(
+                "{path:?} is a link to a file that is not a .{} file",
+                extensions.join(" or .")
+            )));
+        }
+        if real.exists() && !real.is_file() {
+            return Err(Failure(format!("{path:?} is not a file")));
+        }
         Ok(real)
     }
 
@@ -195,7 +215,8 @@ impl Playford {
     /// if it was read again.
     fn load(&mut self, path: &str) -> Result<(PathBuf, Option<String>), Failure> {
         let p = self.resolve(path, &["ptf"])?;
-        let bytes = std::fs::read(&p).map_err(|e| Failure(format!("{}: {e}", self.shown(&p))))?;
+        let bytes = files::read_limited(&p, ptf::MAX_DOCUMENT_BYTES)
+            .map_err(|e| Failure(format!("{}: {e}", self.shown(&p))))?;
         let s = stamp(&bytes);
         if self.open.get(&p).is_some_and(|o| o.stamp == s) {
             return Ok((p, None));
@@ -619,6 +640,9 @@ struct ExportArgs {
     /// Defaults to what the output's extension says, else MusicXML.
     #[serde(default)]
     format: Option<Format>,
+    /// Replace the output file if it exists.
+    #[serde(default)]
+    overwrite: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -963,6 +987,12 @@ impl Playford {
                 self.resolve(&derived.to_string_lossy(), &[ext])?
             }
         };
+        if out.exists() && !a.overwrite {
+            return Err(Failure(format!(
+                "{} already exists (set overwrite to replace it, or choose another output)",
+                self.shown(&out)
+            )));
+        }
         let written = files::export(
             self.doc(&p),
             &p.to_string_lossy(),
@@ -977,6 +1007,12 @@ impl Playford {
     }
 
     fn ai_run(&mut self, a: AiRunArgs) -> Result<String, Failure> {
+        let left = self.ai_left.unwrap_or(0);
+        if left == 0 {
+            return Err(Failure(
+                "this session's AI token budget is used up (restart the server, or raise --ai-budget)".into(),
+            ));
+        }
         let (p, note) = self.load(&a.path)?;
         let range = bars(self.doc(&p).score(), &a.bars)?;
         if self.provider.is_none() {
@@ -988,14 +1024,18 @@ impl Playford {
         }
         let provider = self.provider.as_deref().expect("made above");
         let args = Value::Object(a.args.unwrap_or_default());
-        let (outcome, usage) = ops::ai_run(
+        let mut spent = 0;
+        let run = ops::ai_run(
             provider,
             self.doc(&p).score(),
             &a.feature,
             args,
             range,
-            a.max_tokens.unwrap_or(ops::DEFAULT_BUDGET),
-        )?;
+            a.max_tokens.unwrap_or(ops::DEFAULT_BUDGET).min(left),
+            &mut spent,
+        );
+        self.ai_left = Some(left.saturating_sub(spent));
+        let (outcome, usage) = run?;
         let mut text = report::safe_lines(&outcome.text);
         if let Some(tx) = &outcome.transaction {
             text += "\n";
@@ -1016,8 +1056,8 @@ impl Playford {
                 self.shown(&out)
             )));
         }
-        let bytes =
-            std::fs::read(&src).map_err(|e| Failure(format!("{}: {e}", self.shown(&src))))?;
+        let bytes = files::read_limited(&src, files::MAX_IMPORT)
+            .map_err(|e| Failure(format!("{}: {e}", self.shown(&src))))?;
         let (doc, note, _) = ops::import(&self.shown(&src), &bytes, a.all)?;
         self.open.insert(out.clone(), Open { doc, stamp: 0 });
         self.save(&out)?;
@@ -1041,6 +1081,7 @@ macro_rules! tool {
                 input_schema: schema::<$args>(),
                 read_only: $ro,
                 destructive: $de,
+                open_world: $name == "ai_run",
             },
             run: |p, v| p.$method(args::<$args>(v)?),
         }
@@ -1084,6 +1125,15 @@ fn tools() -> Vec<Tool> {
     ]
 }
 
+impl Playford {
+    fn offered(&self) -> Vec<Tool> {
+        tools()
+            .into_iter()
+            .filter(|t| self.ai_left.is_some() || !t.info.name.starts_with("ai_"))
+            .collect()
+    }
+}
+
 impl Server for Playford {
     fn name(&self) -> &str {
         "playford"
@@ -1098,11 +1148,11 @@ impl Server for Playford {
     }
 
     fn tools(&self) -> Vec<ToolInfo> {
-        tools().into_iter().map(|t| t.info).collect()
+        self.offered().into_iter().map(|t| t.info).collect()
     }
 
     fn call(&mut self, name: &str, arguments: Value) -> Option<ToolResult> {
-        let tool = tools().into_iter().find(|t| t.info.name == name)?;
+        let tool = self.offered().into_iter().find(|t| t.info.name == name)?;
         Some(match (tool.run)(self, arguments) {
             Ok(text) => ToolResult::ok(text),
             Err(Failure(msg)) => ToolResult::error(msg),

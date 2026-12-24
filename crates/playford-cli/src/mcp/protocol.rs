@@ -23,6 +23,8 @@ pub struct ToolInfo {
     pub read_only: bool,
     /// May overwrite or lose what was there (beyond what undo restores).
     pub destructive: bool,
+    /// Reaches outside the machine (an AI provider, say).
+    pub open_world: bool,
 }
 
 /// What a tool call returns: text for the model, and whether it is an error the model
@@ -144,7 +146,7 @@ fn handle(server: &mut dyn Server, message: &Value) -> Option<Value> {
                             "title": t.title,
                             "readOnlyHint": t.read_only,
                             "destructiveHint": t.destructive,
-                            "openWorldHint": false,
+                            "openWorldHint": t.open_world,
                         },
                     })
                 })
@@ -211,6 +213,7 @@ mod tests {
                 input_schema: json!({"type": "object"}),
                 read_only: true,
                 destructive: false,
+                open_world: false,
             }]
         }
         fn call(&mut self, name: &str, arguments: Value) -> Option<ToolResult> {

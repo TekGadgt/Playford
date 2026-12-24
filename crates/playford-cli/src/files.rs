@@ -9,6 +9,9 @@ use playford_io::ptf;
 
 use crate::report;
 
+/// The largest MusicXML file read (the importer's own limit).
+pub const MAX_IMPORT: usize = 64 << 20;
+
 /// What went wrong, already formatted for the terminal.
 pub struct Failure(pub String);
 
@@ -25,7 +28,33 @@ pub fn read_text(path: &str) -> Result<String, Failure> {
         io::stdin().read_to_string(&mut s)?;
         return Ok(s);
     }
-    fs::read_to_string(path).map_err(|e| Failure(format!("{path}: {e}")))
+    let bytes = read_limited(Path::new(path), playford_io::ptf::MAX_DOCUMENT_BYTES)
+        .map_err(|e| Failure(format!("{path}: {e}")))?;
+    String::from_utf8(bytes).map_err(|_| Failure(format!("{path}: not UTF-8 text")))
+}
+
+/// Reads a regular file of at most `limit` bytes. Anything else (a folder, a pipe,
+/// a device, a larger file) is refused before it is read.
+pub fn read_limited(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    let f = fs::File::open(path)?;
+    let meta = f.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    if meta.len() > limit as u64 {
+        return Err(io::Error::other(format!(
+            "{} bytes; the limit is {limit}",
+            meta.len()
+        )));
+    }
+    let mut out = Vec::new();
+    f.take(limit as u64 + 1).read_to_end(&mut out)?;
+    if out.len() > limit {
+        return Err(io::Error::other(format!(
+            "larger than the limit of {limit} bytes"
+        )));
+    }
+    Ok(out)
 }
 
 pub fn load(path: &str) -> Result<Document, Failure> {

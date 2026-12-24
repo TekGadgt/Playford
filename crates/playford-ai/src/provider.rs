@@ -259,7 +259,7 @@ impl fmt::Display for AiError {
             AiError::Unusable(m) => write!(f, "the model's answer could not be used: {m}"),
             AiError::Budget { used, limit } => write!(
                 f,
-                "stopped at the token budget: {used} tokens used of {limit} (raise it with --max-tokens)"
+                "stopped at the token budget: {used} tokens used or needed of {limit} (raise it with --max-tokens)"
             ),
             AiError::NotRecorded(m) => write!(f, "nothing was recorded for this request: {m}"),
             AiError::Invalid(m) => write!(f, "{m}"),

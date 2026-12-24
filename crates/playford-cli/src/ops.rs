@@ -328,7 +328,8 @@ pub fn features_text() -> String {
     out
 }
 
-/// Runs an AI feature on a score. What it says, and a line on what the run used.
+/// Runs an AI feature on a score. What it says, and a line on what the run used;
+/// `spent` is set to the tokens used, whether the run succeeds or not.
 pub fn ai_run(
     provider: &dyn playford_ai::Provider,
     score: &Score,
@@ -336,6 +337,7 @@ pub fn ai_run(
     args: serde_json::Value,
     bars: Option<Range<usize>>,
     budget: u64,
+    spent: &mut u64,
 ) -> Result<(playford_ai::Outcome, String), Failure> {
     let ai = |e: playford_ai::AiError| Failure(e.to_string());
     let f = playford_ai::feature::find(feature).map_err(ai)?;
@@ -353,6 +355,7 @@ pub fn ai_run(
         session: &session,
     };
     let result = f.run(&cx);
+    *spent = session.used().total();
     match &result {
         Ok(o) => session.finish(Ok(&serde_json::to_value(o).expect("outcomes serialize"))),
         Err(e) => session.finish(Err(e)),

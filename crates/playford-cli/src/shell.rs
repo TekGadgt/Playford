@@ -109,7 +109,7 @@ impl Session {
         if interactive {
             println!(
                 "Editing {}. Type `help` for commands, `quit` to leave.",
-                self.path
+                report::safe(&self.path)
             );
         }
         let mut ok = true;
@@ -126,7 +126,7 @@ impl Session {
         if self.dirty() {
             eprintln!(
                 "note: {} has unsaved changes, which were not saved",
-                self.path
+                report::safe(&self.path)
             );
         }
         ok
@@ -306,12 +306,12 @@ impl Session {
                 }
                 files::save(&self.doc, &self.path)?;
                 self.saved_version = self.doc.version();
-                println!("saved {}", self.path);
+                println!("saved {}", report::safe(&self.path));
             }
             "export" => {
                 let out = (!arg.is_empty()).then_some(arg);
                 let out = files::export(&self.doc, &self.path, out, None)?;
-                println!("wrote {out}");
+                println!("wrote {}", report::safe(&out));
             }
             "quit" | "exit" | "q" => {
                 if self.dirty() && !self.quit_warned && input.interactive {

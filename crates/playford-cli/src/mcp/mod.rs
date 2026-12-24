@@ -12,8 +12,9 @@ use std::path::Path;
 use crate::files::Failure;
 
 /// Serves the tools for the files under `root` until standard input closes.
-pub fn run(root: &Path) -> Result<(), Failure> {
-    let mut server = tools::Playford::new(root)?;
+/// The AI tools are offered only with `ai_budget`, the tokens they may use in all.
+pub fn run(root: &Path, ai_budget: Option<u64>) -> Result<(), Failure> {
+    let mut server = tools::Playford::new(root, ai_budget)?;
     let stdin = io::stdin();
     let stdout = io::stdout();
     protocol::serve(&mut server, stdin.lock(), stdout.lock())?;

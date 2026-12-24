@@ -85,6 +85,8 @@ What to know:
 - **Only the root folder.** The server reads and writes files inside `--root` (the folder it was started in, if not given) and nowhere else: scores must be `.ptf`, exports `.musicxml` or `.mid`.
 - **Changes are saved at once.** Each edit is written to the file as it is made, and can be undone (`undo`) for as long as the server runs. An edit made with `preview: true` is shown first and saved only when accepted.
 - **Files can be edited alongside.** If a score changes on disk (in a text editor, say), the server reads it again the next time a tool uses it; its undo history starts again.
+- **Exports do not replace files** unless the agent asks with `overwrite: true`.
+- **AI tools are off unless you allow them.** `ai_features` and `ai_run` (which ask Claude or GPT with your key, and so cost money) are offered only with `playford mcp --allow-ai`; together they may use at most `--ai-budget` tokens (1,000,000 by default) while the server runs.
 - The agent learns the format from the server itself: the `guide` tool gives a workflow, the PTF format and the command schema.
 
 Tools: `guide`, `new_score`, `show_score`, `describe`, `navigate`, `edit` (JSON commands), `apply_chunk` (PTF), `previews`, `undo`, `check_score`, `analyze`, `voice`, `export`, `import_musicxml`, `ai_features`, `ai_run`.
@@ -111,7 +113,7 @@ playford ai ask song.ptf --provider openai --base-url http://localhost:11434/v1 
 - `playford ai status` says which keys were found and where (never the keys), the default provider and model, and where the logs are. `PLAYFORD_PROVIDER`, `PLAYFORD_MODEL` and `PLAYFORD_BASE_URL` set the defaults; for the MCP server, set them in its environment.
 - **What is sent:** the score (as PTF), its description and Playford's analysis, with your question, to the provider you chose. Claude Opus 5.6 requires your Anthropic organization to keep 30-day data retention; under zero data retention, use `--model claude-opus-5-5`.
 - **Logs:** every request and answer is a JSON line in a file per day under your local data folder (`~/Library/Application Support/playford/logs` on macOS), readable only by you. `PLAYFORD_LOG_DIR` moves them; `PLAYFORD_LOG=off` turns them off. Keys are never logged.
-- **Cost:** each run stops at 200,000 tokens unless `--max-tokens` says otherwise. `--record FILE` saves a run's calls, and `--replay FILE` answers from them without calling a model.
+- **Cost:** each run is kept to 200,000 tokens (in and out) unless `--max-tokens` says otherwise: requests are sized up before they are sent, and answers are capped to what is left. `--record FILE` saves a run's calls, and `--replay FILE` answers from them without calling a model.
 
 ## License
 
