@@ -31,7 +31,8 @@ mod values;
 
 pub use annotation::{
     Annotation, AnnotationKind, Cadence, HarmonicFunction, Harmony, HarmonySpan, KeyName,
-    MAX_SYMBOL_LEN, TimePoint, symbol_problem, symbol_words,
+    HARMONY_GRID, MAX_SYMBOL_LEN, TimePoint, is_symbol_char, on_harmony_grid, symbol_problem,
+    symbol_words,
 };
 pub use build::ScoreBuilder;
 

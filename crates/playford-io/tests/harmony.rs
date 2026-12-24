@@ -134,3 +134,47 @@ fn a_chunk_rewrites_the_harmony_of_its_bars() {
         "{out}"
     );
 }
+
+#[test]
+fn long_spans_are_written_in_pieces_that_load_again() {
+    let text = "ptf 1\npart p \"Piano\" clefs treble\nglobal 1: | time 12/1 |\n\
+                harmony 1: | C:8/1 ~:4/1 |\np 1: | R |\n";
+    let doc = load(text);
+    assert_eq!(doc.score().harmony_spans().len(), 1);
+    let out = ptf::write(doc.score(), &WriteOptions::default());
+    assert!(out.contains("| C:8/1 ~:4/1 |"), "{out}");
+    assert_eq!(load(&out).score(), doc.score());
+}
+
+#[test]
+fn lengths_off_the_grid_and_odd_characters_are_refused() {
+    let base = "ptf 1\npart p \"Piano\" clefs treble\np 1: | R |\n";
+    for (line, want) in [
+        ("harmony 1: | C:1/11 r:10/11 |", "not a length"),
+        ("harmony 1: | C,7:1 |", "unexpected character"),
+    ] {
+        let errs = errors(&format!("{base}{line}\n"));
+        assert!(errs.iter().any(|e| e.contains(want)), "{line}: {errs:?}");
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig { cases: 256, ..Default::default() })]
+
+    /// Any symbol and numeral the core accepts survive saving and loading.
+    #[test]
+    fn accepted_symbols_survive_saving(symbol in "\\PC{1,12}", roman in proptest::option::of("\\PC{1,8}")) {
+        let h = Harmony { symbol: symbol.clone(), roman: roman.clone(), ..Harmony::default() };
+        if h.problem().is_some() {
+            return Ok(());
+        }
+        let mut doc = load("ptf 1\npart p \"Piano\" clefs treble\np 1: | R |\n");
+        let tx: Transaction = serde_json::from_value(serde_json::json!({"commands": [{
+            "command": "add_harmony", "from": {"measure": {"number": 1}},
+            "to": {"measure": {"number": 2}}, "symbol": symbol, "roman": roman}]})).unwrap();
+        doc.apply(&tx).unwrap();
+        let saved = ptf::save(&doc);
+        let back = ptf::load(&saved).map_err(|e| proptest::test_runner::TestCaseError::fail(format!("{e:?}\n{saved}")))?;
+        proptest::prop_assert_eq!(back.score(), doc.score());
+    }
+}

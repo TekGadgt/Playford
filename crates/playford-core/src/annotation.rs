@@ -169,8 +169,25 @@ pub fn symbol_words(s: &str) -> String {
     words.join(" ")
 }
 
-/// Characters a symbol or numeral may not hold: PTF uses them around spans.
-const RESERVED: &[char] = &[':', '=', '|', '{', '}', '~', '%', '"', '@', '[', ']'];
+/// Whether a character may be part of a chord symbol or Roman numeral: ASCII letters
+/// and digits, `# . / - ! _ + ( )`, and any other non-ASCII character that is not a
+/// space or a control character (`ø`, `°`, `Δ`, `♭`). PTF's harmony lines read exactly
+/// these as one word, so whatever is allowed here can be saved and loaded again.
+pub fn is_symbol_char(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(c, '#' | '.' | '/' | '-' | '!' | '_' | '+' | '(' | ')')
+        || (!c.is_ascii() && !c.is_whitespace() && !c.is_control())
+}
+
+/// Spans start and end on a grid of this many points per whole note (2^10 · 3 · 5 · 7):
+/// every note value, dotted value and common tuplet falls on it, and keeping to it
+/// bounds the fractions PTF must write and read.
+pub const HARMONY_GRID: i64 = 107_520;
+
+/// Whether a time is on the grid of [`HARMONY_GRID`].
+pub fn on_harmony_grid(t: Fraction) -> bool {
+    (t * Fraction::from_int(HARMONY_GRID)).is_integer()
+}
 
 /// Why a symbol or numeral is not allowed, if it is not.
 pub fn symbol_problem(what: &str, s: &str) -> Option<String> {
@@ -182,10 +199,7 @@ pub fn symbol_problem(what: &str, s: &str) -> Option<String> {
             "the {what} is longer than {MAX_SYMBOL_LEN} characters"
         ));
     }
-    if let Some(c) = s
-        .chars()
-        .find(|c| c.is_whitespace() || c.is_control() || RESERVED.contains(c))
-    {
+    if let Some(c) = s.chars().find(|c| !is_symbol_char(*c)) {
         return Some(format!("the {what} {s:?} contains {c:?}, which it may not"));
     }
     if s == "r" || s == "R" {
@@ -491,7 +505,19 @@ pub(crate) fn describe_span(score: &Score, h: &HarmonySpan) -> (String, String) 
 fn resolve_start(score: &Score, r: &TimeRef) -> Result<TimePoint, CommandError> {
     let (index, measure) = resolve::measure(score, &r.measure)?;
     let offset = resolve::beat_offset(score, index, r.beat.as_deref())?;
+    check_grid(score, index, offset)?;
     Ok(TimePoint { measure, offset })
+}
+
+fn check_grid(score: &Score, index: usize, offset: Fraction) -> Result<(), CommandError> {
+    if on_harmony_grid(offset) {
+        return Ok(());
+    }
+    Err(CommandError::invalid(format!(
+        "a harmony span cannot start or end at {}",
+        resolve::describe_position(score, index, offset)
+    ))
+    .hint("spans go on a fine grid that every note value and common tuplet falls on; this point is between its points"))
 }
 
 /// The end of a span: a bar and a beat inside it, or beat 1 of the bar after the last.
@@ -516,6 +542,7 @@ fn resolve_end(score: &Score, r: &TimeRef) -> Result<TimePoint, CommandError> {
     }
     let (index, measure) = resolve::measure(score, &r.measure)?;
     let offset = resolve::beat_offset(score, index, r.beat.as_deref())?;
+    check_grid(score, index, offset)?;
     if offset.is_zero() {
         if index == 0 {
             return Err(CommandError::invalid(

@@ -607,6 +607,11 @@ fn check_annotations(c: &mut Checker) {
         if h.end.offset <= Fraction::ZERO || h.end.offset > tl.lens[ei] {
             c.fail(format!("harmony span {id} ends outside its bar"), at);
         }
+        if !crate::annotation::on_harmony_grid(h.start.offset)
+            || !crate::annotation::on_harmony_grid(h.end.offset)
+        {
+            c.fail(format!("harmony span {id} is off the harmony grid"), at);
+        }
         let (st, et) = (tl.starts[si] + h.start.offset, tl.starts[ei] + h.end.offset);
         if st >= et {
             c.fail(format!("harmony span {id} does not end after it starts"), at);

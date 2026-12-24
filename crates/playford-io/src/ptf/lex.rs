@@ -66,7 +66,8 @@ pub(crate) fn lex_line(text: &str, line: usize) -> Result<Vec<Token>, PtfError> 
 /// In a harmony line, chord symbols and Roman numerals may hold parentheses and signs
 /// such as ø, ° and Δ (`Cm(maj7)`, `viiø7`, `I(add9)`), so those are word characters.
 fn is_harmony_word_char(c: char) -> bool {
-    is_word_char(c) || c == '(' || c == ')' || (!c.is_ascii() && !c.is_whitespace() && !c.is_control())
+    // `=` joins a symbol to its numeral; `♯` and `♭` are word characters everywhere.
+    playford_core::is_symbol_char(c) || c == '='
 }
 
 pub(crate) fn lex_line_in(text: &str, line: usize, harmony: bool) -> Result<Vec<Token>, PtfError> {

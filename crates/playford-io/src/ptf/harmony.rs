@@ -74,6 +74,11 @@ pub(crate) fn read(
             let mut at = Fraction::ZERO;
             let fail = |s: Span, m: String| PtfError::at(s.line, s.col, m).bar(number);
             for item in &cell.items {
+                // Every length is on the grid and at most 16 whole notes, so `at` stays
+                // small; past the bar, the cell is wrong and the rest is not read.
+                if at > len {
+                    break;
+                }
                 match item {
                     HarmonyItem::Key(k, _) => key = *k,
                     HarmonyItem::Rest(l, _) => {
@@ -142,7 +147,34 @@ pub(crate) fn read(
 /// A span's length as PTF writes it: a note value if there is one, else a fraction
 /// of a whole note with its denominator always written (`3/1`, not `3`, which would
 /// read as a note value).
-fn length_text(len: Fraction) -> String {
+/// A length as written, in pieces: the first for the item itself, the rest for `~`
+/// (or `r`) items after it.
+fn length_text(len: Fraction) -> Vec<String> {
+    pieces(len).into_iter().map(one_length).collect()
+}
+
+/// A rest of `len`: `r:…` items.
+fn rests(len: Fraction) -> Vec<String> {
+    length_text(len).into_iter().map(|l| format!("r:{l}")).collect()
+}
+
+/// The longest length written as one item: its fraction always parses again.
+const MAX_PIECE: i64 = 8;
+
+/// A length cut into pieces of at most [`MAX_PIECE`] whole notes.
+fn pieces(len: Fraction) -> Vec<Fraction> {
+    let max = Fraction::from_int(MAX_PIECE);
+    let mut out = Vec::new();
+    let mut left = len;
+    while left > max {
+        out.push(max);
+        left -= max;
+    }
+    out.push(left);
+    out
+}
+
+fn one_length(len: Fraction) -> String {
     match NoteValue::from_length(len) {
         Some(v) => super::parse::value_text(v),
         None => format!("{}/{}", len.numer(), len.denom()),
@@ -231,9 +263,10 @@ pub(crate) fn cells(
             }
             any = true;
             if s0 > at {
-                items.push(format!("r:{}", length_text(s0 - at)));
+                items.extend(rests(s0 - at));
             }
-            let len = length_text(e0 - s0);
+            let mut lens = length_text(e0 - s0).into_iter();
+            let len = lens.next().expect("at least one piece");
             let continues = *s < b0 && !(i == first_written);
             if continues {
                 items.push(format!("~:{len}"));
@@ -258,10 +291,11 @@ pub(crate) fn cells(
                 }
                 items.push(item);
             }
+            items.extend(lens.map(|l| format!("~:{l}")));
             at = e0;
         }
         if any && at < b1 {
-            items.push(format!("r:{}", length_text(b1 - at)));
+            items.extend(rests(b1 - at));
         }
         out.push(items.join(" "));
     }

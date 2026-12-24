@@ -263,3 +263,16 @@ fn diffs_say_what_harmony_changes() {
     let brief = describe_diff(&before, d.score(), &dd, DescribeOptions::default());
     assert!(brief.contains("adds a harmony span"), "{brief}");
 }
+
+#[test]
+fn points_off_the_grid_and_odd_symbols_are_refused() {
+    let mut d = doc_with(&["Piano"], 1);
+    for v in [
+        json!({"command": "add_harmony", "from": at(1, "1 1/11"), "to": at(2, "1"), "symbol": "C"}),
+        json!({"command": "add_harmony", "from": at(1, "1"), "to": at(2, "1"), "symbol": "C,7"}),
+        json!({"command": "add_harmony", "from": at(1, "1"), "to": at(2, "1"), "symbol": "C;"}),
+    ] {
+        assert!(try_run(&mut d, v).is_err());
+    }
+    add(&mut d, (1, "1 1/3"), (2, "1"), "Cø7");
+}

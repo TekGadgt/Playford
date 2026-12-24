@@ -3,7 +3,7 @@
 use playford_core::{
     BaseValue, Cadence, Clef, Fraction, HarmonicFunction, Harmony, KeyName, KeySignature, MAX_DOTS,
     MAX_MEASURES, Mode, NoteId, NoteValue, SpelledPitch, Tempo, TimeSignature, Transposition,
-    symbol_problem, text_problem,
+    on_harmony_grid, symbol_problem, text_problem,
 };
 
 use super::ast::*;
@@ -454,7 +454,11 @@ impl Parser<'_> {
         }
         w.parse::<Fraction>()
             .ok()
-            .filter(|f| *f > Fraction::ZERO && *f <= Fraction::from_int(super::MAX_BAR_LENGTH))
+            .filter(|f| {
+                *f > Fraction::ZERO
+                    && *f <= Fraction::from_int(super::MAX_BAR_LENGTH)
+                    && on_harmony_grid(*f)
+            })
             .ok_or_else(|| {
                 PtfError::at(ws.line, ws.col, format!("{w:?} is not a length"))
                     .hint("write a note value (1, 2, 4., 8) or a fraction of a whole note (3/8)")
