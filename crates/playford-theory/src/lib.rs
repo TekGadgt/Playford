@@ -7,6 +7,7 @@
 //! - [`key`]: key estimates for a passage, and key regions bar by bar.
 //! - [`check`]: voice-leading and range checks, each of which can be turned off.
 //! - [`analysis`]: all of it for some bars, as JSON or text.
+//! - [`voice`]: the deterministic voicer, which realizes harmony spans as notes.
 
 pub mod analysis;
 pub mod check;
@@ -15,6 +16,7 @@ pub mod key;
 pub mod name;
 pub mod slice;
 pub mod symbol;
+pub mod voice;
 
 pub use analysis::{Analysis, Options, analyze};
 pub use check::{Issue, Rule, Rules, Severity};
@@ -23,3 +25,4 @@ pub use key::{Key, KeyEstimate, Region};
 pub use name::{Distance, Interval, PitchName};
 pub use slice::{Bars, Line, Slice, Sounding, slices};
 pub use symbol::ChordSymbol;
+pub use voice::{Texture, VoiceOptions, Voiced, Weights, voice};

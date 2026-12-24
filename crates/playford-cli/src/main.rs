@@ -147,6 +147,28 @@ enum Cmd {
         #[arg(long, requires = "write")]
         dry_run: bool,
     },
+    /// Voice the score's harmony spans as notes: in a two-staff part (a piano
+    /// accompaniment, or with --style chorale two voices a staff), or in four parts,
+    /// soprano first. What the voiced staves held in those bars is replaced. The
+    /// voice-leading checks then run on the result.
+    Voice {
+        path: String,
+        /// The part to voice into (a two-staff part), or four parts, soprano first.
+        #[arg(long = "part", value_name = "NAME", required = true)]
+        parts: Vec<String>,
+        /// For a two-staff part: keyboard (three voices as chords above the bass) or
+        /// chorale (soprano and alto above, tenor and bass below).
+        #[arg(long, value_enum, default_value_t = Style::Keyboard)]
+        style: Style,
+        /// Bars to voice, as bar numbers: 5 or 5-12.
+        #[arg(long)]
+        bars: Option<String>,
+        /// Turn a voice-leading rule off, by its name (see analyze --rules).
+        #[arg(long = "off", value_name = "RULE")]
+        off: Vec<String>,
+        #[command(flatten)]
+        out: Output,
+    },
     /// Write a score as MusicXML 4.0, for other notation programs, or as a MIDI file.
     Export {
         path: String,
@@ -209,6 +231,12 @@ struct Output {
     /// one line per change.
     #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "brief", value_name = "HOW")]
     words: Option<Words>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Style {
+    Keyboard,
+    Chorale,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -693,6 +721,112 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                 );
             } else {
                 print!("{}", report::safe_lines(&analysis.text(slices)));
+            }
+            Ok(())
+        }
+        Cmd::Voice {
+            path,
+            parts,
+            style,
+            bars,
+            off,
+            out,
+        } => {
+            use playford_theory::{Rule, Rules, Texture};
+            let mut doc = files::load(&path)?;
+            let score = doc.score();
+            let ids = part_ids(score, &parts)?.unwrap_or_default();
+            let staves: Vec<Vec<playford_core::StaffId>> = ids
+                .iter()
+                .map(|p| {
+                    score
+                        .part(*p)
+                        .expect("found")
+                        .staves
+                        .iter()
+                        .copied()
+                        .collect()
+                })
+                .collect();
+            let texture = match staves.as_slice() {
+                [s] if s.len() == 2 => {
+                    let (upper, lower) = (s[0], s[1]);
+                    match style {
+                        Style::Keyboard => Texture::Keyboard { upper, lower },
+                        Style::Chorale => Texture::Chorale { upper, lower },
+                    }
+                }
+                [a, b, c, d] if [a, b, c, d].iter().all(|s| s.len() == 1) => {
+                    Texture::Parts([a[0], b[0], c[0], d[0]])
+                }
+                _ => {
+                    return Err(Failure(
+                        "--part: name one part with two staves, or four one-staff parts (soprano first)"
+                            .into(),
+                    ));
+                }
+            };
+            let mut rules = Rules::all();
+            for name in &off {
+                let rule = Rule::from_id(name).ok_or_else(|| {
+                    Failure(format!(
+                        "--off {name:?}: no such check (playford analyze --rules lists them)"
+                    ))
+                })?;
+                rules.turn_off(rule);
+            }
+            let range = bars.map(|b| bar_range(score, &b)).transpose()?;
+            let opts = playford_theory::VoiceOptions {
+                bars: range.clone(),
+                texture,
+                weights: playford_theory::Weights::following(&rules),
+            };
+            let voiced =
+                playford_theory::voice(score, &opts).map_err(|e| Failure(report::safe(&e)))?;
+            let before = score.clone();
+            doc.apply(&voiced.transaction)
+                .map_err(|e| Failure(report::safe(&e.to_string())))?;
+            finish(&path, &before, &doc, &out)?;
+            if out.json {
+                return Ok(());
+            }
+            for s in &voiced.skipped {
+                eprintln!(
+                    "bar {}: left {} as rests: {}",
+                    s.bar,
+                    report::safe(&s.symbol),
+                    s.reason
+                );
+            }
+            if voiced.moved > 0 {
+                eprintln!(
+                    "{} span(s) moved to the nearest sixteenth to be written",
+                    voiced.moved
+                );
+            }
+            let voiced_staves: Vec<_> = texture.lines().iter().map(|l| l.staff).collect();
+            let analysis = playford_theory::analyze(
+                doc.score(),
+                &playford_theory::Options {
+                    bars: range,
+                    rules,
+                    ..Default::default()
+                },
+            );
+            for i in &analysis.issues {
+                let ours = i.events.iter().any(|e| {
+                    doc.score()
+                        .event_loc(*e)
+                        .is_some_and(|l| voiced_staves.contains(&l.staff))
+                });
+                if ours {
+                    eprintln!(
+                        "bar {} beat {}: {}",
+                        i.at.bar,
+                        i.at.beat,
+                        report::safe(&i.message)
+                    );
+                }
             }
             Ok(())
         }

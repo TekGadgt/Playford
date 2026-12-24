@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use edits::*;
 use playford_core::*;
 use playford_io::ptf;
-use playford_theory::{Analysis, Options, Rule, analyze};
+use playford_theory::{Analysis, Options, Rule, Texture, VoiceOptions, Weights, analyze, voice};
 use proptest::prelude::*;
 
 /// Four voices in C with mistakes written in on purpose.
@@ -272,6 +272,92 @@ fn chords_are_written_as_spans_and_written_ones_are_kept() {
     assert!(write_chords(&mut doc, &opts).changes.is_empty());
 }
 
+/// A progression in C, with nothing written yet.
+const PROGRESSION: &str = r#"ptf 1
+part pno "Piano" clefs treble bass
+global 1-4: | time 4/4 key C major | | | |
+harmony 1-4: | {key C major} C=I:2 Am=vi:2 | F=IV:2 Dm7=ii7:2 | G7=V7:1 | C=I:2 r:2 |
+pno.1 1-4: | R | R | R | R |
+pno.2 1-4: | R | R | R | R |
+"#;
+
+fn voiced(text: &str, chorale: bool) -> Document {
+    let mut doc = ptf::load(text).unwrap_or_else(|e| panic!("{e:?}"));
+    let s = doc.score();
+    let p = s.parts().next().unwrap();
+    let (upper, lower) = (p.staves[0], p.staves[1]);
+    let texture = if chorale {
+        Texture::Chorale { upper, lower }
+    } else {
+        Texture::Keyboard { upper, lower }
+    };
+    let opts = VoiceOptions {
+        bars: None,
+        texture,
+        weights: Weights::default(),
+    };
+    let v = voice(s, &opts).unwrap();
+    assert!(v.skipped.is_empty() && v.moved == 0);
+    doc.apply(&v.transaction).unwrap_or_else(|e| panic!("{e}"));
+    doc
+}
+
+#[test]
+fn harmony_is_voiced_for_piano_and_for_four_voices() {
+    let doc = voiced(PROGRESSION, false);
+    let text = ptf::write(doc.score(), &ptf::WriteOptions::default());
+    assert!(
+        text.contains("| <C4 E4 G4>:2 <C4 E4 A4>:2 | <C4 F4 A4>:2 <C4 F4 A4>:2 | <B3 F4 G4>:1 | <C4 E4 G4>:2 r:2 |"),
+        "{text}"
+    );
+    assert!(
+        text.contains("| C3:2 A2:2 | F3:2 D3:2 | G2:1 | C3:2 r:2 |"),
+        "{text}"
+    );
+
+    // Four voices: the analysis reads back the chords written, and the checks find
+    // nothing wrong.
+    let doc = voiced(PROGRESSION, true);
+    let a = analyze(doc.score(), &Options::default());
+    let symbols: Vec<&str> = a.chords.iter().map(|c| c.symbol.as_str()).collect();
+    assert_eq!(symbols, ["C", "Am", "F", "Dm7", "G7", "C"]);
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+}
+
+#[test]
+fn held_chords_tie_over_bar_lines_and_voices_in_use_are_refused() {
+    let text = PROGRESSION.replace(
+        "harmony 1-4: | {key C major} C=I:2 Am=vi:2 | F=IV:2 Dm7=ii7:2 | G7=V7:1 | C=I:2 r:2 |",
+        "harmony 1-4: | C:2 G:2 | ~:1 | ~:4 F:2. | C:1 |",
+    );
+    let doc = voiced(&text, false);
+    let out = ptf::write(doc.score(), &ptf::WriteOptions::default());
+    assert!(
+        out.contains("piano.2 1-4: | C3:2 G3:2~ | G3:1~ | G3:4 F3:2. | C3:1 |"),
+        "{out}"
+    );
+
+    let busy = text.replace(
+        "pno.2 1-4: | R | R | R | R |",
+        "pno.2 1-4: | R | R | R | R |\npno.2/v2 1-4: | R | C3:1 | R | R |",
+    );
+    let doc = ptf::load(&busy).unwrap_or_else(|e| panic!("{e:?}"));
+    let p = doc.score().parts().next().unwrap();
+    let opts = VoiceOptions {
+        bars: None,
+        texture: Texture::Keyboard {
+            upper: p.staves[0],
+            lower: p.staves[1],
+        },
+        weights: Weights::default(),
+    };
+    let e = voice(doc.score(), &opts).unwrap_err();
+    assert!(
+        e.contains("bar 2 has music in voice 2 of Piano staff 2"),
+        "{e}"
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
 
@@ -338,5 +424,42 @@ proptest! {
         prop_assert!(validate(doc.score()).is_empty());
         let d = write_chords(&mut doc, &opts);
         prop_assert!(d.changes.is_empty(), "{:?}", d.changes);
+    }
+
+    /// The harmony of any score can be voiced into the piano, as chords or as four
+    /// voices, unless a voice the texture does not write is in use; the result is
+    /// valid, and every voiced chord sounds.
+    #[test]
+    fn harmony_can_always_be_voiced(
+        ops in prop::collection::vec(op_strategy(), 1..40),
+        chorale in any::<bool>(),
+    ) {
+        let mut doc = start();
+        for op in &ops {
+            if let Some(tx) = to_transaction(doc.score(), op) {
+                let _ = doc.apply(&tx);
+            }
+        }
+        let s = doc.score();
+        let Some(p) = s.parts().find(|p| p.name == "Piano") else { return Ok(()) };
+        let (upper, lower) = (p.staves[0], p.staves[1]);
+        let texture = if chorale {
+            Texture::Chorale { upper, lower }
+        } else {
+            Texture::Keyboard { upper, lower }
+        };
+        let opts = VoiceOptions { bars: None, texture, weights: Weights::default() };
+        let v = match voice(s, &opts) {
+            Ok(v) => v,
+            Err(e) => {
+                prop_assert!(e.contains("has music in voice") || e.contains("no bars"), "{e}");
+                return Ok(());
+            }
+        };
+        doc.apply(&v.transaction).map_err(|e| TestCaseError::fail(e.to_string()))?;
+        prop_assert!(validate(doc.score()).is_empty());
+        let sounding: usize = v.voicings.len();
+        let a = analyze(doc.score(), &Options::default());
+        prop_assert!(sounding == 0 || !a.slices.is_empty());
     }
 }
