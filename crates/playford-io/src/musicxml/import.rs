@@ -19,12 +19,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use imbl::Vector;
 use playford_core::{
-    BaseValue, Clef, DEFAULT_KEY, DEFAULT_TIME, Event, EventId, EventKind, EventLoc, Fraction,
-    IdAllocator, KeySignature, MAX_EVENTS, MAX_MEASURES, MAX_STAFF_MEASURES, MAX_TEXT_LEN,
-    MAX_VOICES, Measure, MeasureId, MeasureKind, Metadata, Mode, Note, NoteId, NoteValue, Part,
-    Annotation, AnnotationKind, Harmony, HarmonySpan, ScoreBuilder, Slur, TimePoint,
-    on_harmony_grid, SlurEnd, SpelledPitch, Staff, StaffId, Step, Tempo, TimeSignature,
-    Transposition, Tuplet, TupletId, filler_rests,
+    Annotation, AnnotationKind, BaseValue, Clef, DEFAULT_KEY, DEFAULT_TIME, Event, EventId,
+    EventKind, EventLoc, Fraction, Harmony, HarmonySpan, IdAllocator, KeySignature, MAX_EVENTS,
+    MAX_MEASURES, MAX_STAFF_MEASURES, MAX_TEXT_LEN, MAX_VOICES, Measure, MeasureId, MeasureKind,
+    Metadata, Mode, Note, NoteId, NoteValue, Part, ScoreBuilder, Slur, SlurEnd, SpelledPitch,
+    Staff, StaffId, Step, Tempo, TimePoint, TimeSignature, Transposition, Tuplet, TupletId,
+    filler_rests, on_harmony_grid,
 };
 use roxmltree::Node;
 
@@ -574,7 +574,11 @@ impl Reader<'_, '_> {
                 .find(|s| step.len() == 1 && step.starts_with(s.letter()))?;
             let alter = match text(r, &format!("{tag}-alter")) {
                 None => 0,
-                Some(a) => a.parse::<f64>().ok().filter(|a| a.fract() == 0.0 && a.abs() <= 2.0)? as i8,
+                Some(a) => {
+                    a.parse::<f64>()
+                        .ok()
+                        .filter(|a| a.fract() == 0.0 && a.abs() <= 2.0)? as i8
+                }
             };
             Some(playford_theory::PitchName { step, alter })
         };
@@ -583,25 +587,39 @@ impl Reader<'_, '_> {
             return Some(None);
         }
         let Some(root) = name(n, "root") else {
-            self.lose(at, "chord symbol", Some("one without a root (a numeral or function)".into()));
+            self.lose(
+                at,
+                "chord symbol",
+                Some("one without a root (a numeral or function)".into()),
+            );
             return None;
         };
         let mut added = Vec::new();
         for d in n.children().filter(|c| c.has_tag_name("degree")) {
             let value = text(d, "degree-value").and_then(|v| v.parse::<u8>().ok());
-            let alter = text(d, "degree-alter").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            let alter = text(d, "degree-alter")
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0);
             match (value, text(d, "degree-type")) {
                 (Some(v), Some("add")) if alter.fract() == 0.0 && alter.abs() <= 2.0 => {
                     added.push((v, alter as i8))
                 }
                 _ => {
-                    self.lose(at, "chord symbol", Some(format!("a {kind} chord with a changed degree")));
+                    self.lose(
+                        at,
+                        "chord symbol",
+                        Some(format!("a {kind} chord with a changed degree")),
+                    );
                     return None;
                 }
             }
         }
         let Some(quality) = super::harmony::quality(kind, &added) else {
-            self.lose(at, "chord symbol", Some(format!("a chord of kind {kind:?}")));
+            self.lose(
+                at,
+                "chord symbol",
+                Some(format!("a chord of kind {kind:?}")),
+            );
             return None;
         };
         let bass = if child(n, "bass").is_some() {
@@ -615,7 +633,11 @@ impl Reader<'_, '_> {
         } else {
             None
         };
-        Some(Some(playford_theory::ChordSymbol { root, quality, bass }))
+        Some(Some(playford_theory::ChordSymbol {
+            root,
+            quality,
+            bass,
+        }))
     }
 
     /// A duration in ticks, or `None` (reported) if missing or unreadable.
@@ -1220,12 +1242,16 @@ impl Reader<'_, '_> {
         let total = t;
         let mut marks: Vec<(i64, Option<playford_theory::ChordSymbol>, At)> = Vec::new();
         for p in parts {
-            let model_t = p.transpose.map_or(Transposition::default(), |x| Transposition {
-                diatonic: x.diatonic.saturating_neg(),
-                chromatic: x.chromatic.saturating_neg(),
-            });
+            let model_t = p
+                .transpose
+                .map_or(Transposition::default(), |x| Transposition {
+                    diatonic: x.diatonic.saturating_neg(),
+                    chromatic: x.chromatic.saturating_neg(),
+                });
             for (mi, ticks, chord, at) in &p.harmony {
-                let Some(start) = starts.get(*mi) else { continue };
+                let Some(start) = starts.get(*mi) else {
+                    continue;
+                };
                 let time = (start + ticks.min(&shapes[*mi].len)).min(total);
                 if marks.iter().any(|(t, _, _)| *t == time) {
                     continue;
@@ -1259,7 +1285,11 @@ impl Reader<'_, '_> {
             }
             let (start, end) = (point(*t, false), point(end, true));
             if !on_harmony_grid(start.offset) || !on_harmony_grid(end.offset) {
-                self.lose(*at, "chord symbol", Some("at a point Playford's harmony grid does not have".into()));
+                self.lose(
+                    *at,
+                    "chord symbol",
+                    Some("at a point Playford's harmony grid does not have".into()),
+                );
                 continue;
             }
             builder.add_annotation(Annotation {

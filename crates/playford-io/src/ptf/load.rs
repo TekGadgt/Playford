@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use imbl::Vector;
 use playford_core::{
-    Annotation, AnnotationId, AnnotationKind, AnyId, BaseValue, Harmony, HarmonySpan, Clef, DEFAULT_KEY, DEFAULT_TIME, Document, Event, EventId, EventKind,
-    EventLoc, Fraction, IdAllocator, KeySignature, Measure, MeasureId, MeasureKind, Metadata, Note,
-    NoteId, NoteValue, Part, PartId, ScoreBuilder, Slur, SlurEnd, SlurId, Staff, StaffId,
-    TimeSignature, Tuplet, TupletId,
+    Annotation, AnnotationId, AnnotationKind, AnyId, BaseValue, Clef, DEFAULT_KEY, DEFAULT_TIME,
+    Document, Event, EventId, EventKind, EventLoc, Fraction, Harmony, HarmonySpan, IdAllocator,
+    KeySignature, Measure, MeasureId, MeasureKind, Metadata, Note, NoteId, NoteValue, Part, PartId,
+    ScoreBuilder, Slur, SlurEnd, SlurId, Staff, StaffId, TimeSignature, Tuplet, TupletId,
 };
 
 use super::ast::*;

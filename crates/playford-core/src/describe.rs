@@ -717,6 +717,11 @@ fn describe_bars(
                 head += &format!(", {}", changes.join(", "));
             }
             out.push(format!("{head}."));
+            if let Some(h) =
+                crate::annotation::bar_harmony_words(score, i, opts.verbosity == Verbosity::Full)
+            {
+                out.push(h);
+            }
             for &s in &staves {
                 let Some(sm) = score.staff_measure(s, mid) else {
                     continue;
@@ -765,6 +770,22 @@ fn describe_bars(
     }
 
     out.push(format!("Bars {n0} to {n1}."));
+    // Starts lie inside their bar and ends after their bar's start, so bar indices
+    // tell exactly which spans sound in the range.
+    let spans = score
+        .harmony_spans()
+        .into_iter()
+        .filter(|(_, h)| {
+            let s = score.measure_index(h.start.measure);
+            let e = score.measure_index(h.end.measure);
+            s.is_some_and(|s| s <= i1) && e.is_some_and(|e| e >= i0)
+        })
+        .count();
+    match spans {
+        0 => {}
+        1 => out.push("1 harmony span.".to_string()),
+        n => out.push(format!("{n} harmony spans.")),
+    }
     for &s in &staves {
         let (mut notes, mut chords, mut rests) = (0, 0, 0);
         for i in i0..=i1 {
@@ -889,6 +910,26 @@ fn describe_score(score: &Score, opts: DescribeOptions) -> String {
             }
             n => out.push(format!("{what} {n} times.")),
         }
+    }
+    let spans = score.harmony_spans();
+    if let (Some((_, first)), Some((_, last))) = (spans.first(), spans.last()) {
+        let bar = |m| {
+            score
+                .measure_index(m)
+                .map_or(0, |i| score.measure_number(i))
+        };
+        let (a, b) = (bar(first.start.measure), bar(last.end.measure));
+        let n = spans.len();
+        let count = if n == 1 {
+            "1 harmony span".to_string()
+        } else {
+            format!("{n} harmony spans")
+        };
+        out.push(if a == b {
+            format!("{} in bar {a}.", capitalize(&count))
+        } else {
+            format!("{} from bar {a} to bar {b}.", capitalize(&count))
+        });
     }
     out.join(" ")
 }

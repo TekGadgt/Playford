@@ -73,7 +73,10 @@ fn spans_continue_across_lines_and_take_any_length() {
             ..WriteOptions::default()
         },
     );
-    assert!(out.contains("harmony 1-2: | Cm(maj7):4. viiø7:4. | Bbmaj7:2. |"), "{out}");
+    assert!(
+        out.contains("harmony 1-2: | Cm(maj7):4. viiø7:4. | Bbmaj7:2. |"),
+        "{out}"
+    );
     assert!(out.contains("harmony 3: | ~:4 r:2 |"), "{out}");
     assert_eq!(load(&out).score().harmony_spans().len(), 3);
 }
@@ -82,9 +85,15 @@ fn spans_continue_across_lines_and_take_any_length() {
 fn harmony_mistakes_are_reported() {
     let base = "ptf 1\npart p \"Piano\" clefs treble\np 1-2: | R | R |\n";
     let cases = [
-        ("harmony 1-2: | C:2 | G:1 |", "lasts 1/2, but the bar is 1 long"),
+        (
+            "harmony 1-2: | C:2 | G:1 |",
+            "lasts 1/2, but the bar is 1 long",
+        ),
         ("harmony 1: | ~:1 |", "none ends here"),
-        ("harmony 1: | C:2 | G:1 |", "has 1 bar(s), but the line has 2"),
+        (
+            "harmony 1: | C:2 | G:1 |",
+            "has 1 bar(s), but the line has 2",
+        ),
         ("harmony 3: | C:1 |", "bar 3 does not exist"),
         ("harmony 1: | C:1{tempo fast} |", "not a harmony attribute"),
         ("harmony 1: | C:1{fn happy} |", "not a function"),

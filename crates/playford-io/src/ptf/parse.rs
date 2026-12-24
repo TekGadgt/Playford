@@ -32,7 +32,10 @@ pub fn parse(text: &str) -> Result<Ast, Vec<PtfError>> {
             break;
         }
         let line = i + 1;
-        let harmony = raw.trim_start().strip_prefix("harmony").is_some_and(|r| r.starts_with(char::is_whitespace));
+        let harmony = raw
+            .trim_start()
+            .strip_prefix("harmony")
+            .is_some_and(|r| r.starts_with(char::is_whitespace));
         let toks = match lex_line_in(raw, line, harmony) {
             Ok(t) => t,
             Err(e) => {
@@ -488,9 +491,13 @@ impl Parser<'_> {
                     self.i += 1;
                     let (w, ws) = self.word("key")?;
                     if w != "key" {
-                        return Err(PtfError::at(ws.line, ws.col, format!("expected key, found {w:?}"))
-                            .hint("between spans, braces set the key: {key G major} or {key none}")
-                            .bar(bar));
+                        return Err(PtfError::at(
+                            ws.line,
+                            ws.col,
+                            format!("expected key, found {w:?}"),
+                        )
+                        .hint("between spans, braces set the key: {key G major} or {key none}")
+                        .bar(bar));
                     }
                     let (tonic, ts) = self.word("a key such as G major, or none")?;
                     let key = if tonic == "none" {
@@ -526,7 +533,10 @@ impl Parser<'_> {
                     if let Some(p) = symbol_problem("chord symbol", &symbol) {
                         return Err(bad(p));
                     }
-                    if let Some(p) = roman.as_deref().and_then(|r| symbol_problem("Roman numeral", r)) {
+                    if let Some(p) = roman
+                        .as_deref()
+                        .and_then(|r| symbol_problem("Roman numeral", r))
+                    {
                         return Err(bad(p));
                     }
                     let length = self.harmony_length(bar)?;
@@ -591,9 +601,15 @@ impl Parser<'_> {
                     if h.confidence.is_some() {
                         return Err(twice());
                     }
-                    h.confidence = Some(v.parse::<u8>().ok().filter(|c| *c <= 100).ok_or_else(|| {
-                        PtfError::at(vs.line, vs.col, format!("{v:?} is not a confidence from 0 to 100")).bar(bar)
-                    })?);
+                    h.confidence =
+                        Some(v.parse::<u8>().ok().filter(|c| *c <= 100).ok_or_else(|| {
+                            PtfError::at(
+                                vs.line,
+                                vs.col,
+                                format!("{v:?} is not a confidence from 0 to 100"),
+                            )
+                            .bar(bar)
+                        })?);
                 }
                 "why" => {
                     if h.rationale.is_some() {
@@ -629,9 +645,13 @@ impl Parser<'_> {
                     }
                 }
                 _ => {
-                    return Err(PtfError::at(ws.line, ws.col, format!("{w:?} is not a harmony attribute"))
-                        .hint("attributes are fn, cad, conf, why and notes")
-                        .bar(bar));
+                    return Err(PtfError::at(
+                        ws.line,
+                        ws.col,
+                        format!("{w:?} is not a harmony attribute"),
+                    )
+                    .hint("attributes are fn, cad, conf, why and notes")
+                    .bar(bar));
                 }
             }
         }

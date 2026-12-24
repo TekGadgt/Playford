@@ -335,8 +335,10 @@ fn time_json(score: &Score, first: usize, t: Fraction, end: bool) -> Option<serd
     for (k, (time, len)) in shapes.iter().enumerate().skip(first) {
         let bar_end = start + *len;
         if t < bar_end {
-            return Some(serde_json::json!({"measure": {"number": score.measure_number(k)},
-                "beat": beat_text(*time, t - start)}));
+            return Some(
+                serde_json::json!({"measure": {"number": score.measure_number(k)},
+                "beat": beat_text(*time, t - start)}),
+            );
         }
         if end && t == bar_end {
             // Beat 1 of the next bar, which may be the bar after the last.

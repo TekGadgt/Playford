@@ -2,7 +2,8 @@
 //! (bar lengths, ties, IDs) and turned into a score.
 
 use playford_core::{
-    Clef, Fraction, Harmony, KeyName, KeySignature, NoteValue, SpelledPitch, Tempo, TimeSignature, Transposition,
+    Clef, Fraction, Harmony, KeyName, KeySignature, NoteValue, SpelledPitch, Tempo, TimeSignature,
+    Transposition,
 };
 
 /// Where something starts in the text (1-based).

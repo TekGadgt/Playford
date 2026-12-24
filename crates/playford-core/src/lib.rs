@@ -30,8 +30,8 @@ mod validate;
 mod values;
 
 pub use annotation::{
-    Annotation, AnnotationKind, Cadence, HarmonicFunction, Harmony, HarmonySpan, KeyName,
-    HARMONY_GRID, MAX_SYMBOL_LEN, TimePoint, is_symbol_char, on_harmony_grid, symbol_problem,
+    Annotation, AnnotationKind, Cadence, HARMONY_GRID, HarmonicFunction, Harmony, HarmonySpan,
+    KeyName, MAX_SYMBOL_LEN, TimePoint, is_symbol_char, on_harmony_grid, symbol_problem,
     symbol_words,
 };
 pub use build::ScoreBuilder;
@@ -48,9 +48,9 @@ pub fn beat_offset(time: TimeSignature, beat: &str) -> Option<Fraction> {
     (beats >= Fraction::ONE).then(|| (beats - Fraction::ONE) * time.beat_length())
 }
 pub use command::{
-    BarItem, ClefChangeSpec, Command, HarmonySpanSpec, TimeRef, CommandOutput, EventRef, EventSpec, InsertPoint, MeasureRef,
-    NoteRef, NoteSpec, PartRef, Position, SlurRegion, SlurSpec, StaffRef, TimeScope, Transaction,
-    TupletRef, TupletSpec, command_schema, transaction_schema,
+    BarItem, ClefChangeSpec, Command, CommandOutput, EventRef, EventSpec, HarmonySpanSpec,
+    InsertPoint, MeasureRef, NoteRef, NoteSpec, PartRef, Position, SlurRegion, SlurSpec, StaffRef,
+    TimeRef, TimeScope, Transaction, TupletRef, TupletSpec, command_schema, transaction_schema,
 };
 pub use describe::{
     DescribeOptions, EventDescription, MAX_LISTED_EVENTS, NoteDescription, PitchSpelling, Target,
@@ -59,8 +59,8 @@ pub use describe::{
 };
 pub use describe_diff::describe_diff;
 pub use diff::{
-    Change, ClefInfo, EventInfo, HarmonyInfo, MeasureInfo, NoteInfo, PartInfo, ScoreDiff, SlurEndInfo, SlurInfo,
-    diff, diff_schema,
+    Change, ClefInfo, EventInfo, HarmonyInfo, MeasureInfo, NoteInfo, PartInfo, ScoreDiff,
+    SlurEndInfo, SlurInfo, diff, diff_schema,
 };
 pub use document::{Applied, Document, Preview, PreviewId};
 #[doc(hidden)]
@@ -80,7 +80,9 @@ pub fn filler_rests(
 }
 pub use error::{CommandError, ErrorCode};
 pub use fraction::{Fraction, ParseFractionError};
-pub use ids::{AnnotationId, AnyId, EventId, IdAllocator, MeasureId, NoteId, PartId, SlurId, StaffId, TupletId};
+pub use ids::{
+    AnnotationId, AnyId, EventId, IdAllocator, MeasureId, NoteId, PartId, SlurId, StaffId, TupletId,
+};
 pub use instrument::{Family, Instrument};
 pub use model::{
     DEFAULT_KEY, DEFAULT_TIME, Event, EventKind, EventLoc, MAX_EVENTS, MAX_MEASURES, MAX_PARTS,

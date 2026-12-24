@@ -803,7 +803,10 @@ fn chord_symbols_of_every_quality_come_back() {
     );
     let doc = ptf::load(&text).unwrap();
     let xml = musicxml::export(doc.score()).unwrap();
-    assert!(xml.contains("<root-step>D</root-step>"), "C is written D for a B-flat clarinet");
+    assert!(
+        xml.contains("<root-step>D</root-step>"),
+        "C is written D for a B-flat clarinet"
+    );
     let back = import(&xml);
     assert_eq!(back.losses, Vec::<Loss>::new());
     assert_eq!(plain(back.document.score()), plain(doc.score()));

@@ -418,7 +418,11 @@ impl Writer<'_> {
                         let ev = self.score.event(*e).expect("event exists").clone();
                         let dur = self.score.event_duration(&ev);
                         for (o, h) in chords.iter().filter(|(o, _)| *o >= pos && *o < pos + dur) {
-                            for l in super::harmony::element(h, self.duration(*o - pos), part.transposition) {
+                            for l in super::harmony::element(
+                                h,
+                                self.duration(*o - pos),
+                                part.transposition,
+                            ) {
                                 self.line(&l);
                             }
                         }

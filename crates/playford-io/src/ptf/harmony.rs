@@ -2,8 +2,7 @@
 //! spans back out.
 
 use playford_core::{
-    AnnotationId, Fraction, Harmony, HarmonySpan, KeyName, MeasureId, NoteValue, Score,
-    TimePoint,
+    AnnotationId, Fraction, Harmony, HarmonySpan, KeyName, MeasureId, NoteValue, Score, TimePoint,
 };
 
 use super::PtfError;
@@ -60,9 +59,13 @@ pub(crate) fn read(
             let number = line.first + k as i64;
             let Some((measure, len)) = bar(number) else {
                 errors.push(
-                    PtfError::at(cell.span.line, cell.span.col, format!("bar {number} does not exist"))
-                        .hint("harmony lines may only name bars the score has")
-                        .bar(number),
+                    PtfError::at(
+                        cell.span.line,
+                        cell.span.col,
+                        format!("bar {number} does not exist"),
+                    )
+                    .hint("harmony lines may only name bars the score has")
+                    .bar(number),
                 );
                 open = None;
                 continue;
@@ -155,7 +158,10 @@ fn length_text(len: Fraction) -> Vec<String> {
 
 /// A rest of `len`: `r:…` items.
 fn rests(len: Fraction) -> Vec<String> {
-    length_text(len).into_iter().map(|l| format!("r:{l}")).collect()
+    length_text(len)
+        .into_iter()
+        .map(|l| format!("r:{l}"))
+        .collect()
 }
 
 /// The longest length written as one item: its fraction always parses again.
@@ -201,7 +207,10 @@ fn attrs(score: &Score, h: &Harmony, ids: IdMode) -> String {
             .notes
             .iter()
             .map(|n| match score.note_event(*n) {
-                Some(e) if ids == IdMode::Edit && score.event(e).is_some_and(|ev| ev.note_count() == 1) => {
+                Some(e)
+                    if ids == IdMode::Edit
+                        && score.event(e).is_some_and(|ev| ev.note_count() == 1) =>
+                {
                     format!("e{}", e.raw())
                 }
                 _ => format!("n{}", n.raw()),
@@ -234,11 +243,7 @@ pub(crate) fn cells(
         starts.push(t);
         t += *l;
     }
-    let time = |p: TimePoint| {
-        score
-            .measure_index(p.measure)
-            .map(|i| starts[i] + p.offset)
-    };
+    let time = |p: TimePoint| score.measure_index(p.measure).map(|i| starts[i] + p.offset);
     let (lo, hi) = (starts[start], starts[end - 1] + shapes[end - 1].1);
     let spans: Vec<(AnnotationId, &HarmonySpan, Fraction, Fraction)> = score
         .harmony_spans()

@@ -158,7 +158,11 @@ pub fn symbol_words(s: &str) -> String {
             flush(&mut word, &mut words);
             words.push("over".to_string());
         } else {
-            if i > 0 && "ABCDEFG".contains(chars[i - 1]) && word.len() == 1 && words.last().is_none_or(|w| w == "over") {
+            if i > 0
+                && "ABCDEFG".contains(chars[i - 1])
+                && word.len() == 1
+                && words.last().is_none_or(|w| w == "over")
+            {
                 // A letter name stands alone: "F m7", not "Fm7".
                 flush(&mut word, &mut words);
             }
@@ -341,7 +345,11 @@ impl FromStr for KeyName {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, String> {
-        let err = || format!("not a key: {s:?} (write a tonic and a mode, such as \"G major\" or \"F# minor\")");
+        let err = || {
+            format!(
+                "not a key: {s:?} (write a tonic and a mode, such as \"G major\" or \"F# minor\")"
+            )
+        };
         let mut words = s.split_whitespace();
         let (Some(tonic), Some(mode), None) = (words.next(), words.next(), words.next()) else {
             return Err(err());
@@ -421,7 +429,9 @@ impl Timeline {
     }
 
     pub(crate) fn time(&self, p: TimePoint) -> Option<Fraction> {
-        self.index.get(&p.measure).map(|&i| self.starts[i] + p.offset)
+        self.index
+            .get(&p.measure)
+            .map(|&i| self.starts[i] + p.offset)
     }
 
     pub(crate) fn index(&self, m: MeasureId) -> Option<usize> {
@@ -495,6 +505,35 @@ pub(crate) fn describe_span(score: &Score, h: &HarmonySpan) -> (String, String) 
         format!("the end of bar {}", score.measure_number(ei))
     };
     (from, to)
+}
+
+/// The harmony of bar `index` in words, or `None` if it has none: "Harmony: G (I in G
+/// major) from beat 1, C from beat 3." A span from the bar before "continues". Brief
+/// descriptions give symbols only.
+pub(crate) fn bar_harmony_words(score: &Score, index: usize, full: bool) -> Option<String> {
+    let tl = Timeline::of(score);
+    let (b0, b1) = (*tl.starts.get(index)?, tl.starts[index] + tl.lens[index]);
+    let mut items = Vec::new();
+    for (_, h) in score.harmony_spans() {
+        let (Some(s), Some(e)) = (tl.time(h.start), tl.time(h.end)) else {
+            continue;
+        };
+        if e <= b0 || s >= b1 {
+            continue;
+        }
+        let what = if full {
+            h.harmony.words()
+        } else {
+            symbol_words(&h.harmony.symbol)
+        };
+        if s < b0 {
+            items.push(format!("{what} continues"));
+        } else {
+            let beat = resolve::format_beat(score, index, h.start.offset);
+            items.push(format!("{what} from beat {beat}"));
+        }
+    }
+    (!items.is_empty()).then(|| format!("Harmony: {}.", items.join(", ")))
 }
 
 // ---------------------------------------------------------------------------
@@ -694,8 +733,14 @@ pub(crate) fn replace_harmony(
     let tl = Timeline::of(score);
     let (lo, hi) = (tl.starts[first], tl.starts[last - 1] + tl.lens[last - 1]);
     // Resolve and check every new span before changing anything.
-    let mut placed: Vec<(Option<AnnotationId>, TimePoint, TimePoint, Fraction, Fraction, Harmony)> =
-        Vec::new();
+    let mut placed: Vec<(
+        Option<AnnotationId>,
+        TimePoint,
+        TimePoint,
+        Fraction,
+        Fraction,
+        Harmony,
+    )> = Vec::new();
     for spec in spans {
         let start = resolve_start(score, &spec.from)?;
         let end = resolve_end(score, &spec.to)?;
@@ -733,7 +778,11 @@ pub(crate) fn replace_harmony(
         // A span kept by ID that crossed an edge, written from (or to) that edge, keeps
         // its part outside: a chunk can only write what is inside it.
         let (mut start, mut end) = (start, end);
-        if let Some(h) = spec.id.and_then(|id| score.annotations.get(&id)).and_then(|a| a.harmony()) {
+        if let Some(h) = spec
+            .id
+            .and_then(|id| score.annotations.get(&id))
+            .and_then(|a| a.harmony())
+        {
             if s == lo && tl.time(h.start).is_some_and(|t| t < lo) {
                 start = h.start;
             }
@@ -823,12 +872,19 @@ pub(crate) struct Taken {
 /// The points of spans that lie in `measures` (which start at `starts`), with their
 /// times on the same clock as `starts`. The spans are left as they are until
 /// [`place_points`] puts the points back.
-pub(crate) fn take_points(score: &Score, measures: &[MeasureId], starts: &[Fraction]) -> Vec<Taken> {
+pub(crate) fn take_points(
+    score: &Score,
+    measures: &[MeasureId],
+    starts: &[Fraction],
+) -> Vec<Taken> {
     if score.annotations.is_empty() {
         return Vec::new();
     }
-    let at: StdHashMap<MeasureId, Fraction> =
-        measures.iter().copied().zip(starts.iter().copied()).collect();
+    let at: StdHashMap<MeasureId, Fraction> = measures
+        .iter()
+        .copied()
+        .zip(starts.iter().copied())
+        .collect();
     let mut out = Vec::new();
     for a in score.annotations.values() {
         let Some(h) = a.harmony() else { continue };
@@ -892,7 +948,11 @@ pub(crate) fn place_points(
 
 /// Before rebarring a run of measures with old lengths `lens`: their points, by time
 /// from the run's start.
-pub(crate) fn take_from_run(score: &Score, measures: &[MeasureId], lens: &[Fraction]) -> Vec<Taken> {
+pub(crate) fn take_from_run(
+    score: &Score,
+    measures: &[MeasureId],
+    lens: &[Fraction],
+) -> Vec<Taken> {
     let mut starts = Vec::with_capacity(lens.len());
     let mut t = Fraction::ZERO;
     for l in lens {
@@ -903,7 +963,12 @@ pub(crate) fn take_from_run(score: &Score, measures: &[MeasureId], lens: &[Fract
 }
 
 /// After rebarring: the points back in the new run of `measures`, each `len` long.
-pub(crate) fn place_in_run(score: &mut Score, taken: Vec<Taken>, measures: &[MeasureId], len: Fraction) {
+pub(crate) fn place_in_run(
+    score: &mut Score,
+    taken: Vec<Taken>,
+    measures: &[MeasureId],
+    len: Fraction,
+) {
     let starts: Vec<Fraction> = (0..measures.len())
         .map(|k| len * Fraction::from_int(k as i64))
         .collect();
@@ -921,7 +986,9 @@ pub(crate) fn cut_removed(score: &mut Score, start: usize, end: usize) {
     let removed: std::collections::HashSet<MeasureId> =
         (start..end).map(|i| score.measures[i]).collect();
     let after = score.measure_id_at(end);
-    let before = start.checked_sub(1).map(|i| (score.measures[i], score.measure_length(i)));
+    let before = start
+        .checked_sub(1)
+        .map(|i| (score.measures[i], score.measure_length(i)));
     let mut gone = Vec::new();
     for (_, a) in score.annotations.iter_mut() {
         let AnnotationKind::Harmony(h) = &mut a.kind;
@@ -933,13 +1000,23 @@ pub(crate) fn cut_removed(score: &mut Score, start: usize, end: usize) {
         }
         if s_in {
             match after {
-                Some(m) => h.start = TimePoint { measure: m, offset: Fraction::ZERO },
+                Some(m) => {
+                    h.start = TimePoint {
+                        measure: m,
+                        offset: Fraction::ZERO,
+                    }
+                }
                 None => gone.push(a.id),
             }
         }
         if e_in {
             match before {
-                Some((m, len)) => h.end = TimePoint { measure: m, offset: len },
+                Some((m, len)) => {
+                    h.end = TimePoint {
+                        measure: m,
+                        offset: len,
+                    }
+                }
                 None => gone.push(a.id),
             }
         }

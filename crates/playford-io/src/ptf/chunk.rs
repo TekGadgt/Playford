@@ -13,10 +13,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use playford_core::{
-    AnnotationId, BarItem, Clef, HarmonySpanSpec, TimeRef, beat_text, ClefChangeSpec, Command, CommandError, Document, EventId, EventRef, EventSpec,
-    Fraction, KeySignature, MeasureRef, NoteId, NoteSpec, NoteValue, PartId, PartRef, Position,
-    PreviewId, Score, SlurId, SlurRegion, SlurSpec, SpelledPitch, StaffId, StaffRef, Transaction,
-    TupletId, TupletSpec,
+    AnnotationId, BarItem, Clef, ClefChangeSpec, Command, CommandError, Document, EventId,
+    EventRef, EventSpec, Fraction, HarmonySpanSpec, KeySignature, MeasureRef, NoteId, NoteSpec,
+    NoteValue, PartId, PartRef, Position, PreviewId, Score, SlurId, SlurRegion, SlurSpec,
+    SpelledPitch, StaffId, StaffRef, TimeRef, Transaction, TupletId, TupletSpec, beat_text,
 };
 
 use super::ast::*;
@@ -757,7 +757,12 @@ impl Checker<'_> {
     /// Harmony lines: one `replace_harmony` per run of bars they cover. A span written
     /// with its ID from the bar where the chunk starts (or to where it ends) keeps its
     /// part outside the chunk.
-    fn harmony(&mut self, harmony: &[HarmonyLine], commands: &mut Vec<Command>, lines: &mut Vec<usize>) {
+    fn harmony(
+        &mut self,
+        harmony: &[HarmonyLine],
+        commands: &mut Vec<Command>,
+        lines: &mut Vec<usize>,
+    ) {
         if harmony.is_empty() {
             return;
         }
@@ -779,7 +784,9 @@ impl Checker<'_> {
         let mut order: Vec<&HarmonyLine> = harmony.iter().collect();
         order.sort_by_key(|l| l.first);
         for l in order {
-            let Some(a) = score.measure_index_for_number(l.first) else { continue };
+            let Some(a) = score.measure_index_for_number(l.first) else {
+                continue;
+            };
             let b = a + l.bars.len();
             match covered.last_mut() {
                 Some(last) if last.1 == a => last.1 = b,
@@ -794,11 +801,15 @@ impl Checker<'_> {
         for (a, b, line) in covered {
             let mut specs = Vec::new();
             for h in &spans {
-                let Some(si) = score.measure_index(h.start.measure) else { continue };
+                let Some(si) = score.measure_index(h.start.measure) else {
+                    continue;
+                };
                 if !(a..b).contains(&si) {
                     continue;
                 }
-                let ei = score.measure_index(h.end.measure).expect("read from these bars");
+                let ei = score
+                    .measure_index(h.end.measure)
+                    .expect("read from these bars");
                 let to = if h.end.offset < score.measure_length(ei) {
                     point(ei, h.end.offset)
                 } else if ei + 1 < score.measure_count() {
@@ -814,12 +825,20 @@ impl Checker<'_> {
                 let mut harmony = h.harmony.clone();
                 // Notes named by their one-note events.
                 for e in &h.note_events {
-                    match self.orig.event(EventId(*e)).filter(|ev| ev.note_count() == 1) {
+                    match self
+                        .orig
+                        .event(EventId(*e))
+                        .filter(|ev| ev.note_count() == 1)
+                    {
                         Some(ev) => harmony.notes.extend(ev.notes().map(|n| n.id)),
                         None => self.err(
-                            PtfError::at(h.span.line, h.span.col, format!("e{e} is not an event with one note"))
-                                .hint("name the notes of chords by their note IDs")
-                                .bar(h.bar),
+                            PtfError::at(
+                                h.span.line,
+                                h.span.col,
+                                format!("e{e} is not an event with one note"),
+                            )
+                            .hint("name the notes of chords by their note IDs")
+                            .bar(h.bar),
                         ),
                     }
                 }

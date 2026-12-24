@@ -594,11 +594,17 @@ fn check_annotations(c: &mut Checker) {
         }
         for n in &h.harmony.notes {
             if s.note(*n).is_none() {
-                c.fail(format!("harmony span {id} names note {n}, which does not exist"), at);
+                c.fail(
+                    format!("harmony span {id} names note {n}, which does not exist"),
+                    at,
+                );
             }
         }
         let (Some(si), Some(ei)) = (tl.index(h.start.measure), tl.index(h.end.measure)) else {
-            c.fail(format!("harmony span {id} is in a measure that does not exist"), at);
+            c.fail(
+                format!("harmony span {id} is in a measure that does not exist"),
+                at,
+            );
             continue;
         };
         if h.start.offset < Fraction::ZERO || h.start.offset >= tl.lens[si] {
@@ -614,7 +620,10 @@ fn check_annotations(c: &mut Checker) {
         }
         let (st, et) = (tl.starts[si] + h.start.offset, tl.starts[ei] + h.end.offset);
         if st >= et {
-            c.fail(format!("harmony span {id} does not end after it starts"), at);
+            c.fail(
+                format!("harmony span {id} does not end after it starts"),
+                at,
+            );
         }
         spans.push((st, et, *id));
     }

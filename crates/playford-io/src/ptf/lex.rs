@@ -71,7 +71,11 @@ fn is_harmony_word_char(c: char) -> bool {
 }
 
 pub(crate) fn lex_line_in(text: &str, line: usize, harmony: bool) -> Result<Vec<Token>, PtfError> {
-    let word_char = if harmony { is_harmony_word_char } else { is_word_char };
+    let word_char = if harmony {
+        is_harmony_word_char
+    } else {
+        is_word_char
+    };
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;

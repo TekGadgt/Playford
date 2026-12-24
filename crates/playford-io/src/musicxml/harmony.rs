@@ -82,7 +82,9 @@ pub(super) fn marks(score: &Score) -> Vec<Vec<(Fraction, Mark)>> {
         let Some(sym) = ChordSymbol::parse(&h.harmony.symbol) else {
             continue;
         };
-        let Some(i) = index(h.start.measure) else { continue };
+        let Some(i) = index(h.start.measure) else {
+            continue;
+        };
         out[i].push((h.start.offset, Some(sym)));
         starts.push((i, h.start.offset));
         if let Some(e) = index(h.end.measure) {
@@ -168,7 +170,14 @@ pub(super) fn element(mark: &Mark, offset: i64, t: Transposition) -> Vec<String>
             }
         }
         None => {
-            root("root", PitchName { step: Step::C, alter: 0 }, &mut l);
+            root(
+                "root",
+                PitchName {
+                    step: Step::C,
+                    alter: 0,
+                },
+                &mut l,
+            );
             l.push("  <kind text=\"N.C.\">none</kind>".into());
         }
     }

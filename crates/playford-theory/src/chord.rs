@@ -66,7 +66,10 @@ impl Quality {
     /// The chord's tones above the root, in stacking order (root first), with whether
     /// each is essential (a fifth usually is not).
     pub fn intervals(self) -> Vec<(Interval, bool)> {
-        self.template().iter().map(|t| (t.interval, t.required)).collect()
+        self.template()
+            .iter()
+            .map(|t| (t.interval, t.required))
+            .collect()
     }
 
     /// The chord-symbol suffix after the root: "m", "7", "m7b5".
