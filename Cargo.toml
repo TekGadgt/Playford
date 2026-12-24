@@ -5,7 +5,8 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-# No license chosen yet (see docs/DESIGN.md §11). Nothing is published until one is.
+license = "MIT OR Apache-2.0"
+# Not published to crates.io yet.
 publish = false
 
 [workspace.dependencies]

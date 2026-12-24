@@ -3,6 +3,7 @@ name = "playford-cli"
 description = "Command-line tool and MCP server for Playford."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

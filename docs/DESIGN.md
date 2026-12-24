@@ -13,7 +13,7 @@ Status: M1 complete; M2 in progress (§10). Not yet supported: nested tuplets. L
 | Topic | Decision |
 |---|---|
 | Language | Rust |
-| License | Open source; **license not yet chosen** (see §11) |
+| License | Open source. The crates so far (core, theory, io, ai, cli) are **MIT OR Apache-2.0**. The GUI app's license is decided when GUI work starts (see §11). |
 | Platforms | Native desktop only. No Electron, Tauri or other webview wrapper. |
 | Interop | No Smoosic compatibility needed. MusicXML and MIDI cover interchange. |
 | AI providers | Anthropic and OpenAI first, through a provider adapter trait; other providers added later as adapters. |
@@ -387,12 +387,7 @@ M1 is complete.
 
 ## 11. Open questions
 
-- **License.** Options:
-  - **GPL-3.0** (MuseScore's license). Keeps derivative works open. Compatible with LGPL libraries such as Verovio.
-  - **MPL-2.0.** Changes to Playford's own files stay open, but the code can be embedded in other projects.
-  - **MIT / Apache-2.0** (the usual Rust choice). Maximally permissive; anyone can build closed products on it.
-
-  If you want any company shipping a modified Playford to publish its changes, choose GPL-3.0. If you want the core crates (model, theory, text format) widely reused, including in closed projects, choose MIT/Apache-2.0. A split is possible: permissive core crates with a GPL app.
+- **License of the GUI app.** The crates so far are MIT OR Apache-2.0, so the core can be reused widely. The app may stay permissive or take GPL-3.0 or MPL-2.0, to be evaluated when GUI work starts; the engraving choice (Verovio is LGPL) bears on it.
 - **GUI toolkit (M3).** It must be native and support AccessKit. Candidates to evaluate: egui (has AccessKit; immediate mode), Slint (has accessibility; declarative), iced (accessibility support is still in progress), or a custom wgpu/vello canvas inside one of these. Notation drawing will be custom in every case, using SMuFL glyphs from the Bravura font (OFL).
 - **Engraving.** This is the largest single risk. The options are to write native layout in Rust, or to embed Verovio, a C++ library that is not a webview, as an interim renderer. The decision affects the license.
 - **PDF import engine.** PDF import comes after M3. Vision model alone, or a classic OMR engine first? Audiveris, the main open-source OMR engine, is AGPL-3.0 and written in Java; running it as a separate program would affect the license choice less than linking it.

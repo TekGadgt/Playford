@@ -3,6 +3,7 @@ name = "playford-theory"
 description = "Music theory engine for Playford: slicing, chord identification, key estimation, voice-leading and range checks."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

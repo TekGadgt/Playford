@@ -3,6 +3,7 @@ name = "playford-io"
 description = "Text format, MusicXML, MIDI and native file I/O for Playford."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

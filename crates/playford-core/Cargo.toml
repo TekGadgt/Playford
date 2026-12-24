@@ -3,6 +3,7 @@ name = "playford-core"
 description = "Playford's core: score model, stable IDs, commands, validation, transactions, undo and previews."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
