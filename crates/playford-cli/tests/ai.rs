@@ -412,3 +412,46 @@ fn keys_and_settings_can_come_from_the_settings_file() {
         assert!(String::from_utf8_lossy(&o.stderr).contains("chmod 600"));
     }
 }
+
+#[test]
+fn harmony_is_analyzed_into_a_preview_and_applied_on_request() {
+    let d = dir();
+    std::fs::write(
+        d.0.join("prog.ptf"),
+        "ptf 1\npart p \"Piano\" clefs treble bass\nglobal 1-2: | time 4/4 key C major | |\n\
+         p.1 1-2: | <C4 E4 G4>:2 <C#4 E4 G4>:2 | <A3 D4 F4>:1 |\np.2 1-2: | C3:2 A2:2 | D3:1 |\n",
+    )
+    .unwrap();
+    let answer = json!({"summary": "C major, tonicizing ii.", "spans": [
+        {"bar": 1, "beat": "1", "symbol": "C", "roman": "I", "key": "C major", "function": "tonic",
+         "confidence": 95, "rationale": "The tonic triad."},
+        {"bar": 1, "beat": "3", "symbol": "A7", "roman": "V7/ii", "key": "C major", "function": "dominant",
+         "confidence": 85, "rationale": "Its C sharp leads to D."},
+        {"bar": 2, "beat": "1", "symbol": "Dm", "roman": "ii", "key": "C major", "function": "predominant",
+         "confidence": 90, "rationale": "The chord A7 points to."},
+    ]})
+    .to_string();
+    let c = cassette(&d.0, &[&answer]);
+    let replay = c.to_str().unwrap();
+    let before = std::fs::read_to_string(d.0.join("prog.ptf")).unwrap();
+    let (out, err) = ok(
+        &d.0,
+        &["ai", "run", "harmony", "prog.ptf", "--replay", replay],
+    );
+    assert!(out.contains("A7  V7/ii in C major"), "{out}");
+    assert!(err.contains("Nothing was saved"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(d.0.join("prog.ptf")).unwrap(),
+        before
+    );
+
+    ok(
+        &d.0,
+        &[
+            "ai", "run", "harmony", "prog.ptf", "--replay", replay, "--apply",
+        ],
+    );
+    let saved = std::fs::read_to_string(d.0.join("prog.ptf")).unwrap();
+    assert!(saved.contains("V7/ii"), "{saved}");
+    assert!(saved.contains("Its C sharp leads to D."), "{saved}");
+}

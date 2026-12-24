@@ -85,7 +85,8 @@ half rest, `<C4 E4 G4>:2` a chord). The `ptf` topic is the full format.
 const AI_WORKFLOW: &str = "
 ## AI features
 - `ai_features` lists features that ask a model (Claude or GPT, configured where this
-  server runs) about the score; `ai_run` runs one. `ask` answers a question. Calls are
+  server runs) about the score; `ai_run` runs one. `ask` answers a question; `harmony`
+  proposes an analyst's harmony layer (chords, numerals, cadences, reasons). Calls are
   logged on that machine, cost the person running the server money, and are kept to a
   token budget. A feature that proposes a change opens it as a preview unless
   `apply: true`.

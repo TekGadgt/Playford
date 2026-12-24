@@ -196,7 +196,8 @@ Only Playford's settings are read from it (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`
 
 ### What to know
 
-- `playford ai list` lists the features (only `ask` so far); `playford ai run FEATURE SCORE -a name=value` runs any of them. A feature that proposes a change shows it and saves nothing unless `--apply`.
+- `playford ai list` lists the features; `playford ai run FEATURE SCORE -a name=value` runs any of them. A feature that proposes a change shows it and saves nothing unless `--apply`.
+- `ask` answers a question. `harmony` reads the harmony as an analyst would and proposes it as the score's harmony layer: chords with their harmonic rhythm, non-chord tones left out, applied chords, modulations and cadences, each with a Roman numeral, a confidence and a one-line reason. Every chord it claims is checked against the notes that actually sound, and a wrong one goes back to the model to fix. `playford ai run harmony song.ptf --bars 1-16 -a style=jazz` (`style` defaults to common practice; `-a notes=...` tells it anything it should know).
 - **Keys stay with their provider.** An Anthropic or OpenAI key is only ever sent to Anthropic or OpenAI. A `--base-url` endpoint gets the key in `PLAYFORD_BASE_URL_API_KEY`, if you set one, and only over `https://` unless it is on this machine.
 - `playford ai status` says which keys were found and where (never the keys), the default provider and model, and where the logs are. `PLAYFORD_PROVIDER`, `PLAYFORD_MODEL` and `PLAYFORD_BASE_URL` set the defaults, in the environment or the settings file.
 - **What is sent:** the score (as PTF), its description and Playford's analysis, with your question, to the provider you chose. Claude Opus 5.6 requires your Anthropic organization to keep 30-day data retention; under zero data retention, use `--model claude-opus-5-5`.

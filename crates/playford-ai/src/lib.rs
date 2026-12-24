@@ -6,11 +6,13 @@
 //! - [`config`]: which provider to build; [`keys`]: where keys come from;
 //!   [`settings`]: environment variables and the settings file.
 //! - [`pipeline`]: budgeted, logged calls with validate-and-repair; [`log`]: the log.
-//! - [`feature`]: the features themselves.
+//! - [`feature`]: the feature registry, its shared context and `ask`; [`harmony`]:
+//!   harmonic analysis.
 
 pub mod anthropic;
 pub mod config;
 pub mod feature;
+pub mod harmony;
 pub mod keys;
 pub mod log;
 pub mod mock;

@@ -47,7 +47,7 @@ pub trait Feature {
 }
 
 pub fn registry() -> Vec<Box<dyn Feature>> {
-    vec![Box::new(Ask)]
+    vec![Box::new(Ask), Box::new(crate::harmony::AnalyzeHarmony)]
 }
 
 pub fn find(id: &str) -> Result<Box<dyn Feature>, AiError> {
