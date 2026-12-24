@@ -52,7 +52,7 @@ pub struct ProviderConfig {
 }
 
 fn env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+    crate::settings::var(name)
 }
 
 impl ProviderConfig {

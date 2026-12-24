@@ -289,6 +289,11 @@ enum SchemaKind {
 
 fn main() -> ExitCode {
     let command = Cli::parse().command;
+    if matches!(command, Cmd::Ai { .. } | Cmd::Mcp { .. }) {
+        for w in &playford_ai::settings::file().warnings {
+            eprintln!("warning: {}", report::safe(w));
+        }
+    }
     if let Cmd::Shell { path } = &command {
         return match shell::Session::open(path).map(shell::Session::run_stdin) {
             Ok(true) => ExitCode::SUCCESS,

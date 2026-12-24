@@ -19,10 +19,10 @@ pub struct Log {
 
 impl Log {
     pub fn from_env() -> Log {
-        if std::env::var("PLAYFORD_LOG").is_ok_and(|v| v == "off" || v == "0") {
+        if crate::settings::var("PLAYFORD_LOG").is_some_and(|v| v == "off" || v == "0") {
             return Log::off();
         }
-        let dir = std::env::var_os("PLAYFORD_LOG_DIR")
+        let dir = crate::settings::var("PLAYFORD_LOG_DIR")
             .map(PathBuf::from)
             .or_else(|| dirs::data_local_dir().map(|d| d.join("playford").join("logs")));
         Log { dir }

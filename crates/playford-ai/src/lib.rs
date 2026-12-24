@@ -3,7 +3,8 @@
 //! - [`provider`]: the provider-neutral request and response, and the [`Provider`] trait.
 //! - [`anthropic`], [`openai`]: adapters. [`mock`]: scripted, recording and replaying
 //!   providers, so nothing in the tests talks to a real API.
-//! - [`config`]: which provider to build; [`keys`]: where keys come from.
+//! - [`config`]: which provider to build; [`keys`]: where keys come from;
+//!   [`settings`]: environment variables and the settings file.
 //! - [`pipeline`]: budgeted, logged calls with validate-and-repair; [`log`]: the log.
 //! - [`feature`]: the features themselves.
 
@@ -16,6 +17,7 @@ pub mod mock;
 pub mod openai;
 pub mod pipeline;
 pub mod provider;
+pub mod settings;
 
 pub use config::{Kind, ProviderConfig};
 pub use feature::{Context, Feature, FeatureInfo, Outcome};

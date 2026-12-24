@@ -48,7 +48,8 @@ fn command(d: &Path) -> Command {
         c.env_remove(v);
     }
     c.env("PLAYFORD_NO_KEYCHAIN", "1")
-        .env("PLAYFORD_LOG_DIR", d.join("logs"));
+        .env("PLAYFORD_LOG_DIR", d.join("logs"))
+        .env("PLAYFORD_ENV_FILE", d.join("env"));
     c
 }
 
@@ -353,4 +354,50 @@ fn mcp_runs_features_from_its_own_environment() {
     );
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[test]
+fn keys_and_settings_can_come_from_the_settings_file() {
+    let d = dir();
+    let file = d.0.join("env");
+    std::fs::write(
+        &file,
+        "# Playford settings\nexport OPENAI_API_KEY=\"sk-file-secret\"\nPLAYFORD_MODEL=gpt-file\nHOME=/nope\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let o = run(&d.0, &["ai", "status"]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        out.contains("openai: a key, from OPENAI_API_KEY in "),
+        "{out}"
+    );
+    assert!(out.contains("default: openai, model gpt-file"), "{out}");
+    assert!(out.contains("(read)"), "{out}");
+    assert!(err.contains("HOME is not a Playford setting"), "{err}");
+    assert!(!err.contains("chmod"), "{err}");
+    assert!(!format!("{out}{err}").contains("sk-file"), "{out}{err}");
+
+    // The environment wins over the file.
+    let o = command(&d.0)
+        .env("PLAYFORD_MODEL", "gpt-env")
+        .args(["ai", "status"])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("model gpt-env"), "{out}");
+
+    // A file others can read is still used, with a warning.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let o = run(&d.0, &["ai", "status"]);
+        assert!(String::from_utf8_lossy(&o.stderr).contains("chmod 600"));
+    }
 }

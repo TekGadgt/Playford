@@ -22,6 +22,37 @@ Each crate may depend only on crates above it in this table.
 cargo test --workspace
 ```
 
+## Trying it out
+
+Install the `playford` binary (it goes into `~/.cargo/bin`, which should be on your `PATH`):
+
+```sh
+cargo install --path crates/playford-cli
+```
+
+Write a score that has only chord symbols, as `prog.ptf`:
+
+```
+ptf 1
+title "Try me"
+part pno "Piano" clefs treble bass
+
+global 1-4: | time 4/4 key C major | | | |
+harmony 1-4: | C:2 Am:2 | Dm7:2 G7:2 | Em:2 A7:2 | Dm:1 |
+```
+
+Then voice it, check it, and look at it:
+
+```sh
+playford voice prog.ptf --part Piano      # write the chords out as notes in the piano part
+playford analyze prog.ptf                 # the key, the chord labels, the voice-leading checks
+playford describe prog.ptf --words full   # the same score in sentences, for screen readers
+playford export prog.ptf -o prog.musicxml # open in MuseScore, Dorico and so on, to see and hear it
+playford shell prog.ptf                   # edit it interactively, with undo; type `help`
+```
+
+`--part` takes the part's name ("Piano"), not its short ID. Commands that change a score also take `--dry-run` (show the change, save nothing) and `-o other.ptf` (save elsewhere), so you can try things freely. None of this calls an AI model or costs anything; for that, see [AI features](#ai-features).
+
 ## Using the command-line tool
 
 Scores are PTF files ([docs/PTF.md](docs/PTF.md)); commands are JSON, the same commands AI models use (`playford schema` prints them).
@@ -65,6 +96,20 @@ Then register it with your client, pointing `--root` at the folder that holds yo
 claude mcp add playford -- playford mcp --root ~/scores
 ```
 
+For Codex:
+
+```sh
+codex mcp add playford -- playford mcp --root ~/scores
+```
+
+or, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.playford]
+command = "/Users/you/.cargo/bin/playford"
+args = ["mcp", "--root", "/Users/you/scores"]
+```
+
 For clients configured with JSON (Claude Desktop's `claude_desktop_config.json`, Cursor's `mcp.json` and similar), use the full path to the binary:
 
 ```json
@@ -86,7 +131,8 @@ What to know:
 - **Changes are saved at once.** Each edit is written to the file as it is made, and can be undone (`undo`) for as long as the server runs. An edit made with `preview: true` is shown first and saved only when accepted.
 - **Files can be edited alongside.** If a score changes on disk (in a text editor, say), the server reads it again the next time a tool uses it; its undo history starts again.
 - **Exports do not replace files** unless the agent asks with `overwrite: true`.
-- **AI tools are off unless you allow them.** `ai_features` and `ai_run` (which ask Claude or GPT with your key, and so cost money) are offered only with `playford mcp --allow-ai`; together they may use at most `--ai-budget` tokens (1,000,000 by default) while the server runs.
+- **AI tools are off unless you allow them.** `ai_features` and `ai_run` (which ask Claude or GPT with your key, and so cost money) are offered only with `playford mcp --allow-ai`; together they may use at most `--ai-budget` tokens (1,000,000 by default) while the server runs. Add the flags to the server's arguments, for example `playford mcp --root ~/scores --allow-ai --ai-budget 50000`. The agent already is a model and can usually work from the free tools; these are off because an agent (or text in a score someone sent you) could otherwise spend on your account without asking.
+- **Keys for the AI tools** come from the [settings file](#keys-and-settings) or the keychain, since MCP clients often start servers without your shell's environment.
 - The agent learns the format from the server itself: the `guide` tool gives a workflow, the PTF format and the command schema.
 
 Tools: `guide`, `new_score`, `show_score`, `describe`, `navigate`, `edit` (JSON commands), `apply_chunk` (PTF), `previews`, `undo`, `check_score`, `analyze`, `voice`, `export`, `import_musicxml`, `ai_features`, `ai_run`.
@@ -95,22 +141,64 @@ Tools: `guide`, `new_score`, `show_score`, `describe`, `navigate`, `edit` (JSON 
 
 Playford can ask a model about a score itself, with Claude (`claude-opus-5-6` by default) or an OpenAI model (`gpt-6.2-sol`), or a local model behind an OpenAI-compatible server.
 
+### Claude
+
 ```sh
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+playford ai status   # says a key was found, and where (never the key)
 playford ai ask song.ptf "What key is this in, and where does it modulate?"
-playford ai ask song.ptf --bars 5-8 "Is the voice leading here correct?"
+playford ai ask song.ptf --bars 5-8 "Is the voice leading here correct?" --max-tokens 30000
+```
 
-# OpenAI: set OPENAI_API_KEY, or keep it in the system keychain
+To install the `ant` CLI: `curl -fsSL https://platform.claude.com/install/ant.sh | sh`. Instead of signing in you can keep an API key with `playford ai login anthropic` (in the system keychain) or in the [settings file](#keys-and-settings).
+
+### OpenAI
+
+Make an API key at <https://platform.openai.com/api-keys>, then keep it in the keychain (typing is hidden) and name the provider:
+
+```sh
 playford ai login openai
-playford ai ask song.ptf --provider openai "..."
+playford ai ask song.ptf --provider openai "What key is this in?"
+playford ai ask song.ptf --provider openai --model gpt-6.2 "..."   # another model
+```
 
-# A local model (Ollama, llama.cpp, LM Studio, vLLM)
+`OPENAI_API_KEY` in the environment or the settings file works too. With only an OpenAI key and no Anthropic one, OpenAI is the default and `--provider` can be left out; `PLAYFORD_PROVIDER=openai` makes it the default either way. `playford ai logout openai` removes the key from the keychain.
+
+### A local model
+
+Any OpenAI-compatible server (Ollama, llama.cpp, LM Studio, vLLM) works, with no key:
+
+```sh
 playford ai ask song.ptf --provider openai --base-url http://localhost:11434/v1 --model llama3.3 "..."
 ```
 
+A key for such a server goes in `PLAYFORD_BASE_URL_API_KEY`; your Anthropic or OpenAI key is never sent to it.
+
+### Keys and settings
+
+Playford reads its settings from environment variables, then from a settings file of `NAME=VALUE` lines, the way a `.env` file is written. It doesn't need to be set system-wide. The file is:
+
+- `~/Library/Application Support/playford/env` on macOS
+- `~/.config/playford/env` on Linux
+- `%APPDATA%\playford\env` on Windows
+- or wherever `PLAYFORD_ENV_FILE` points (`PLAYFORD_ENV_FILE=off` reads none)
+
+```sh
+# Keys (or use `ant auth login` / `playford ai login` instead)
+ANTHROPIC_API_KEY=sk-ant-...
+OPENAI_API_KEY=sk-...
+# Defaults
+PLAYFORD_PROVIDER=anthropic
+PLAYFORD_MODEL=claude-opus-5-6
+```
+
+Only Playford's settings are read from it (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `PLAYFORD_*`); anything else is ignored with a warning. A variable set in the environment wins over the file. Make the file readable only by you (`chmod 600`); Playford warns if others can read it. It is never read from the current folder, so a folder of scores you were sent cannot change where your keys or logs go. `playford ai status` shows which file it read.
+
+### What to know
+
 - `playford ai list` lists the features (only `ask` so far); `playford ai run FEATURE SCORE -a name=value` runs any of them. A feature that proposes a change shows it and saves nothing unless `--apply`.
 - **Keys stay with their provider.** An Anthropic or OpenAI key is only ever sent to Anthropic or OpenAI. A `--base-url` endpoint gets the key in `PLAYFORD_BASE_URL_API_KEY`, if you set one, and only over `https://` unless it is on this machine.
-- `playford ai status` says which keys were found and where (never the keys), the default provider and model, and where the logs are. `PLAYFORD_PROVIDER`, `PLAYFORD_MODEL` and `PLAYFORD_BASE_URL` set the defaults; for the MCP server, set them in its environment.
+- `playford ai status` says which keys were found and where (never the keys), the default provider and model, and where the logs are. `PLAYFORD_PROVIDER`, `PLAYFORD_MODEL` and `PLAYFORD_BASE_URL` set the defaults, in the environment or the settings file.
 - **What is sent:** the score (as PTF), its description and Playford's analysis, with your question, to the provider you chose. Claude Opus 5.6 requires your Anthropic organization to keep 30-day data retention; under zero data retention, use `--model claude-opus-5-5`.
 - **Logs:** every request and answer is a JSON line in a file per day under your local data folder (`~/Library/Application Support/playford/logs` on macOS), readable only by you. `PLAYFORD_LOG_DIR` moves them; `PLAYFORD_LOG=off` turns them off. Keys are never logged.
 - **Cost:** each run is kept to 200,000 tokens (in and out) unless `--max-tokens` says otherwise: requests are sized up before they are sent, and answers are capped to what is left. `--record FILE` saves a run's calls, and `--replay FILE` answers from them without calling a model.

@@ -275,6 +275,12 @@ fn status() -> Result<String, Failure> {
             "off (PLAYFORD_NO_KEYCHAIN)"
         }
     );
+    let file = playford_ai::settings::file();
+    out += &match (&file.path, file.found) {
+        (Some(p), true) => format!("settings file: {} (read)\n", p.display()),
+        (Some(p), false) => format!("settings file: {} (none there)\n", p.display()),
+        (None, _) => "settings file: off (PLAYFORD_ENV_FILE=off)\n".into(),
+    };
     out += &match playford_ai::Log::from_env().dir() {
         Some(d) => format!("logs: {} (PLAYFORD_LOG=off turns them off)\n", d.display()),
         None => "logs: off\n".into(),
