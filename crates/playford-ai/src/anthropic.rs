@@ -3,12 +3,13 @@
 //! The SDK is async; this adapter runs it on a small runtime of its own so the
 //! [`Provider`] trait stays blocking. The request is built as the Messages API's JSON
 //! (which the SDK's parameter types read), sent on the beta endpoint with server-side
-//! refusal fallbacks, and the reply is read back from its JSON. Blocks Playford does
+//! refusal fallbacks, and the reply is streamed (the API requires it for long
+//! answers) and read back from its JSON once complete. Blocks Playford does
 //! not use (thinking, fallback markers) come back as [`Part::Opaque`] and are sent
 //! back unchanged, so conversations stay append-only as the API requires.
 
 use anthropic::types::beta::messages::MessageCreateParams;
-use anthropic::{CallError, Client, ClientBuilder};
+use anthropic::{CallError, Client, ClientBuilder, StreamError};
 use serde_json::{Value, json};
 
 use crate::provider::{AiError, Message, Part, Provider, Request, Response, Role, Stop, Usage};
@@ -195,6 +196,16 @@ fn call_error(e: CallError) -> AiError {
     }
 }
 
+fn stream_error(e: StreamError) -> AiError {
+    match e {
+        StreamError::Event(e) => AiError::Api {
+            status: None,
+            message: e.message().map_or_else(|| e.to_string(), String::from),
+        },
+        other => AiError::Transport(other.to_string()),
+    }
+}
+
 impl Provider for Anthropic {
     fn id(&self) -> &str {
         "anthropic"
@@ -208,10 +219,20 @@ impl Provider for Anthropic {
         let params: MessageCreateParams = serde_json::from_value(body(&self.model, r))
             .map_err(|e| AiError::Transport(format!("could not build the request: {e}")))?;
         let params = params.add_beta(FALLBACK_BETA);
-        let reply = self
-            .runtime
-            .block_on(async { self.client.beta().messages().create(params).await })
-            .map_err(call_error)?;
+        // Streamed even though only the whole message is wanted: the API refuses
+        // unstreamed requests that may run past ten minutes, and the stream's
+        // timeouts cover each wait for data rather than the whole reply.
+        let reply = self.runtime.block_on(async {
+            let stream = self
+                .client
+                .beta()
+                .messages()
+                .create_stream(params)
+                .accumulate()
+                .await
+                .map_err(call_error)?;
+            stream.final_message().await.map_err(stream_error)
+        })?;
         let v = serde_json::to_value(&reply)
             .map_err(|e| AiError::Transport(format!("could not read the reply: {e}")))?;
         parse(&v)
@@ -291,15 +312,44 @@ mod tests {
         assert!(matches!(r.content[0], Part::Opaque { .. }));
     }
 
+    /// The events of a streamed reply with one text block.
+    fn reply_events(text: &str) -> Vec<(&'static str, Value)> {
+        vec![
+            (
+                "message_start",
+                json!({"type": "message_start", "message": {
+                "id": "m1", "type": "message", "role": "assistant", "model": DEFAULT_MODEL,
+                "content": [], "stop_reason": null, "stop_sequence": null,
+                "usage": {"input_tokens": 3, "output_tokens": 0}}}),
+            ),
+            (
+                "content_block_start",
+                json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "text", "text": ""}}),
+            ),
+            (
+                "content_block_delta",
+                json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": text}}),
+            ),
+            (
+                "content_block_stop",
+                json!({"type": "content_block_stop", "index": 0}),
+            ),
+            (
+                "message_delta",
+                json!({"type": "message_delta",
+                "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+                "usage": {"output_tokens": 4}}),
+            ),
+            ("message_stop", json!({"type": "message_stop"})),
+        ]
+    }
+
     #[test]
     fn a_call_goes_through_the_sdk() {
         let mock = MockHttpClient::new();
-        mock.push_json(
-            200,
-            r#"{"id":"m1","type":"message","role":"assistant","model":"claude-opus-5-6",
-                "content":[{"type":"text","text":"{\"ok\":true}"}],"stop_reason":"end_turn",
-                "stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":4}}"#,
-        );
+        mock.push_events(reply_events(r#"{"ok":true}"#));
         let client = Client::builder()
             .api_key("test")
             .max_retries(0)
@@ -309,10 +359,56 @@ mod tests {
         let p = Anthropic::with_client(client, DEFAULT_MODEL).unwrap();
         let r = p.complete(&request()).unwrap();
         assert_eq!(r.text(), r#"{"ok":true}"#);
+        assert_eq!(r.stop, Stop::EndTurn);
+        assert_eq!(r.usage.total(), 7);
         let sent = mock.requests();
         assert_eq!(sent.len(), 1);
         let seen = format!("{:?}", sent[0]);
         assert!(seen.contains(FALLBACK_BETA), "{seen}");
+    }
+
+    #[test]
+    fn long_requests_are_streamed() {
+        let mock = MockHttpClient::new();
+        mock.push_events(reply_events("done"));
+        let client = Client::builder()
+            .api_key("test")
+            .max_retries(0)
+            .http_client(mock.clone())
+            .build()
+            .unwrap();
+        let p = Anthropic::with_client(client, DEFAULT_MODEL).unwrap();
+        let mut r = request();
+        r.max_tokens = 64_000;
+        assert_eq!(p.complete(&r).unwrap().text(), "done");
+    }
+
+    #[test]
+    fn an_error_in_the_stream_says_what_happened() {
+        let mock = MockHttpClient::new();
+        let mut events = reply_events("partial");
+        events.truncate(3);
+        events.push((
+            "error",
+            json!({"type": "error",
+            "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+        ));
+        mock.push_events(events);
+        let client = Client::builder()
+            .api_key("test")
+            .max_retries(0)
+            .http_client(mock)
+            .build()
+            .unwrap();
+        let p = Anthropic::with_client(client, DEFAULT_MODEL).unwrap();
+        let e = p.complete(&request()).unwrap_err();
+        assert_eq!(
+            e,
+            AiError::Api {
+                status: None,
+                message: "Overloaded".into()
+            }
+        );
     }
 
     #[test]
