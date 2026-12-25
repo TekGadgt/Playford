@@ -351,6 +351,31 @@ fn pc_of(p: playford_core::SpelledPitch) -> u8 {
     playford_theory::PitchName::of(p).pitch_class()
 }
 
+/// The score with its harmony layer taken out, so the model reads the notes and not
+/// chords someone wrote in before (which would bias it).
+pub fn without_harmony(score: &Score) -> Score {
+    let count = score.measure_count();
+    let Some(first) = score.measure_id_at(0) else {
+        return score.clone();
+    };
+    if score.harmony_spans().is_empty() {
+        return score.clone();
+    }
+    let tx = Transaction {
+        label: String::new(),
+        commands: vec![Command::ReplaceHarmony {
+            from: MeasureRef::Id { id: first },
+            count: count as u32,
+            spans: Vec::new(),
+        }],
+    };
+    let mut d = Document::scratch(score, 0);
+    match d.apply(&tx) {
+        Ok(_) => d.score().clone(),
+        Err(_) => score.clone(),
+    }
+}
+
 /// The answer in words, a chord to a line, with where it differs from the engine.
 fn report(a: &Answer, engine: &Analysis) -> String {
     let mut out = format!(
@@ -439,7 +464,7 @@ impl Feature for AnalyzeHarmony {
         let mut user = format!(
             "{}\n\n<slices note=\"each change of sounding notes, with the engine's best readings\">\n{}</slices>\n\n\
              Analyze bars {} to {}.",
-            score_context(cx.score, cx.bars.clone()),
+            score_context(&without_harmony(cx.score), cx.bars.clone()),
             slice_table(&engine),
             cx.score.measure_number(range.start),
             cx.score.measure_number(range.end - 1),
@@ -541,6 +566,21 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
         assert_eq!(a7.confidence, Some(90));
         // The notes it explains: C#4 E4 G4 and A2.
         assert_eq!(a7.notes.len(), 4);
+    }
+
+    #[test]
+    fn chords_already_written_in_are_not_shown() {
+        let with = SCORE.replace(
+            "p.1 1-4:",
+            "harmony 1-4: | Bb:1 | Bb:1 | Bb:1 | Bb:1 |\np.1 1-4:",
+        );
+        let doc = playford_io::ptf::load(&with).unwrap();
+        assert_eq!(doc.score().harmony_spans().len(), 4);
+        let (out, requests) = run(doc.score(), &[&good()]);
+        out.unwrap();
+        let sent = serde_json::to_string(&requests[0]).unwrap();
+        assert!(!sent.contains("Bb:1"), "{sent}");
+        assert!(!sent.contains("harmony spans"), "{sent}");
     }
 
     #[test]
