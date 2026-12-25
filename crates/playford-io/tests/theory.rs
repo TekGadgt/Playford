@@ -303,14 +303,15 @@ fn voiced(text: &str, chorale: bool) -> Document {
     let p = s.parts().next().unwrap();
     let (upper, lower) = (p.staves[0], p.staves[1]);
     let texture = if chorale {
-        Texture::Chorale { upper, lower }
+        Texture::chorale(upper, lower)
     } else {
-        Texture::Keyboard { upper, lower }
+        Texture::keyboard(upper, lower)
     };
     let opts = VoiceOptions {
         bars: None,
         texture,
         weights: Weights::default(),
+        around: None,
     };
     let v = voice(s, &opts).unwrap();
     assert!(v.skipped.is_empty() && v.moved == 0);
@@ -361,11 +362,9 @@ fn held_chords_tie_over_bar_lines_and_voices_in_use_are_refused() {
     let p = doc.score().parts().next().unwrap();
     let opts = VoiceOptions {
         bars: None,
-        texture: Texture::Keyboard {
-            upper: p.staves[0],
-            lower: p.staves[1],
-        },
+        texture: Texture::keyboard(p.staves[0], p.staves[1]),
         weights: Weights::default(),
+        around: None,
     };
     let e = voice(doc.score(), &opts).unwrap_err();
     assert!(
@@ -460,11 +459,11 @@ proptest! {
         let Some(p) = s.parts().find(|p| p.name == "Piano") else { return Ok(()) };
         let (upper, lower) = (p.staves[0], p.staves[1]);
         let texture = if chorale {
-            Texture::Chorale { upper, lower }
+            Texture::chorale(upper, lower)
         } else {
-            Texture::Keyboard { upper, lower }
+            Texture::keyboard(upper, lower)
         };
-        let opts = VoiceOptions { bars: None, texture, weights: Weights::default() };
+        let opts = VoiceOptions { bars: None, texture, weights: Weights::default(), around: None };
         let v = match voice(s, &opts) {
             Ok(v) => v,
             Err(e) => {

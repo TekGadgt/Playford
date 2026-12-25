@@ -1,23 +1,26 @@
-//! The deterministic voicer (DESIGN §7.2): harmony spans realized as four voices in
-//! chosen staves, as a piano accompaniment or as SATB parts.
+//! The deterministic voicer (DESIGN §7.2): harmony spans realized as voices in
+//! chosen staves: a piano accompaniment, SATB parts, or any ensemble of up to
+//! [`MAX_VOICES`] voices, working around music already there (a melody).
 //!
 //! The pieces are separate so that other voicers (a model, say) can use the ones they
 //! need:
 //!
 //! - [`candidates`] lists the voicings of one chord that fit the ranges;
 //! - [`chord_cost`] and [`motion_cost`] score a voicing and a move between two, with
-//!   [`Weights`] that follow the voice-leading [`Rules`];
+//!   [`Weights`] that follow the voice-leading [`Rules`], counting the fixed notes
+//!   (the melody) each chord sounds against;
 //! - [`voice_chords`] picks the cheapest path through a progression;
-//! - [`Texture`] says which voices go to which staves, and [`realize`] writes voicings
-//!   into the score as `replace_bars` commands, one chord held for each span.
+//! - [`Texture`] says which voices go to which staves, with their ranges, and
+//!   [`realize`] writes voicings into the score as `replace_bars` commands, one chord
+//!   held for each span.
 //!
 //! [`voice`] does all of it for the harmony spans of some bars.
 
 use std::ops::Range;
 
 use playford_core::{
-    BarItem, Command, EventSpec, Fraction, MeasureKind, MeasureRef, NoteSpec, NoteValue, PartId,
-    Score, SpelledPitch, StaffId, StaffRef, TimeSignature, Transaction, filler_rests,
+    BarItem, Clef, Command, EventSpec, Fraction, MeasureKind, MeasureRef, NoteSpec, NoteValue,
+    PartId, Score, SpelledPitch, StaffId, StaffRef, TimeSignature, Transaction, filler_rests,
 };
 use serde::Serialize;
 
@@ -27,29 +30,53 @@ use crate::name::{Interval, PitchName};
 use crate::slice::Bars;
 use crate::symbol::ChordSymbol;
 
-/// Voices, low to high: bass, tenor, alto, soprano.
+/// The classic texture's voices: bass, tenor, alto, soprano.
 pub const VOICES: usize = 4;
 
-/// Four pitches, bass first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// Most voices the voicer writes at once.
+pub const MAX_VOICES: usize = 8;
+
+/// Pitches, bass first, one for each voice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Voicing {
-    pub pitches: [SpelledPitch; VOICES],
+    pub pitches: Vec<SpelledPitch>,
 }
 
 impl Voicing {
-    fn midi(&self) -> [i32; VOICES] {
-        self.pitches.map(|p| p.midi())
+    fn midi(&self) -> Vec<i32> {
+        self.pitches.iter().map(|p| p.midi()).collect()
     }
 }
 
-/// A chord to voice: its symbol, and the key it is heard in (for the leading tone).
+/// A note already in the music that a chord sounds against: the top note of a fixed
+/// line (a melody, say) at the chord's start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixedNote {
+    /// Which fixed line, so motion can be followed from chord to chord.
+    pub line: usize,
+    pub pitch: SpelledPitch,
+    /// The line is above the voices written (a melody), so they should stay under it.
+    pub above: bool,
+}
+
+/// A chord to voice: its symbol, the key it is heard in (for the leading tone), and
+/// the fixed notes it sounds against.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChordContext {
     pub symbol: ChordSymbol,
     pub key: Option<Key>,
+    pub fixed: Vec<FixedNote>,
 }
 
 impl ChordContext {
+    pub fn new(symbol: ChordSymbol, key: Option<Key>) -> Self {
+        ChordContext {
+            symbol,
+            key,
+            fixed: Vec::new(),
+        }
+    }
+
     fn bass(&self) -> PitchName {
         self.symbol.bass.unwrap_or(self.symbol.root)
     }
@@ -80,28 +107,42 @@ impl ChordContext {
                 .iter()
                 .any(|(t, _)| *t == root.up(Interval::new(2, 4)))
     }
+
+    /// The highest fixed note above the voices, if any.
+    fn melody(&self) -> Option<FixedNote> {
+        self.fixed
+            .iter()
+            .filter(|f| f.above)
+            .max_by_key(|f| f.pitch.midi())
+            .copied()
+    }
 }
 
-/// The lowest and highest MIDI key of each voice, bass first, and for a keyboard the
-/// widest span of the right hand (tenor to soprano).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The lowest and highest MIDI key of each voice, bass first, and the voices played
+/// by one hand of a keyboard with the widest span that hand reaches.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ranges {
-    pub voices: [(i32, i32); VOICES],
-    pub hand: Option<i32>,
+    pub voices: Vec<(i32, i32)>,
+    pub hands: Vec<(Vec<usize>, i32)>,
 }
 
 impl Ranges {
     /// Choir ranges: bass E2–C4, tenor C3–G4, alto G3–D5, soprano C4–G5.
-    pub const CHORALE: Ranges = Ranges {
-        voices: [(40, 60), (48, 67), (55, 74), (60, 79)],
-        hand: None,
-    };
+    pub fn chorale() -> Ranges {
+        Ranges {
+            voices: vec![(40, 60), (48, 67), (55, 74), (60, 79)],
+            hands: Vec::new(),
+        }
+    }
+
     /// A piano accompaniment: the bass C2–C4 in the left hand, three voices from E3
     /// to E5 in the right, within an octave.
-    pub const KEYBOARD: Ranges = Ranges {
-        voices: [(36, 60), (52, 72), (55, 74), (57, 76)],
-        hand: Some(12),
-    };
+    pub fn keyboard() -> Ranges {
+        Ranges {
+            voices: vec![(36, 60), (52, 72), (55, 74), (57, 76)],
+            hands: vec![(vec![1, 2, 3], 12)],
+        }
+    }
 }
 
 /// What the voicer avoids, and how much. Costs are added up; the cheapest voicing of
@@ -116,15 +157,15 @@ pub struct Weights {
     pub leap: f64,
     pub parallel_fifths: f64,
     pub parallel_octaves: f64,
-    /// The outer voices moving the same way into a fifth or octave, the soprano by leap.
+    /// The outer voices moving the same way into a fifth or octave, the top by leap.
     pub direct: f64,
     /// A voice moving past where the voice next to it just was.
     pub overlap: f64,
     /// A chord's seventh not falling by step when the root changes.
     pub seventh: f64,
-    /// The leading tone of a dominant, in the soprano, not rising to the tonic.
+    /// The leading tone of a dominant, in the top voice, not rising to the tonic.
     pub leading_tone: f64,
-    /// Each essential chord tone left out.
+    /// Each essential chord tone left out (by the voices and the fixed notes).
     pub missing_required: f64,
     /// Each other chord tone left out.
     pub missing_optional: f64,
@@ -139,8 +180,10 @@ pub struct Weights {
     pub bass_center: f64,
     /// Two voices on the same pitch.
     pub unison: f64,
-    /// Per semitone the tenor is more than a twelfth above the bass.
+    /// Per semitone the voice above the bass is more than a twelfth above it.
     pub wide_bass: f64,
+    /// Each voice above the melody it accompanies.
+    pub above_melody: f64,
 }
 
 impl Default for Weights {
@@ -164,6 +207,7 @@ impl Default for Weights {
             bass_center: 0.4,
             unison: 2.0,
             wide_bass: 0.5,
+            above_melody: 25.0,
         }
     }
 }
@@ -184,6 +228,7 @@ impl Weights {
         }
         if off(Rule::VoiceCrossing) {
             w.overlap = 0.0;
+            w.above_melody = 0.0;
         }
         if off(Rule::UnresolvedSeventh) {
             w.seventh = 0.0;
@@ -203,51 +248,99 @@ fn placements(name: PitchName, (lo, hi): (i32, i32)) -> Vec<SpelledPitch> {
         .collect()
 }
 
+/// Most candidates listed for one chord.
+const MAX_CANDIDATES: usize = 60_000;
+
 /// Every voicing of a chord that fits the ranges: the symbol's bass in the bass, chord
 /// tones above it, no voice crossing, upper voices within an octave of each other, and
-/// a keyboard's right hand within its span. Chord tones may be left out or doubled
+/// a keyboard hand within its span. Chord tones may be left out or doubled
 /// ([`chord_cost`] says how much that costs).
 pub fn candidates(chord: &ChordContext, ranges: &Ranges) -> Vec<Voicing> {
+    let n = ranges.voices.len();
+    if n == 0 {
+        return Vec::new();
+    }
     let tones: Vec<PitchName> = chord.symbol.tones().iter().map(|(t, _)| *t).collect();
-    let mut out = Vec::new();
-    for bass in placements(chord.bass(), ranges.voices[0]) {
-        let options: Vec<Vec<SpelledPitch>> = (1..VOICES)
-            .map(|v| {
-                tones
+    let options: Vec<Vec<SpelledPitch>> = (0..n)
+        .map(|v| {
+            let mut o: Vec<SpelledPitch> = tones
+                .iter()
+                .flat_map(|t| placements(*t, ranges.voices[v]))
+                .collect();
+            o.sort_by_key(|p| p.midi());
+            o
+        })
+        .collect();
+    let hands_ok = |cur: &[SpelledPitch]| {
+        ranges.hands.iter().all(|(vs, span)| {
+            let placed: Vec<i32> = vs
+                .iter()
+                .filter(|v| **v < cur.len())
+                .map(|v| cur[*v].midi())
+                .collect();
+            match (placed.iter().min(), placed.iter().max()) {
+                (Some(lo), Some(hi)) => hi - lo <= *span,
+                _ => true,
+            }
+        })
+    };
+    // Voices in one hand are written as one chord, so they may not share a pitch.
+    let shared: Vec<bool> = (0..n)
+        .map(|v| {
+            v > 0
+                && ranges
+                    .hands
                     .iter()
-                    .flat_map(|t| placements(*t, ranges.voices[v]))
-                    .collect()
-            })
-            .collect();
-        for &t in &options[0] {
-            if t.midi() < bass.midi() {
+                    .any(|(vs, _)| vs.contains(&v) && vs.contains(&(v - 1)))
+        })
+        .collect();
+    fn walk(
+        v: usize,
+        cur: &mut Vec<SpelledPitch>,
+        options: &[Vec<SpelledPitch>],
+        shared: &[bool],
+        hands_ok: &dyn Fn(&[SpelledPitch]) -> bool,
+        out: &mut Vec<Voicing>,
+    ) {
+        if out.len() >= MAX_CANDIDATES {
+            return;
+        }
+        if v == options.len() {
+            out.push(Voicing {
+                pitches: cur.clone(),
+            });
+            return;
+        }
+        let prev = cur[v - 1].midi();
+        for &p in &options[v] {
+            let m = p.midi();
+            if m < prev || (shared[v] && m == prev) {
                 continue;
             }
-            for &a in &options[1] {
-                if a.midi() < t.midi() || a.midi() - t.midi() > 12 {
-                    continue;
-                }
-                for &s in &options[2] {
-                    if s.midi() < a.midi() || s.midi() - a.midi() > 12 {
-                        continue;
-                    }
-                    if ranges.hand.is_some_and(|h| s.midi() - t.midi() > h) {
-                        continue;
-                    }
-                    out.push(Voicing {
-                        pitches: [bass, t, a, s],
-                    });
-                }
+            if v >= 2 && m - prev > 12 {
+                break;
             }
+            cur.push(p);
+            if hands_ok(cur) {
+                walk(v + 1, cur, options, shared, hands_ok, out);
+            }
+            cur.pop();
         }
+    }
+    let mut out = Vec::new();
+    for bass in placements(chord.bass(), ranges.voices[0]) {
+        let mut cur = vec![bass];
+        walk(1, &mut cur, &options, &shared, &hands_ok, &mut out);
     }
     out
 }
 
-/// What a voicing costs on its own: tones left out, doublings, and distance from the
-/// middle of the ranges, unisons, and a tenor far above the bass.
+/// What a voicing costs on its own: tones left out (counting the fixed notes),
+/// doublings, distance from the middle of the ranges, unisons, a wide gap above the
+/// bass, and voices above the melody.
 pub fn chord_cost(v: &Voicing, chord: &ChordContext, ranges: &Ranges, w: &Weights) -> f64 {
-    let names = v.pitches.map(PitchName::of);
+    let mut names: Vec<PitchName> = v.pitches.iter().map(|p| PitchName::of(*p)).collect();
+    names.extend(chord.fixed.iter().map(|f| PitchName::of(f.pitch)));
     let mut cost = 0.0;
     for (t, required) in chord.symbol.tones() {
         if !names.contains(&t) {
@@ -286,13 +379,33 @@ pub fn chord_cost(v: &Voicing, chord: &ChordContext, ranges: &Ranges, w: &Weight
     let (lo, hi) = ranges.voices[0];
     cost += w.bass_center * (2 * midi[0] - lo - hi).abs() as f64 / 2.0;
     cost += w.unison * midi.windows(2).filter(|p| p[0] == p[1]).count() as f64;
-    cost += w.wide_bass * (midi[1] - midi[0] - 19).max(0) as f64;
+    if midi.len() >= 2 {
+        cost += w.wide_bass * (midi[1] - midi[0] - 19).max(0) as f64;
+    }
+    if let Some(m) = chord.melody() {
+        let top = m.pitch.midi();
+        cost += w.above_melody * midi.iter().filter(|p| **p > top).count() as f64;
+        cost += w.unison * midi.iter().filter(|p| **p == top).count() as f64;
+    }
     cost
 }
 
+/// Parallel fifths and octaves between two lines moving from (a, b) to (c, d).
+fn parallels(a: i32, b: i32, c: i32, d: i32, w: &Weights) -> f64 {
+    if a == c || b == d {
+        return 0.0;
+    }
+    let (before, after) = ((b - a).rem_euclid(12), (d - c).rem_euclid(12));
+    match (before, after) {
+        (7, 7) => w.parallel_fifths,
+        (0, 0) => w.parallel_octaves,
+        _ => 0.0,
+    }
+}
+
 /// What moving from one voicing to the next costs: how far the voices move, parallel
-/// and direct fifths and octaves, overlapping voices, and tendency tones that do not
-/// resolve.
+/// and direct fifths and octaves (with the melody too), overlapping voices, and
+/// tendency tones that do not resolve.
 pub fn motion_cost(
     a: &Voicing,
     from: &ChordContext,
@@ -301,49 +414,61 @@ pub fn motion_cost(
     w: &Weights,
 ) -> f64 {
     let (x, y) = (a.midi(), b.midi());
+    let n = x.len().min(y.len());
+    if n == 0 {
+        return 0.0;
+    }
     let mut cost = w.bass_motion * (y[0] - x[0]).abs() as f64;
-    for v in 1..VOICES {
+    for v in 1..n {
         let d = (y[v] - x[v]).abs();
         cost += w.motion * d as f64 + w.leap * (d - 4).max(0) as f64;
     }
-    for lo in 0..VOICES {
-        for hi in lo + 1..VOICES {
-            if x[lo] == y[lo] || x[hi] == y[hi] {
-                continue;
-            }
-            let (before, after) = (
-                (x[hi] - x[lo]).rem_euclid(12),
-                (y[hi] - y[lo]).rem_euclid(12),
-            );
-            if before == after && before == 7 {
-                cost += w.parallel_fifths;
-            }
-            if before == after && before == 0 {
-                cost += w.parallel_octaves;
-            }
+    for lo in 0..n {
+        for hi in lo + 1..n {
+            cost += parallels(x[lo], x[hi], y[lo], y[hi], w);
         }
     }
-    let (bass, sop) = (y[0] - x[0], y[3] - x[3]);
-    let outer = (y[3] - y[0]).rem_euclid(12);
-    if bass.signum() == sop.signum() && bass != 0 && sop.abs() > 2 && (outer == 0 || outer == 7) {
-        cost += w.direct;
+    // Against each fixed line sounding at both chords.
+    for f in &from.fixed {
+        let Some(g) = to.fixed.iter().find(|g| g.line == f.line) else {
+            continue;
+        };
+        let (p, q) = (f.pitch.midi(), g.pitch.midi());
+        for v in 0..n {
+            cost += parallels(x[v].min(p), x[v].max(p), y[v].min(q), y[v].max(q), w);
+        }
     }
-    for v in 0..VOICES - 1 {
+    // The outer voices: the bass, and the melody when there is one, else the top voice.
+    let (top_from, top_to, top_is_ours) = match (from.melody(), to.melody()) {
+        (Some(f), Some(g)) if f.line == g.line => (f.pitch.midi(), g.pitch.midi(), false),
+        _ => (x[n - 1], y[n - 1], true),
+    };
+    if n >= 2 || !top_is_ours {
+        let (bass, sop) = (y[0] - x[0], top_to - top_from);
+        let outer = (top_to - y[0]).rem_euclid(12);
+        if bass.signum() == sop.signum() && bass != 0 && sop.abs() > 2 && (outer == 0 || outer == 7)
+        {
+            cost += w.direct;
+        }
+    }
+    for v in 0..n - 1 {
         if y[v] > x[v + 1] || y[v + 1] < x[v] {
             cost += w.overlap;
         }
     }
     let root_moves = from.symbol.root != to.symbol.root;
-    for v in 0..VOICES {
+    for v in 0..n {
         let name = PitchName::of(a.pitches[v]);
         if root_moves && from.role(name) == Some(6) && !matches!(x[v] - y[v], 1 | 2) {
             cost += w.seventh;
         }
     }
-    if from.is_dominant()
+    // The leading tone is ours to resolve only when our top voice is the top.
+    if top_is_ours
+        && from.is_dominant()
         && root_moves
-        && from.leading_tone() == Some(PitchName::of(a.pitches[3]))
-        && y[3] - x[3] != 1
+        && from.leading_tone() == Some(PitchName::of(a.pitches[n - 1]))
+        && y[n - 1] - x[n - 1] != 1
     {
         cost += w.leading_tone;
     }
@@ -410,26 +535,24 @@ pub fn voice_chords(chords: &[ChordContext], ranges: &Ranges, w: &Weights) -> Ve
             .min_by(|p, q| best[*p].total_cmp(&best[*q]))
             .expect("never empty");
         for step in (0..back.len()).rev() {
-            out[start + step] = Some(lists[start + step][k].0);
+            out[start + step] = Some(lists[start + step][k].0.clone());
             k = back[step][k];
         }
     }
     out
 }
 
-/// Which voices go to which staves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Texture {
-    /// A piano: tenor, alto and soprano as chords in the upper staff, the bass in the
-    /// lower.
-    Keyboard { upper: StaffId, lower: StaffId },
-    /// Two staves of two voices: soprano and alto above, tenor and bass below.
-    Chorale { upper: StaffId, lower: StaffId },
-    /// One staff for each voice, soprano first.
-    Parts([StaffId; VOICES]),
+/// Which voices go to which staves, and their ranges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Texture {
+    pub lines: Vec<Line>,
+    pub ranges: Ranges,
+    /// In words, for people and prompts: "four voices: Piano (three voices above the
+    /// bass)".
+    pub description: String,
 }
 
-/// One voice of one staff, and the voices (bass 0 to soprano 3) it holds.
+/// One voice of one staff, and the voices (bass 0 upward) it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub staff: StaffId,
@@ -437,61 +560,213 @@ pub struct Line {
     pub voices: Vec<usize>,
 }
 
+fn line(staff: StaffId, voice: u8, voices: &[usize]) -> Line {
+    Line {
+        staff,
+        voice,
+        voices: voices.to_vec(),
+    }
+}
+
+/// A keyboard or two-staff part's share of an ensemble, before the voices are
+/// numbered: its voices low to high with ranges, which staff and staff voice each
+/// goes to, and which go in one hand.
+struct Group {
+    name: String,
+    voices: Vec<((i32, i32), StaffId, u8)>,
+    hand: Option<(Vec<usize>, i32)>,
+    words: String,
+}
+
 impl Texture {
-    pub fn lines(&self) -> Vec<Line> {
-        let line = |staff, voice, voices: &[usize]| Line {
-            staff,
-            voice,
-            voices: voices.to_vec(),
-        };
-        match *self {
-            Texture::Keyboard { upper, lower } => {
-                vec![line(upper, 1, &[1, 2, 3]), line(lower, 1, &[0])]
-            }
-            Texture::Chorale { upper, lower } => vec![
+    /// A piano: tenor, alto and soprano as chords in the upper staff, the bass in the
+    /// lower.
+    pub fn keyboard(upper: StaffId, lower: StaffId) -> Texture {
+        Texture {
+            lines: vec![line(upper, 1, &[1, 2, 3]), line(lower, 1, &[0])],
+            ranges: Ranges::keyboard(),
+            description: "four voices: three above the bass".into(),
+        }
+    }
+
+    /// Two staves of two voices: soprano and alto above, tenor and bass below.
+    pub fn chorale(upper: StaffId, lower: StaffId) -> Texture {
+        Texture {
+            lines: vec![
                 line(upper, 1, &[3]),
                 line(upper, 2, &[2]),
                 line(lower, 1, &[1]),
                 line(lower, 2, &[0]),
             ],
-            Texture::Parts(s) => (0..VOICES).map(|i| line(s[i], 1, &[3 - i])).collect(),
+            ranges: Ranges::chorale(),
+            description: "four voices, two a staff".into(),
         }
     }
 
-    /// The texture for some parts: one part with two staves (two voices a staff when
-    /// `chorale`, else a keyboard), or four one-staff parts, soprano first.
+    /// One staff for each voice, soprano first, in choir ranges.
+    pub fn parts(staves: [StaffId; VOICES]) -> Texture {
+        Texture {
+            lines: (0..VOICES).map(|i| line(staves[i], 1, &[3 - i])).collect(),
+            ranges: Ranges::chorale(),
+            description: "four voices, one a part".into(),
+        }
+    }
+
+    /// The texture for some parts, in any number: a part with two staves (or a
+    /// keyboard instrument) takes four voices, as a keyboard or (`chorale`) two a
+    /// staff; any other part takes one voice in its instrument's comfortable range.
+    /// Voices are ordered low to high by the middle of their ranges; parts given
+    /// highest first keep that order where ranges tie. At most [`MAX_VOICES`].
     pub fn for_parts(score: &Score, parts: &[PartId], chorale: bool) -> Result<Texture, String> {
-        let staves: Vec<Vec<StaffId>> = parts
-            .iter()
-            .map(|p| {
-                score
-                    .part(*p)
-                    .map(|p| p.staves.iter().copied().collect())
-                    .unwrap_or_default()
-            })
-            .collect();
-        match staves.as_slice() {
-            [s] if s.len() == 2 => {
-                let (upper, lower) = (s[0], s[1]);
-                Ok(if chorale {
-                    Texture::Chorale { upper, lower }
-                } else {
-                    Texture::Keyboard { upper, lower }
-                })
+        if parts.is_empty() {
+            return Err("name the parts to voice into".into());
+        }
+        let mut groups: Vec<Group> = Vec::new();
+        for (i, id) in parts.iter().enumerate() {
+            let part = score.part(*id).ok_or("no such part")?;
+            if parts[..i].contains(id) {
+                return Err(format!("{} is named twice", part.name));
             }
-            [a, b, c, d] if [a, b, c, d].iter().all(|s| s.len() == 1) => {
-                Ok(Texture::Parts([a[0], b[0], c[0], d[0]]))
-            }
-            _ => {
-                Err("name one part with two staves, or four one-staff parts (soprano first)".into())
+            let staves: Vec<StaffId> = part.staves.iter().copied().collect();
+            let range = crate::instrument::of_part(part);
+            match staves.as_slice() {
+                [upper, lower] => {
+                    let r = if chorale {
+                        Ranges::chorale()
+                    } else {
+                        Ranges::keyboard()
+                    };
+                    let places: [(StaffId, u8); 4] = if chorale {
+                        [(*lower, 2), (*lower, 1), (*upper, 2), (*upper, 1)]
+                    } else {
+                        [(*lower, 1), (*upper, 1), (*upper, 1), (*upper, 1)]
+                    };
+                    groups.push(Group {
+                        name: part.name.clone(),
+                        voices: (0..4)
+                            .map(|v| (r.voices[v], places[v].0, places[v].1))
+                            .collect(),
+                        hand: (!chorale).then(|| (vec![1, 2, 3], 12)),
+                        words: if chorale {
+                            format!("{} (two voices a staff)", part.name)
+                        } else {
+                            format!("{} (three voices above the bass)", part.name)
+                        },
+                    });
+                }
+                [staff] => {
+                    let clef = score.staff(*staff).map(|s| s.clef);
+                    let comfortable = match range {
+                        Some(r) => r.comfortable,
+                        None => match clef {
+                            Some(Clef::Bass) => (40, 64),
+                            Some(Clef::Tenor) | Some(Clef::Treble8vb) => (45, 69),
+                            Some(Clef::Alto) => (48, 74),
+                            Some(Clef::Percussion) => {
+                                return Err(format!("{} is a percussion part", part.name));
+                            }
+                            _ => (55, 81),
+                        },
+                    };
+                    groups.push(Group {
+                        name: part.name.clone(),
+                        voices: vec![(comfortable, *staff, 1)],
+                        hand: None,
+                        words: part.name.clone(),
+                    });
+                }
+                _ => {
+                    return Err(format!(
+                        "{} has {} staves; Playford voices into parts with one or two",
+                        part.name,
+                        staves.len()
+                    ));
+                }
             }
         }
+        // The classic four one-staff parts, soprano first, with no known ranges: a
+        // choir.
+        let known = parts
+            .iter()
+            .any(|p| crate::instrument::of(score, *p).is_some());
+        if groups.len() == VOICES && groups.iter().all(|g| g.voices.len() == 1) && !known {
+            let staves: Vec<StaffId> = groups.iter().map(|g| g.voices[0].1).collect();
+            let mut t = Texture::parts([staves[0], staves[1], staves[2], staves[3]]);
+            t.description = format!(
+                "four voices, one a part: {}",
+                groups
+                    .iter()
+                    .map(|g| g.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            return Ok(t);
+        }
+        let total: usize = groups.iter().map(|g| g.voices.len()).sum();
+        if total > MAX_VOICES {
+            return Err(format!(
+                "that is {total} voices; Playford voices at most {MAX_VOICES} at once"
+            ));
+        }
+        // Every voice, with its group and place in the group; low to high.
+        let mut all: Vec<(usize, usize)> = Vec::new();
+        for (g, group) in groups.iter().enumerate() {
+            for v in 0..group.voices.len() {
+                all.push((g, v));
+            }
+        }
+        let middle = |(g, v): (usize, usize)| {
+            let (lo, hi) = groups[g].voices[v].0;
+            lo + hi
+        };
+        // Parts are given highest first, so a tie keeps the later part lower.
+        all.sort_by_key(|&(g, v)| (middle((g, v)), std::cmp::Reverse(g), v));
+        let index_of = |g: usize, v: usize| all.iter().position(|x| *x == (g, v)).expect("listed");
+        let mut lines: Vec<Line> = Vec::new();
+        let mut hands = Vec::new();
+        for (g, group) in groups.iter().enumerate() {
+            for (v, (_, staff, voice)) in group.voices.iter().enumerate() {
+                let i = index_of(g, v);
+                match lines
+                    .iter_mut()
+                    .find(|l| l.staff == *staff && l.voice == *voice)
+                {
+                    Some(l) => l.voices.push(i),
+                    None => lines.push(line(*staff, *voice, &[i])),
+                }
+            }
+            if let Some((vs, span)) = &group.hand {
+                hands.push((vs.iter().map(|v| index_of(g, *v)).collect(), *span));
+            }
+        }
+        let ranges = Ranges {
+            voices: all.iter().map(|&(g, v)| groups[g].voices[v].0).collect(),
+            hands,
+        };
+        let description = format!(
+            "{total} voice{}: {}",
+            if total == 1 { "" } else { "s" },
+            groups
+                .iter()
+                .map(|g| g.words.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        Ok(Texture {
+            lines,
+            ranges,
+            description,
+        })
+    }
+
+    pub fn lines(&self) -> Vec<Line> {
+        self.lines.clone()
     }
 
     /// The staves it writes, each once.
     pub fn staves(&self) -> Vec<StaffId> {
         let mut out: Vec<StaffId> = Vec::new();
-        for l in self.lines() {
+        for l in &self.lines {
             if !out.contains(&l.staff) {
                 out.push(l.staff);
             }
@@ -500,15 +775,12 @@ impl Texture {
     }
 
     pub fn ranges(&self) -> Ranges {
-        match self {
-            Texture::Keyboard { .. } => Ranges::KEYBOARD,
-            _ => Ranges::CHORALE,
-        }
+        self.ranges.clone()
     }
 }
 
 /// A voicing held from `start` to `end`, in whole notes from the start of the score.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Held {
     pub start: Fraction,
     pub end: Fraction,
@@ -614,6 +886,10 @@ pub struct VoiceOptions {
     pub bars: Option<Range<usize>>,
     pub texture: Texture,
     pub weights: Weights,
+    /// Staves whose music the voices are written around (a melody): their notes
+    /// count toward each chord, and motion against them is scored. By default every
+    /// staff outside the texture with notes in these bars.
+    pub around: Option<Vec<StaffId>>,
 }
 
 /// A span the voicer left as rests, and why.
@@ -724,18 +1000,71 @@ pub fn voice(score: &Score, opts: &VoiceOptions) -> Result<Voiced, String> {
                 mode: k.mode,
             })
             .unwrap_or_else(|| Key::of_signature(score.key_signature_at(si)));
-        spans.push((
-            start,
-            end,
-            ChordContext {
-                symbol,
-                key: Some(key),
-            },
-        ));
+        spans.push((start, end, ChordContext::new(symbol, Some(key))));
     }
 
+    // The music the voices go around, and the notes of it each chord starts against.
+    let slices = crate::slice::slices_in(score, &bars, range.clone());
+    let written = opts.texture.staves();
+    let around: Vec<StaffId> = match &opts.around {
+        Some(a) => a.iter().copied().filter(|s| !written.contains(s)).collect(),
+        None => {
+            let mut a: Vec<StaffId> = Vec::new();
+            for sl in &slices {
+                for n in &sl.notes {
+                    if !written.contains(&n.staff) && !a.contains(&n.staff) {
+                        a.push(n.staff);
+                    }
+                }
+            }
+            a
+        }
+    };
     let ranges = opts.texture.ranges();
-    let chords: Vec<ChordContext> = spans.iter().map(|(_, _, c)| *c).collect();
+    // A fixed line is a melody to stay under when it sits above the middle of the
+    // texture: a flute over a wind quintet's other four is; a cello tune inside a
+    // piano accompaniment is not.
+    let middle = if ranges.voices.is_empty() {
+        60
+    } else {
+        ranges.voices.iter().map(|(lo, hi)| lo + hi).sum::<i32>() / (2 * ranges.voices.len() as i32)
+    };
+    let above: Vec<bool> = around
+        .iter()
+        .map(|staff| {
+            let mut m: Vec<i32> = slices
+                .iter()
+                .flat_map(|sl| sl.notes.iter())
+                .filter(|n| n.staff == *staff)
+                .map(|n| n.pitch.midi())
+                .collect();
+            m.sort_unstable();
+            m.get(m.len() / 2).is_some_and(|mid| *mid > middle)
+        })
+        .collect();
+    for (start, _, chord) in &mut spans {
+        let Some(sl) = slices
+            .iter()
+            .find(|sl| sl.start <= *start && *start < sl.end)
+        else {
+            continue;
+        };
+        for (line, staff) in around.iter().enumerate() {
+            if let Some(n) = sl
+                .notes
+                .iter()
+                .filter(|n| n.staff == *staff)
+                .max_by_key(|n| n.pitch.midi())
+            {
+                chord.fixed.push(FixedNote {
+                    line,
+                    pitch: n.pitch,
+                    above: above[line],
+                });
+            }
+        }
+    }
+    let chords: Vec<ChordContext> = spans.iter().map(|(_, _, c)| c.clone()).collect();
     let voiced = voice_chords(&chords, &ranges, &opts.weights);
     let mut held = Vec::new();
     for ((start, end, chord), v) in spans.iter().zip(&voiced) {
@@ -743,7 +1072,7 @@ pub fn voice(score: &Score, opts: &VoiceOptions) -> Result<Voiced, String> {
             Some(voicing) => held.push(Held {
                 start: *start,
                 end: *end,
-                voicing: *voicing,
+                voicing: voicing.clone(),
             }),
             None => skipped.push(Skipped {
                 bar: score.measure_number(bars.starts.partition_point(|s| s <= start) - 1),
@@ -758,7 +1087,7 @@ pub fn voice(score: &Score, opts: &VoiceOptions) -> Result<Voiced, String> {
             label: "Voice the harmony".into(),
             commands,
         },
-        voicings: held.iter().map(|h| h.voicing).collect(),
+        voicings: held.iter().map(|h| h.voicing.clone()).collect(),
         skipped,
         moved,
     })
@@ -770,13 +1099,13 @@ mod tests {
 
     fn chord(s: &str, key: &str) -> ChordContext {
         let tonic = ChordSymbol::parse(key).unwrap().root;
-        ChordContext {
-            symbol: ChordSymbol::parse(s).unwrap(),
-            key: Some(Key {
+        ChordContext::new(
+            ChordSymbol::parse(s).unwrap(),
+            Some(Key {
                 tonic,
                 mode: playford_core::Mode::Major,
             }),
-        }
+        )
     }
 
     fn names(v: &Voicing) -> String {
@@ -790,7 +1119,7 @@ mod tests {
     #[test]
     fn candidates_keep_the_bass_and_the_ranges() {
         let c = chord("G7/B", "C");
-        let all = candidates(&c, &Ranges::CHORALE);
+        let all = candidates(&c, &Ranges::chorale());
         assert!(!all.is_empty());
         for v in &all {
             assert_eq!(PitchName::of(v.pitches[0]).to_string(), "B");
@@ -807,7 +1136,7 @@ mod tests {
             .map(|s| chord(s, "C"))
             .collect();
         let w = Weights::default();
-        let v: Vec<Voicing> = voice_chords(&chords, &Ranges::CHORALE, &w)
+        let v: Vec<Voicing> = voice_chords(&chords, &Ranges::chorale(), &w)
             .into_iter()
             .map(Option::unwrap)
             .collect();
@@ -823,11 +1152,36 @@ mod tests {
             );
         }
         for (v, c) in v.iter().zip(&chords) {
-            let have = v.pitches.map(PitchName::of);
+            let have: Vec<PitchName> = v.pitches.iter().map(|p| PitchName::of(*p)).collect();
             for (t, required) in c.symbol.tones() {
                 assert!(!required || have.contains(&t), "{} lacks {t}", names(v));
             }
         }
+    }
+
+    #[test]
+    fn two_voices_under_a_melody_count_its_notes() {
+        // A cello and a viola under a violin that has the third.
+        let ranges = Ranges {
+            voices: vec![(36, 69), (48, 79)],
+            hands: Vec::new(),
+        };
+        let mut c = chord("C", "C");
+        c.fixed.push(FixedNote {
+            line: 0,
+            pitch: SpelledPitch::new(playford_core::Step::E, 0, 5),
+            above: true,
+        });
+        let w = Weights::default();
+        let v = voice_chords(&[c.clone()], &ranges, &w)[0].clone().unwrap();
+        let names: Vec<String> = v
+            .pitches
+            .iter()
+            .map(|p| PitchName::of(*p).to_string())
+            .collect();
+        // Root in the bass; the other voice takes the fifth, not a third the melody has.
+        assert_eq!(names, ["C", "G"], "{}", names.join(" "));
+        assert!(v.pitches.iter().all(|p| p.midi() < 76));
     }
 
     #[test]

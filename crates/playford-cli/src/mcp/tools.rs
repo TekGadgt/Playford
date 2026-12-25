@@ -63,9 +63,11 @@ half rest, `<C4 E4 G4>:2` a chord). The `ptf` topic is the full format.
 - `analyze` gives the key, key regions, the chord at each change and voice-leading
   checks; `write: true` saves its chords into the score as harmony spans.
 - Harmony spans are written in PTF harmony lines: `harmony 1-2: | C=I:2 G7=V7:2 | C:1 |`.
-- `voice` realizes the harmony spans as notes: in a two-staff part (piano chords over
-  a bass, or `style: \"chorale\"` for two voices a staff), or in four one-staff parts,
-  soprano first. It replaces what those staves held in those bars.
+- `voice` realizes the harmony spans as notes in any parts, up to eight voices: a
+  two-staff part takes four (piano chords over a bass, or `style: \"chorale\"` for two
+  voices a staff), any other part one, in its instrument's range, highest part
+  first. Voices go under and around music in the other parts (a melody). It
+  replaces what those staves held in those bars.
 
 ## Things that are easy to get wrong
 - Every bar must add up to its time signature exactly; tuplets are written
@@ -88,7 +90,7 @@ const AI_WORKFLOW: &str = "
   server runs) about the score; `ai_run` runs one. `ask` answers a question; `harmony`
   proposes an analyst's harmony layer (chords, numerals, cadences, reasons);
   `harmonize` writes a progression for a melody or bass and voices it into a piano or
-  four parts (args `into`, `texture`, `voice`, `replace`, `style`). Calls are
+  any ensemble (args `into`, `texture`, `voice`, `replace`, `style`). Calls are
   logged on that machine, cost the person running the server money, and are kept to a
   token budget. A feature that proposes a change opens it as a preview unless
   `apply: true`.
@@ -613,7 +615,8 @@ enum Style {
 struct VoiceArgs {
     /// The score file (.ptf).
     path: String,
-    /// One part with two staves, or four one-staff parts, soprano first.
+    /// The parts to voice into, highest first: two-staff parts take four voices,
+    /// others one, up to eight in all.
     parts: Vec<String>,
     /// For a two-staff part.
     #[serde(default)]
@@ -1121,7 +1124,7 @@ fn tools() -> Vec<Tool> {
         tool!("analyze", "Analyze", AnalyzeArgs, analyze, read_only: false, destructive: false,
             "The key and key regions, the chord at each change (symbol and Roman numeral), and voice-leading and range checks. write: true saves the chords as harmony spans."),
         tool!("voice", "Voice harmony", VoiceArgs, voice, read_only: false, destructive: false,
-            "Realize the score's harmony spans as notes in four voices: a piano part (chords over a bass, or chorale style) or four one-staff parts. Replaces what those staves held in those bars."),
+            "Realize the score's harmony spans as notes in any parts, up to eight voices: a two-staff part takes four (chords over a bass, or chorale style), others one in their instrument's range, under and around a melody in other parts. Replaces what those staves held in those bars."),
         tool!("export", "Export", ExportArgs, export, read_only: false, destructive: true,
             "Write the score as MusicXML (for other notation programs) or as a MIDI file."),
         tool!("ai_features", "AI features", NoArgs, ai_features, read_only: true, destructive: false,

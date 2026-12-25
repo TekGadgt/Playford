@@ -167,9 +167,7 @@ pub struct VoicePlan {
     pub notes: Vec<String>,
 }
 
-/// Plans voicing the harmony into the named parts: one part with two staves
-/// (`chorale` for two voices a staff, else a keyboard texture), or four one-staff
-/// parts, soprano first.
+/// Plans voicing the harmony into the named parts (see `Texture::for_parts`).
 pub fn plan_voice(
     score: &Score,
     parts: &[String],
@@ -181,8 +179,9 @@ pub fn plan_voice(
     let texture = Texture::for_parts(score, &ids, chorale).map_err(Failure)?;
     let opts = playford_theory::VoiceOptions {
         bars: range.clone(),
-        texture,
+        texture: texture.clone(),
         weights: playford_theory::Weights::following(&rules),
+        around: None,
     };
     let voiced = playford_theory::voice(score, &opts).map_err(|e| Failure(report::safe(&e)))?;
     let mut notes: Vec<String> = voiced

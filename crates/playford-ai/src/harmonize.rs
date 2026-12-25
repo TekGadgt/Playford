@@ -125,21 +125,26 @@ fn target(score: &Score, args: &Value, range: &Range<usize>) -> Result<Target, A
             .split(',')
             .map(|n| part_named(score, n))
             .collect::<Result<_, _>>()?,
+        // One empty piano (or other two-staff part) is the accompaniment; otherwise
+        // every part with nothing in these bars joins in.
         None => {
-            let empty: Vec<PartId> = score
+            let empty: Vec<&playford_core::Part> = score
                 .parts()
-                .filter(|p| {
-                    p.staves.len() == 2 && p.staves.iter().all(|s| !has_notes(score, *s, range))
-                })
+                .filter(|p| p.staves.iter().all(|s| !has_notes(score, *s, range)))
+                .collect();
+            let two: Vec<PartId> = empty
+                .iter()
+                .filter(|p| p.staves.len() == 2)
                 .map(|p| p.id)
                 .collect();
-            match empty.as_slice() {
-                [p] => vec![*p],
-                _ => {
+            match (two.as_slice(), empty.len()) {
+                ([p], _) => vec![*p],
+                (_, 0) => {
                     return Err(AiError::Invalid(
-                        "say which part to write the harmony into: into=\"Piano\" (a part with two staves) or four one-staff parts, soprano first (into=\"S,A,T,B\")".into(),
+                        "every part has notes in these bars; say which to write the harmony into, with replace=true: into=\"Piano\", or several parts, highest first (into=\"Oboe, Clarinet, Horn, Bassoon\")".into(),
                     ));
                 }
+                _ => empty.iter().map(|p| p.id).collect(),
             }
         }
     };
@@ -280,7 +285,8 @@ fn build(
         scratch.score(),
         &VoiceOptions {
             bars: Some(range.clone()),
-            texture: target.texture,
+            texture: target.texture.clone(),
+            around: None,
             weights: Weights::following(&Rules::all()),
         },
     )?;
@@ -410,7 +416,8 @@ impl Feature for Harmonize {
                 &score,
                 &VoiceOptions {
                     bars: Some(range.clone()),
-                    texture: t.texture,
+                    texture: t.texture.clone(),
+                    around: None,
                     weights: Weights::following(&Rules::all()),
                 },
             )
@@ -424,14 +431,8 @@ impl Feature for Harmonize {
         }
         let realized = match &target {
             Some(t) => format!(
-                "Playford's voicer will realize your chords as four-part harmony in {} ({}), held for each chord, so choose chords, not voicings; a slash bass (G7/B) sets the bass note. Whatever {} holds in these bars now is replaced.",
-                t.names,
-                match t.texture {
-                    Texture::Keyboard { .. } => "three voices above the bass",
-                    Texture::Chorale { .. } => "two voices a staff",
-                    Texture::Parts(_) => "a voice a part",
-                },
-                t.names
+                "Playford's voicer will realize your chords in {} ({}), each chord held for its span, under and around the music already there, so choose chords, not voicings; a slash bass (G7/B) sets the bass note. With fewer than four voices, the fifth is what gets left out, so make sure the chord still reads. Whatever {} holds in these bars now is replaced.",
+                t.names, t.texture.description, t.names
             ),
             None => "Your chords become chord symbols in the score.".into(),
         };
@@ -460,7 +461,11 @@ impl Feature for Harmonize {
             build(&score, range, target.as_ref(), &answer).map_err(AiError::Unusable)?;
         let mut text = report(&answer, None);
         if let Some(t) = &target {
-            let _ = write!(text, "\nVoiced in four parts into {}.", t.names);
+            let _ = write!(
+                text,
+                "\nVoiced into {} ({}).",
+                t.names, t.texture.description
+            );
             if issues.is_empty() {
                 text.push_str(" The voice-leading checks found nothing.\n");
             } else {
@@ -548,9 +553,9 @@ pno.2 1-4: | R | R | R | R |
         assert_eq!(requests.len(), 1);
         let sent = serde_json::to_string(&requests[0]).unwrap();
         assert!(sent.contains("bar 2 beat 3: B4"), "{sent}");
-        assert!(sent.contains("four-part harmony in Piano"), "{sent}");
+        assert!(sent.contains("realize your chords in Piano"), "{sent}");
         assert!(
-            out.text.contains("Voiced in four parts into Piano."),
+            out.text.contains("Voiced into Piano (4 voices"),
             "{}",
             out.text
         );
@@ -561,6 +566,62 @@ pno.2 1-4: | R | R | R | R |
         let piano = s.parts().find(|p| p.name == "Piano").unwrap();
         let range = 0..s.measure_count();
         assert!(piano.staves.iter().all(|st| has_notes(s, *st, &range)));
+    }
+
+    #[test]
+    fn a_quintet_harmonizes_its_melody_in_the_other_four() {
+        let quintet = r#"ptf 1
+part fl "Flute"
+part ob "Oboe"
+part cl "Clarinet"
+part hn "Horn"
+part bn "Bassoon" clefs bass
+global 1-4: | time 4/4 key C major | | | |
+fl 1-4: | E5:2 C5:2 | D5:2 B4:2 | C5:2 E5:2 | C5:1 |
+ob 1-4: | R | R | R | R |
+cl 1-4: | R | R | R | R |
+hn 1-4: | R | R | R | R |
+bn 1-4: | R | R | R | R |
+"#;
+        let doc = playford_io::ptf::load(quintet).unwrap();
+        let (out, requests) = run(doc.score(), json!({}), &[&good()]);
+        let out = out.unwrap();
+        let sent = serde_json::to_string(&requests[0]).unwrap();
+        assert!(
+            sent.contains("realize your chords in Oboe, Clarinet, Horn, Bassoon"),
+            "{sent}"
+        );
+        let mut d = Document::scratch(doc.score(), 0);
+        d.apply(&out.transaction.unwrap()).unwrap();
+        let s = d.score();
+        let range = 0..s.measure_count();
+        let notes_of = |name: &str| -> Vec<i32> {
+            let p = s.parts().find(|p| p.name == name).unwrap();
+            let staff = p.staves[0];
+            let a = playford_theory::analyze(s, &playford_theory::Options::default());
+            a.slices
+                .iter()
+                .flat_map(|sl| sl.notes.iter())
+                .filter(|n| n.staff == staff)
+                .map(|n| n.pitch.midi())
+                .collect()
+        };
+        for name in ["Oboe", "Clarinet", "Horn", "Bassoon"] {
+            let p = s.parts().find(|p| p.name == name).unwrap();
+            assert!(has_notes(s, p.staves[0], &range), "{name} is empty");
+            let r = playford_theory::instrument::of_part(p).unwrap().comfortable;
+            for m in notes_of(name) {
+                assert!(r.0 <= m && m <= r.1, "{name} plays {m}, outside {r:?}");
+            }
+        }
+        // The bassoon has the bass, and nothing goes above the flute's melody.
+        let flute = notes_of("Flute");
+        let top = *flute.iter().min().unwrap();
+        for name in ["Oboe", "Clarinet", "Horn"] {
+            for m in notes_of(name) {
+                assert!(m <= top + 7, "{name} plays {m} well above the melody");
+            }
+        }
     }
 
     #[test]

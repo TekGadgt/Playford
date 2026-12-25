@@ -482,7 +482,7 @@ fn a_melody_is_harmonized_into_a_preview_with_voiced_notes() {
         &["ai", "run", "harmonize", "tune.ptf", "--replay", replay],
     );
     assert!(out.contains("G7  V7 in C major"), "{out}");
-    assert!(out.contains("Voiced in four parts into Piano."), "{out}");
+    assert!(out.contains("Voiced into Piano (4 voices"), "{out}");
     assert!(err.contains("Nothing was saved"), "{err}");
 
     ok(

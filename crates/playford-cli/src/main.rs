@@ -151,13 +151,15 @@ enum Cmd {
         #[arg(long, requires = "write")]
         dry_run: bool,
     },
-    /// Voice the score's harmony spans as notes: in a two-staff part (a piano
-    /// accompaniment, or with --style chorale two voices a staff), or in four parts,
-    /// soprano first. What the voiced staves held in those bars is replaced. The
-    /// voice-leading checks then run on the result.
+    /// Voice the score's harmony spans as notes in any parts (up to eight voices): a
+    /// two-staff part takes four (a piano accompaniment, or with --style chorale two
+    /// voices a staff), any other part one, in its instrument's range. Voices go
+    /// under and around music in the other parts (a melody). What the voiced staves
+    /// held in those bars is replaced. The voice-leading checks then run on the
+    /// result.
     Voice {
         path: String,
-        /// The part to voice into (a two-staff part), or four parts, soprano first.
+        /// A part to voice into; repeat for several, highest first.
         #[arg(long = "part", value_name = "NAME", required = true)]
         parts: Vec<String>,
         /// For a two-staff part: keyboard (three voices as chords above the bass) or
