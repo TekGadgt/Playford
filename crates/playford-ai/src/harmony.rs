@@ -45,11 +45,18 @@ pub struct SpanAnswer {
     pub function: Option<HarmonicFunction>,
     #[serde(default)]
     pub cadence: Option<Cadence>,
-    pub confidence: u8,
+    /// 0 to 100; analysis gives it, generation does not.
+    #[serde(default)]
+    pub confidence: Option<u8>,
     pub rationale: String,
-    /// The chord is implied: not all its essential tones sound.
+    /// The chord is implied: not all its essential tones sound (analysis).
     #[serde(default)]
     pub implied: bool,
+    /// A note already in the music at the chord's start, or held through most of it,
+    /// is deliberately not a chord tone: a suspension, appoggiatura or pedal
+    /// (generation).
+    #[serde(default)]
+    pub dissonance: bool,
 }
 
 /// The symbol for no harmony.
@@ -113,18 +120,26 @@ home key), and mark cadences on the chord they end on.\n\
 - Playford's engine lists every slice (each change of sounding notes) with candidate \
 readings. It reads one slice at a time and so takes non-chord tones for chords; use it \
 as evidence, not as an authority.\n\n\
-Answer as JSON. Spans are in time order; each lasts until the next starts, and the \
+{}\n\
+- Every essential tone of a chord (root, third, a dissonant fifth, and any seventh or \
+ninth in the symbol) must sound somewhere within its span. If the texture only implies \
+the chord, set implied to true.\n\
+- confidence is 0 to 100. rationale is one short sentence in plain words.",
+        answer_format()
+    )
+}
+
+/// How spans are written, for analysis and generation alike.
+pub(crate) fn answer_format() -> String {
+    format!(
+        "Answer as JSON. Spans are in time order; each lasts until the next starts, and the \
 last until the end of the music given. The first span starts at the first bar given, \
 beat 1. Use the symbol \"{NO_CHORD}\" where no harmony sounds.\n\
 - symbol: a root (A to G, with # or b), then one of: {}; then optionally / and a bass \
 note. Examples: C, F#m7, G7/B, Bbmaj7, Dsus4, Bm7b5, C#dim7.\n\
 - roman: figured-bass inversions (I6, V65, ii43, V42, I64), ° ø + for diminished, \
 half-diminished and augmented, b or # before the numeral for chromatic roots, and \
-X/Y for applied chords.\n\
-- Every essential tone of a chord (root, third, a dissonant fifth, and any seventh or \
-ninth in the symbol) must sound somewhere within its span. If the texture only implies \
-the chord, set implied to true.\n\
-- confidence is 0 to 100. rationale is one short sentence in plain words.",
+X/Y for applied chords.",
         suffixes()
     )
 }
@@ -157,10 +172,76 @@ fn slice_table(a: &Analysis) -> String {
     out
 }
 
-/// Turns an answer into a transaction, or says what is wrong with it.
+/// Turns an analysis into a transaction, or says what is wrong with it.
 pub fn build(score: &Score, range: Range<usize>, a: &Answer) -> Result<Transaction, String> {
+    // What sounds in each span, by pitch class, and which notes.
+    let analysis = playford_theory::analyze(
+        score,
+        &playford_theory::Options {
+            bars: Some(range.clone()),
+            ..Default::default()
+        },
+    );
+    build_with(
+        score,
+        range,
+        a,
+        "Harmonic analysis",
+        |s, chord, from_time, to_time| {
+            let tones = chord.tones();
+            let inside: Vec<_> = analysis
+                .slices
+                .iter()
+                .filter(|sl| sl.start < to_time && sl.start + sl.duration > from_time)
+                .collect();
+            let sounding = |pc: u8| {
+                inside
+                    .iter()
+                    .any(|sl| sl.notes.iter().any(|n| pc_of(n.pitch) == pc))
+            };
+            let missing: Vec<String> = tones
+                .iter()
+                .filter(|(t, required)| *required && !sounding(t.pitch_class()))
+                .map(|(t, _)| t.to_string())
+                .collect();
+            if !missing.is_empty() && !s.implied {
+                return Err(format!(
+                    "{} {} not sound in the span; choose another chord, or set implied to true if the texture implies it",
+                    missing.join(" and "),
+                    if missing.len() == 1 { "does" } else { "do" }
+                ));
+            }
+            if s.implied && tones.iter().all(|(t, _)| !sounding(t.pitch_class())) {
+                return Err("none of its tones sound in the span".into());
+            }
+            let mut notes: Vec<NoteId> = Vec::new();
+            for sl in &inside {
+                for n in &sl.notes {
+                    if tones.iter().any(|(t, _)| t.pitch_class() == pc_of(n.pitch))
+                        && !notes.contains(&n.note)
+                    {
+                        notes.push(n.note);
+                    }
+                }
+            }
+            Ok(notes)
+        },
+    )
+}
+
+/// Turns an answer into a `replace_harmony` over `range`, or says what is wrong with
+/// it. The places, symbols, numerals and keys are checked here; `check` judges each
+/// chord against the music (from and to are in whole notes from the start of the
+/// score) and gives the notes it explains.
+pub(crate) fn build_with(
+    score: &Score,
+    range: Range<usize>,
+    a: &Answer,
+    label: &str,
+    mut check: impl FnMut(&SpanAnswer, &ChordSymbol, Fraction, Fraction) -> Result<Vec<NoteId>, String>,
+) -> Result<Transaction, String> {
     if range.is_empty() {
-        return Err("there are no bars to analyze".into());
+        return Err("there are no bars to work on".into());
     }
     if a.spans.is_empty() {
         return Err("there are no spans".into());
@@ -211,7 +292,7 @@ pub fn build(score: &Score, range: Range<usize>, a: &Answer) -> Result<Transacti
             if let Err(e) = KeyName::from_str(&s.key) {
                 problems.push(format!("{at}: {e}"));
             }
-            if s.confidence > 100 {
+            if s.confidence.is_some_and(|c| c > 100) {
                 problems.push(format!("{at}: confidence is out of 0 to 100"));
             }
         }
@@ -235,14 +316,6 @@ pub fn build(score: &Score, range: Range<usize>, a: &Answer) -> Result<Transacti
         return Err(problems.join("; "));
     }
 
-    // What sounds in each span, by pitch class, and which notes.
-    let analysis = playford_theory::analyze(
-        score,
-        &playford_theory::Options {
-            bars: Some(range.clone()),
-            ..Default::default()
-        },
-    );
     let end_time = bars.starts[range.end];
     let mut spans = Vec::new();
     for (i, s) in a.spans.iter().enumerate() {
@@ -251,51 +324,19 @@ pub fn build(score: &Score, range: Range<usize>, a: &Answer) -> Result<Transacti
             continue;
         }
         let chord = ChordSymbol::parse(&s.symbol).expect("checked above");
-        let tones = chord.tones();
-        let inside: Vec<_> = analysis
-            .slices
-            .iter()
-            .filter(|sl| sl.start < to_time && sl.start + sl.duration > from_time)
-            .collect();
-        let sounding = |pc: u8| {
-            inside
-                .iter()
-                .any(|sl| sl.notes.iter().any(|n| pc_of(n.pitch) == pc))
-        };
-        let missing: Vec<String> = tones
-            .iter()
-            .filter(|(t, required)| *required && !sounding(t.pitch_class()))
-            .map(|(t, _)| t.to_string())
-            .collect();
-        let at = format!(
-            "span {} (bar {}, beat {}, {})",
-            i + 1,
-            s.bar,
-            s.beat,
-            s.symbol
-        );
-        if !missing.is_empty() && !s.implied {
-            problems.push(format!(
-                "{at}: {} {} not sound in the span; choose another chord, or set implied to true if the texture implies it",
-                missing.join(" and "),
-                if missing.len() == 1 { "does" } else { "do" }
-            ));
-            continue;
-        }
-        if s.implied && tones.iter().all(|(t, _)| !sounding(t.pitch_class())) {
-            problems.push(format!("{at}: none of its tones sound in the span"));
-            continue;
-        }
-        let mut notes: Vec<NoteId> = Vec::new();
-        for sl in &inside {
-            for n in &sl.notes {
-                if tones.iter().any(|(t, _)| t.pitch_class() == pc_of(n.pitch))
-                    && !notes.contains(&n.note)
-                {
-                    notes.push(n.note);
-                }
+        let notes = match check(s, &chord, from_time, to_time) {
+            Ok(n) => n,
+            Err(e) => {
+                problems.push(format!(
+                    "span {} (bar {}, beat {}, {}): {e}",
+                    i + 1,
+                    s.bar,
+                    s.beat,
+                    s.symbol
+                ));
+                continue;
             }
-        }
+        };
         let time_ref = |(index, offset): (usize, Fraction)| TimeRef {
             measure: MeasureRef::Id {
                 id: score.measure_id_at(index).expect("index in range"),
@@ -322,7 +363,7 @@ pub fn build(score: &Score, range: Range<usize>, a: &Answer) -> Result<Transacti
                 key: KeyName::from_str(&s.key).ok(),
                 function: s.function,
                 cadence: s.cadence,
-                confidence: Some(s.confidence),
+                confidence: s.confidence,
                 rationale: Some(s.rationale.trim().to_string()).filter(|r| !r.is_empty()),
                 notes,
             },
@@ -332,7 +373,7 @@ pub fn build(score: &Score, range: Range<usize>, a: &Answer) -> Result<Transacti
         return Err(problems.join("; "));
     }
     let tx = Transaction {
-        label: "Harmonic analysis".into(),
+        label: label.into(),
         commands: vec![Command::ReplaceHarmony {
             from: MeasureRef::Id {
                 id: score.measure_id_at(range.start).expect("index in range"),
@@ -351,11 +392,13 @@ fn pc_of(p: playford_core::SpelledPitch) -> u8 {
     playford_theory::PitchName::of(p).pitch_class()
 }
 
-/// The score with its harmony layer taken out, so the model reads the notes and not
-/// chords someone wrote in before (which would bias it).
-pub fn without_harmony(score: &Score) -> Score {
+/// The score with its harmony layer taken out (in some bars, or all), so the model
+/// reads the notes and not chords someone wrote in before (which would bias it).
+pub fn without_harmony(score: &Score, bars: Option<Range<usize>>) -> Score {
     let count = score.measure_count();
-    let Some(first) = score.measure_id_at(0) else {
+    let bars = bars.unwrap_or(0..count);
+    let bars = bars.start.min(count)..bars.end.min(count);
+    let Some(first) = score.measure_id_at(bars.start).filter(|_| !bars.is_empty()) else {
         return score.clone();
     };
     if score.harmony_spans().is_empty() {
@@ -365,7 +408,7 @@ pub fn without_harmony(score: &Score) -> Score {
         label: String::new(),
         commands: vec![Command::ReplaceHarmony {
             from: MeasureRef::Id { id: first },
-            count: count as u32,
+            count: bars.len() as u32,
             spans: Vec::new(),
         }],
     };
@@ -376,8 +419,9 @@ pub fn without_harmony(score: &Score) -> Score {
     }
 }
 
-/// The answer in words, a chord to a line, with where it differs from the engine.
-fn report(a: &Answer, engine: &Analysis) -> String {
+/// The answer in words, a chord to a line, with where it differs from the engine
+/// when there is one to compare with.
+pub(crate) fn report(a: &Answer, engine: Option<&Analysis>) -> String {
     let mut out = format!(
         "{}\n\nHarmony ({} spans):\n",
         a.summary.trim(),
@@ -392,10 +436,14 @@ fn report(a: &Answer, engine: &Analysis) -> String {
         if let Some(c) = s.cadence {
             let _ = write!(line, ", {} cadence", c.name());
         }
-        let _ = write!(line, "  ({}%) {}", s.confidence, s.rationale.trim());
+        match s.confidence {
+            Some(c) => write!(line, "  ({c}%) {}", s.rationale.trim()),
+            None => write!(line, "  {}", s.rationale.trim()),
+        }
+        .ok();
         if let Some(e) = engine
-            .chords
-            .iter()
+            .into_iter()
+            .flat_map(|e| e.chords.iter())
             .find(|c| c.at.bar == s.bar && c.at.beat == s.beat)
             && e.symbol != s.symbol
             && s.symbol != NO_CHORD
@@ -464,7 +512,7 @@ impl Feature for AnalyzeHarmony {
         let mut user = format!(
             "{}\n\n<slices note=\"each change of sounding notes, with the engine's best readings\">\n{}</slices>\n\n\
              Analyze bars {} to {}.",
-            score_context(&without_harmony(cx.score), cx.bars.clone()),
+            score_context(&without_harmony(cx.score, None), cx.bars.clone()),
             slice_table(&engine),
             cx.score.measure_number(range.start),
             cx.score.measure_number(range.end - 1),
@@ -480,7 +528,7 @@ impl Feature for AnalyzeHarmony {
         })?;
         let tx = build(cx.score, range, &answer).map_err(AiError::Unusable)?;
         Ok(Outcome {
-            text: report(&answer, &engine),
+            text: report(&answer, Some(&engine)),
             transaction: Some(tx),
         })
     }

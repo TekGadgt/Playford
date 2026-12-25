@@ -178,36 +178,7 @@ pub fn plan_voice(
     rules: Rules,
 ) -> Result<VoicePlan, Failure> {
     let ids = crate::part_ids(score, parts)?.unwrap_or_default();
-    let staves: Vec<Vec<StaffId>> = ids
-        .iter()
-        .map(|p| {
-            score
-                .part(*p)
-                .expect("found")
-                .staves
-                .iter()
-                .copied()
-                .collect()
-        })
-        .collect();
-    let texture = match staves.as_slice() {
-        [s] if s.len() == 2 => {
-            let (upper, lower) = (s[0], s[1]);
-            if chorale {
-                Texture::Chorale { upper, lower }
-            } else {
-                Texture::Keyboard { upper, lower }
-            }
-        }
-        [a, b, c, d] if [a, b, c, d].iter().all(|s| s.len() == 1) => {
-            Texture::Parts([a[0], b[0], c[0], d[0]])
-        }
-        _ => {
-            return Err(Failure(
-                "name one part with two staves, or four one-staff parts (soprano first)".into(),
-            ));
-        }
-    };
+    let texture = Texture::for_parts(score, &ids, chorale).map_err(Failure)?;
     let opts = playford_theory::VoiceOptions {
         bars: range.clone(),
         texture,

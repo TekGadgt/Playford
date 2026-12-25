@@ -46,8 +46,31 @@ pub trait Feature {
     fn run(&self, cx: &Context) -> Result<Outcome, AiError>;
 }
 
+/// A yes-or-no argument, given as JSON or as text (`-a voice=false` on the command
+/// line gives text); `None` when absent, an error for anything else.
+pub fn arg_bool(args: &Value, name: &str) -> Result<Option<bool>, AiError> {
+    match &args[name] {
+        Value::Null => Ok(None),
+        Value::Bool(b) => Ok(Some(*b)),
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" | "on" | "1" => Ok(Some(true)),
+            "false" | "no" | "off" | "0" => Ok(Some(false)),
+            _ => Err(AiError::Invalid(format!(
+                "{name} is true or false, not {s:?}"
+            ))),
+        },
+        other => Err(AiError::Invalid(format!(
+            "{name} is true or false, not {other}"
+        ))),
+    }
+}
+
 pub fn registry() -> Vec<Box<dyn Feature>> {
-    vec![Box::new(Ask), Box::new(crate::harmony::AnalyzeHarmony)]
+    vec![
+        Box::new(Ask),
+        Box::new(crate::harmony::AnalyzeHarmony),
+        Box::new(crate::harmonize::Harmonize),
+    ]
 }
 
 pub fn find(id: &str) -> Result<Box<dyn Feature>, AiError> {

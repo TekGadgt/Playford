@@ -1,0 +1,631 @@
+//! Harmonic generation (DESIGN §7.2): the model writes a chord progression for some
+//! bars from the music already there (a melody, a bass, or both), the key and a
+//! style, and Playford's deterministic voicer realizes it as four voices in the
+//! chosen staves.
+//!
+//! The answer is checked before anything is proposed: places, symbols and keys as in
+//! analysis; notes already in the music that sound at a chord's start or through most
+//! of it must be chord tones unless the model says the clash is deliberate; and every
+//! chord must be one the voicer can voice on the sixteenth grid. What fails goes back
+//! for repair. The result is one transaction, the harmony spans and the voiced notes,
+//! previewed like any other change.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::ops::Range;
+
+use playford_core::{Document, Fraction, NoteId, PartId, Score, StaffId, Transaction};
+use playford_theory::{Rules, Texture, VoiceOptions, Weights};
+use serde_json::{Value, json};
+
+use crate::feature::{Context, Feature, FeatureInfo, Outcome, PREAMBLE, arg_bool, score_context};
+use crate::harmony::{
+    Answer, MAX_SLICES, NO_CHORD, answer_format, build_with, report, without_harmony,
+};
+use crate::provider::{AiError, Effort, Message, Request};
+
+pub fn schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string", "description": "Two to four plain sentences: the plan of the progression, its keys and cadences."},
+            "spans": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "bar": {"type": "integer", "description": "Bar number, as in the score."},
+                        "beat": {"type": "string", "description": "Where the chord starts in the bar, counting beats from 1: \"1\", \"3\", \"2 1/2\"."},
+                        "symbol": {"type": "string", "description": "Chord symbol, or \"N.C.\" for no harmony."},
+                        "roman": {"type": "string", "description": "Roman numeral in `key`: \"V65\", \"ii7\", \"vii°7/V\", \"bVI\"."},
+                        "key": {"type": "string", "description": "\"G major\", \"F# minor\"."},
+                        "function": {"type": "string", "enum": ["tonic", "predominant", "dominant", "other"]},
+                        "cadence": {"type": "string", "enum": ["authentic", "half", "plagal", "deceptive"], "description": "Only on the chord a cadence ends on."},
+                        "rationale": {"type": "string", "description": "One short plain sentence on why this chord; it may be read aloud."},
+                        "dissonance": {"type": "boolean", "description": "True when a note already in the music, at the chord's start or held through most of it, is deliberately not a chord tone (a suspension, appoggiatura or pedal)."}
+                    },
+                    "required": ["bar", "beat", "symbol", "key", "rationale"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["summary", "spans"],
+        "additionalProperties": false
+    })
+}
+
+fn system(style: &str, realized: &str) -> String {
+    format!(
+        "{PREAMBLE}\n\n\
+You are a composer and arranger. Harmonize the bars you are given in the {style} style: \
+write the chord progression they call for, working from the music already there (a \
+melody, a bass, or both) and from the key. {realized}\n\n\
+- Shape it as a musician would: a harmonic rhythm that suits the meter and tempo \
+(often one or two chords a bar, quicker toward cadences), phrases that move away from \
+the tonic and back, and cadences where phrases end. Use inversions, applied chords and \
+modulations where they serve the music, not for their own sake.\n\
+- Notes already in the music that sound at a chord's start, or through most of it, \
+should be chord tones. A deliberate suspension, appoggiatura or pedal is fine: set \
+dissonance to true and name it in the rationale. Passing and neighbour notes between \
+chord tones need nothing.\n\
+- Where the music already has a bass line, put the chords over it, with slash \
+symbols for inversions (C/E).\n\
+- Where there is no music yet, write a progression that fits the key, meter and style.\n\
+- Chords change only on sixteenth-note positions.\n\n\
+{}\n\
+- rationale is one short sentence in plain words.",
+        answer_format()
+    )
+}
+
+/// Where the voiced notes go.
+struct Target {
+    texture: Texture,
+    /// Part names, for the prompt and the report.
+    names: String,
+}
+
+fn part_named(score: &Score, name: &str) -> Result<PartId, AiError> {
+    score
+        .parts()
+        .find(|p| p.name.eq_ignore_ascii_case(name.trim()))
+        .map(|p| p.id)
+        .ok_or_else(|| AiError::Invalid(format!("no part is named {:?}", name.trim())))
+}
+
+/// Whether a staff has notes (not only rests) in some bars.
+fn has_notes(score: &Score, staff: StaffId, range: &Range<usize>) -> bool {
+    range.clone().any(|i| {
+        let Some(m) = score.measure_id_at(i) else {
+            return false;
+        };
+        (1..=4u8).any(|v| {
+            score.voice(staff, m, v).is_some_and(|evs| {
+                evs.iter()
+                    .any(|e| score.event(*e).is_some_and(|e| !e.is_rest()))
+            })
+        })
+    })
+}
+
+/// The staves to voice into: the parts named in `into`, or else the one two-staff
+/// part with nothing in these bars.
+fn target(score: &Score, args: &Value, range: &Range<usize>) -> Result<Target, AiError> {
+    let chorale = match args["texture"].as_str().map(str::trim) {
+        None | Some("") | Some("keyboard") => false,
+        Some("chorale") => true,
+        Some(t) => {
+            return Err(AiError::Invalid(format!(
+                "texture is \"keyboard\" or \"chorale\", not {t:?}"
+            )));
+        }
+    };
+    let parts: Vec<PartId> = match args["into"].as_str().filter(|s| !s.trim().is_empty()) {
+        Some(into) => into
+            .split(',')
+            .map(|n| part_named(score, n))
+            .collect::<Result<_, _>>()?,
+        None => {
+            let empty: Vec<PartId> = score
+                .parts()
+                .filter(|p| {
+                    p.staves.len() == 2 && p.staves.iter().all(|s| !has_notes(score, *s, range))
+                })
+                .map(|p| p.id)
+                .collect();
+            match empty.as_slice() {
+                [p] => vec![*p],
+                _ => {
+                    return Err(AiError::Invalid(
+                        "say which part to write the harmony into: into=\"Piano\" (a part with two staves) or four one-staff parts, soprano first (into=\"S,A,T,B\")".into(),
+                    ));
+                }
+            }
+        }
+    };
+    let texture = Texture::for_parts(score, &parts, chorale).map_err(AiError::Invalid)?;
+    let names = parts
+        .iter()
+        .filter_map(|p| score.part(*p).map(|p| p.name.clone()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(Target { texture, names })
+}
+
+/// What sounds outside the target staves, a line for each change of notes.
+fn music_table(score: &Score, range: &Range<usize>, skip: &[StaffId]) -> (String, usize) {
+    let analysis = playford_theory::analyze(
+        score,
+        &playford_theory::Options {
+            bars: Some(range.clone()),
+            ..Default::default()
+        },
+    );
+    let mut out = String::new();
+    let mut lines = 0;
+    let mut last: Option<Vec<NoteId>> = None;
+    for s in &analysis.slices {
+        let notes: Vec<_> = s
+            .notes
+            .iter()
+            .filter(|n| !skip.contains(&n.staff))
+            .collect();
+        let ids: Vec<NoteId> = notes.iter().map(|n| n.note).collect();
+        // A change in the target staves alone is no change here.
+        if last.as_ref() == Some(&ids) && notes.iter().all(|n| !n.attacked) {
+            continue;
+        }
+        last = Some(ids);
+        let names: Vec<String> = notes
+            .iter()
+            .map(|n| {
+                if n.attacked {
+                    n.pitch.to_string()
+                } else {
+                    format!("({})", n.pitch)
+                }
+            })
+            .collect();
+        lines += 1;
+        let _ = writeln!(
+            out,
+            "bar {} beat {}: {}",
+            s.at.bar,
+            s.at.beat,
+            if names.is_empty() {
+                "nothing".into()
+            } else {
+                names.join(" ")
+            },
+        );
+    }
+    (out, lines)
+}
+
+/// The harmony and the voiced notes for an answer, or what is wrong with it.
+fn build(
+    score: &Score,
+    range: Range<usize>,
+    target: Option<&Target>,
+    a: &Answer,
+) -> Result<(Transaction, Vec<String>), String> {
+    let skip = target.map(|t| t.texture.staves()).unwrap_or_default();
+    let analysis = playford_theory::analyze(
+        score,
+        &playford_theory::Options {
+            bars: Some(range.clone()),
+            ..Default::default()
+        },
+    );
+    let harmony = build_with(
+        score,
+        range.clone(),
+        a,
+        "Harmonize",
+        |s, chord, from, to| {
+            if s.dissonance {
+                return Ok(Vec::new());
+            }
+            let tones: Vec<u8> = chord.tones().iter().map(|(t, _)| t.pitch_class()).collect();
+            // Each note's time inside the span, and whether it sounds at the start.
+            let mut held: HashMap<NoteId, (Fraction, bool, String, u8)> = HashMap::new();
+            for sl in analysis
+                .slices
+                .iter()
+                .filter(|sl| sl.start < to && sl.start + sl.duration > from)
+            {
+                let overlap = (sl.start + sl.duration).min(to) - sl.start.max(from);
+                let at_start = sl.start <= from;
+                for n in sl.notes.iter().filter(|n| !skip.contains(&n.staff)) {
+                    let pc = playford_theory::PitchName::of(n.pitch).pitch_class();
+                    let e = held.entry(n.note).or_insert((
+                        Fraction::ZERO,
+                        false,
+                        n.pitch.to_string(),
+                        pc,
+                    ));
+                    e.0 += overlap;
+                    e.1 |= at_start;
+                }
+            }
+            let half = (to - from) * Fraction::new(1, 2);
+            let mut clash: Vec<String> = held
+                .values()
+                .filter(|(len, at_start, _, pc)| (*at_start || *len >= half) && !tones.contains(pc))
+                .map(|(_, _, name, _)| name.clone())
+                .collect();
+            clash.sort();
+            clash.dedup();
+            if clash.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Err(format!(
+                    "{} {} at its start or through most of it but {} not in the chord; choose a chord that has {}, or set dissonance to true if it is a suspension, appoggiatura or pedal",
+                    clash.join(" and "),
+                    if clash.len() == 1 { "sounds" } else { "sound" },
+                    if clash.len() == 1 { "is" } else { "are" },
+                    if clash.len() == 1 { "it" } else { "them" },
+                ))
+            }
+        },
+    )?;
+    let Some(target) = target else {
+        return Ok((harmony, Vec::new()));
+    };
+    let mut scratch = Document::scratch(score, 0);
+    scratch
+        .apply(&harmony)
+        .map_err(|e| format!("the spans do not fit the score: {}", e.message))?;
+    let voiced = playford_theory::voice(
+        scratch.score(),
+        &VoiceOptions {
+            bars: Some(range.clone()),
+            texture: target.texture,
+            weights: Weights::following(&Rules::all()),
+        },
+    )?;
+    let mut problems: Vec<String> = voiced
+        .skipped
+        .iter()
+        .filter(|s| s.symbol != NO_CHORD)
+        .map(|s| {
+            format!(
+                "bar {}: Playford's voicer cannot voice {}: {}; choose another chord",
+                s.bar, s.symbol, s.reason
+            )
+        })
+        .collect();
+    if voiced.moved > 0 {
+        problems.push(format!(
+            "{} chord{} not start on a sixteenth-note position; move them onto one",
+            voiced.moved,
+            if voiced.moved == 1 { " does" } else { "s do" }
+        ));
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("; "));
+    }
+    let mut commands = harmony.commands;
+    commands.extend(voiced.transaction.commands);
+    let tx = Transaction {
+        label: format!(
+            "Harmonize bars {} to {}",
+            score.measure_number(range.start),
+            score.measure_number(range.end - 1)
+        ),
+        commands,
+    };
+    let mut after = Document::scratch(score, 0);
+    after
+        .apply(&tx)
+        .map_err(|e| format!("the voiced notes do not fit the score: {}", e.message))?;
+    Ok((tx, checks(after.score(), &range, &target.texture)))
+}
+
+/// What the voice-leading checks find in the voiced staves: a line each.
+fn checks(score: &Score, range: &Range<usize>, texture: &Texture) -> Vec<String> {
+    let staves = texture.staves();
+    playford_theory::analyze(
+        score,
+        &playford_theory::Options {
+            bars: Some(range.clone()),
+            ..Default::default()
+        },
+    )
+    .issues
+    .iter()
+    .filter(|i| {
+        i.events.iter().any(|e| {
+            score
+                .event_loc(*e)
+                .is_some_and(|l| staves.contains(&l.staff))
+        })
+    })
+    .map(|i| format!("bar {} beat {}: {}", i.at.bar, i.at.beat, i.message))
+    .collect()
+}
+
+/// Writes a chord progression for the score, or some bars, and voices it.
+pub struct Harmonize;
+
+impl Feature for Harmonize {
+    fn info(&self) -> FeatureInfo {
+        FeatureInfo {
+            id: "harmonize",
+            title: "Harmonize",
+            description: "Writes a chord progression for the bars from the music already there (a melody, a bass, or both), the key and a style, and voices it in four parts into a piano or four one-staff parts. Replaces the harmony in those bars and the music of the staves it voices into.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "into": {"type": "string", "description": "The part to voice into: one part with two staves (\"Piano\"), or four one-staff parts, soprano first (\"S,A,T,B\"). By default the one two-staff part with nothing in these bars."},
+                    "texture": {"type": "string", "enum": ["keyboard", "chorale"], "description": "For a two-staff part: \"keyboard\" (three voices above the bass, the default) or \"chorale\" (two voices a staff)."},
+                    "voice": {"type": "boolean", "description": "Write the voiced notes (the default) or, when false, only the chord symbols."},
+                    "replace": {"type": "boolean", "description": "Allow voicing into staves that already have notes in these bars, replacing them."},
+                    "style": {"type": "string", "description": "\"common practice\" (the default), \"jazz\", \"pop\", \"hymn\", \"modal\" and so on."},
+                    "notes": {"type": "string", "description": "Anything the composer should know: \"end on a half cadence\", \"keep to diatonic chords\"."}
+                },
+                "additionalProperties": false,
+            }),
+            changes_score: true,
+        }
+    }
+
+    fn run(&self, cx: &Context) -> Result<Outcome, AiError> {
+        let count = cx.score.measure_count();
+        let range = cx.bars.clone().unwrap_or(0..count);
+        if range.is_empty() {
+            return Err(AiError::Invalid(
+                "the score has no bars to harmonize".into(),
+            ));
+        }
+        let style = cx.args["style"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("common practice");
+        let voice = arg_bool(&cx.args, "voice")?.unwrap_or(true);
+        let replace = arg_bool(&cx.args, "replace")?.unwrap_or(false);
+        let target = if voice {
+            Some(target(cx.score, &cx.args, &range)?)
+        } else {
+            None
+        };
+        // Old chords in these bars would sway the model, and they are being replaced.
+        let score = without_harmony(cx.score, Some(range.clone()));
+        let skip = target
+            .as_ref()
+            .map(|t| t.texture.staves())
+            .unwrap_or_default();
+        if let Some(t) = &target {
+            let busy = skip.iter().any(|s| has_notes(&score, *s, &range));
+            if busy && !replace {
+                return Err(AiError::Invalid(format!(
+                    "{} already has notes in these bars; pass replace=true to write over them, or choose another part",
+                    t.names
+                )));
+            }
+            // The voicer's own refusals (music in a voice it does not write), before
+            // anything is spent.
+            playford_theory::voice(
+                &score,
+                &VoiceOptions {
+                    bars: Some(range.clone()),
+                    texture: t.texture,
+                    weights: Weights::following(&Rules::all()),
+                },
+            )
+            .map_err(AiError::Invalid)?;
+        }
+        let (table, lines) = music_table(&score, &range, &skip);
+        if lines > MAX_SLICES {
+            return Err(AiError::Invalid(format!(
+                "these bars change {lines} times, more than {MAX_SLICES} for one request; harmonize fewer bars (--bars)"
+            )));
+        }
+        let realized = match &target {
+            Some(t) => format!(
+                "Playford's voicer will realize your chords as four-part harmony in {} ({}), held for each chord, so choose chords, not voicings; a slash bass (G7/B) sets the bass note. Whatever {} holds in these bars now is replaced.",
+                t.names,
+                match t.texture {
+                    Texture::Keyboard { .. } => "three voices above the bass",
+                    Texture::Chorale { .. } => "two voices a staff",
+                    Texture::Parts(_) => "a voice a part",
+                },
+                t.names
+            ),
+            None => "Your chords become chord symbols in the score.".into(),
+        };
+        let mut user = format!(
+            "{}\n\n<music note=\"what already sounds outside the staves being written, at each change; notes in brackets are held from before\">\n{}</music>\n\n\
+             Harmonize bars {} to {}.",
+            score_context(&score, cx.bars.clone()),
+            if table.is_empty() {
+                "nothing\n".into()
+            } else {
+                table
+            },
+            cx.score.measure_number(range.start),
+            cx.score.measure_number(range.end - 1),
+        );
+        if let Some(n) = cx.args["notes"].as_str().filter(|n| !n.trim().is_empty()) {
+            let _ = write!(user, "\n\n<musician_notes>\n{n}\n</musician_notes>");
+        }
+        let mut r = Request::new(system(style, &realized), vec![Message::user(user)]);
+        r.effort = Some(Effort::High);
+        r.max_tokens = 32_000;
+        let answer: Answer = cx.session.structured(r, schema(), |a: &Answer| {
+            build(&score, range.clone(), target.as_ref(), a).map(|_| ())
+        })?;
+        let (tx, issues) =
+            build(&score, range, target.as_ref(), &answer).map_err(AiError::Unusable)?;
+        let mut text = report(&answer, None);
+        if let Some(t) = &target {
+            let _ = write!(text, "\nVoiced in four parts into {}.", t.names);
+            if issues.is_empty() {
+                text.push_str(" The voice-leading checks found nothing.\n");
+            } else {
+                let _ = writeln!(text, " The voice-leading checks found:");
+                for i in &issues {
+                    let _ = writeln!(text, "  {i}");
+                }
+            }
+        }
+        Ok(Outcome {
+            text,
+            transaction: Some(tx),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log::Log;
+    use crate::mock::Scripted;
+    use crate::pipeline::Session;
+
+    /// A melody in the violin, and an empty piano.
+    const SCORE: &str = r#"ptf 1
+part vln "Violin"
+part pno "Piano" clefs treble bass
+global 1-4: | time 4/4 key C major | | | |
+vln 1-4: | E5:2 C5:2 | D5:2 B4:2 | C5:2 E5:2 | C5:1 |
+pno.1 1-4: | R | R | R | R |
+pno.2 1-4: | R | R | R | R |
+"#;
+
+    fn span(bar: i64, beat: &str, symbol: &str, roman: &str) -> Value {
+        json!({"bar": bar, "beat": beat, "symbol": symbol, "roman": roman, "key": "C major",
+               "rationale": "Because."})
+    }
+
+    fn answer(spans: Vec<Value>) -> String {
+        json!({"summary": "A phrase in C ending on a full cadence.", "spans": spans}).to_string()
+    }
+
+    fn good() -> String {
+        answer(vec![
+            span(1, "1", "C", "I"),
+            span(1, "3", "Am", "vi"),
+            span(2, "1", "G", "V"),
+            span(2, "3", "G7", "V7"),
+            span(3, "1", "C", "I"),
+            span(3, "3", "C/E", "I6"),
+            span(4, "1", "C", "I"),
+        ])
+    }
+
+    fn run(
+        score: &Score,
+        args: Value,
+        replies: &[&str],
+    ) -> (Result<Outcome, AiError>, Vec<Request>) {
+        let p = Scripted::texts(replies);
+        let log = Log::off();
+        let session = Session::new(&p, &log, "harmonize", None);
+        let cx = Context {
+            score,
+            bars: None,
+            args,
+            session: &session,
+        };
+        (Harmonize.run(&cx), p.requests())
+    }
+
+    #[test]
+    fn the_schema_uses_only_what_providers_accept() {
+        assert_eq!(
+            crate::pipeline::schema_problems(&schema()),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_melody_is_harmonized_and_voiced_into_the_empty_piano() {
+        let doc = playford_io::ptf::load(SCORE).unwrap();
+        let (out, requests) = run(doc.score(), json!({}), &[&good()]);
+        let out = out.unwrap();
+        assert_eq!(requests.len(), 1);
+        let sent = serde_json::to_string(&requests[0]).unwrap();
+        assert!(sent.contains("bar 2 beat 3: B4"), "{sent}");
+        assert!(sent.contains("four-part harmony in Piano"), "{sent}");
+        assert!(
+            out.text.contains("Voiced in four parts into Piano."),
+            "{}",
+            out.text
+        );
+        let mut d = Document::scratch(doc.score(), 0);
+        d.apply(&out.transaction.unwrap()).unwrap();
+        let s = d.score();
+        assert_eq!(s.harmony_spans().len(), 7);
+        let piano = s.parts().find(|p| p.name == "Piano").unwrap();
+        let range = 0..s.measure_count();
+        assert!(piano.staves.iter().all(|st| has_notes(s, *st, &range)));
+    }
+
+    #[test]
+    fn chords_that_clash_with_the_melody_are_sent_back() {
+        let doc = playford_io::ptf::load(SCORE).unwrap();
+        // F under the opening E5.
+        let mut bad = good();
+        bad = bad.replacen("\"symbol\":\"C\"", "\"symbol\":\"F\"", 1);
+        let (out, requests) = run(doc.score(), json!({}), &[&bad, &good()]);
+        out.unwrap();
+        assert_eq!(requests.len(), 2);
+        let repair = serde_json::to_string(&requests[1].messages).unwrap();
+        assert!(repair.contains("E5 sounds at its start"), "{repair}");
+    }
+
+    #[test]
+    fn a_deliberate_clash_is_allowed() {
+        let doc = playford_io::ptf::load(SCORE).unwrap();
+        let mut spans: Vec<Value> = serde_json::from_str::<Value>(&good()).unwrap()["spans"]
+            .as_array()
+            .unwrap()
+            .clone();
+        spans[0]["symbol"] = json!("F");
+        spans[0]["dissonance"] = json!(true);
+        let (out, requests) = run(doc.score(), json!({}), &[&answer(spans)]);
+        out.unwrap();
+        assert_eq!(requests.len(), 1);
+    }
+
+    #[test]
+    fn chords_alone_need_no_part() {
+        let doc = playford_io::ptf::load(SCORE).unwrap();
+        let (out, _) = run(doc.score(), json!({"voice": "false"}), &[&good()]);
+        let tx = out.unwrap().transaction.unwrap();
+        assert_eq!(tx.commands.len(), 1);
+    }
+
+    #[test]
+    fn a_part_with_music_is_not_written_over_unasked() {
+        let full = SCORE.replace(
+            "pno.1 1-4: | R | R | R | R |",
+            "pno.1 1-4: | C4:1 | R | R | R |",
+        );
+        let doc = playford_io::ptf::load(&full).unwrap();
+        let (out, requests) = run(doc.score(), json!({"into": "Piano"}), &[&good()]);
+        let e = out.unwrap_err();
+        assert!(e.to_string().contains("replace=true"), "{e}");
+        // Nothing was spent.
+        assert!(requests.is_empty());
+        let (out, _) = run(
+            doc.score(),
+            json!({"into": "Piano", "replace": true}),
+            &[&good()],
+        );
+        out.unwrap();
+    }
+
+    #[test]
+    fn without_an_empty_piano_it_asks_where_to_write() {
+        let doc = playford_io::ptf::load(
+            "ptf 1\npart vln \"Violin\"\nglobal 1-1: | time 4/4 key C major |\nvln 1-1: | C5:1 |\n",
+        )
+        .unwrap();
+        let (out, requests) = run(doc.score(), json!({}), &[&good()]);
+        assert!(out.unwrap_err().to_string().contains("into="));
+        assert!(requests.is_empty());
+    }
+}

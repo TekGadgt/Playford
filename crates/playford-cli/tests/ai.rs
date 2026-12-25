@@ -455,3 +455,49 @@ fn harmony_is_analyzed_into_a_preview_and_applied_on_request() {
     assert!(saved.contains("V7/ii"), "{saved}");
     assert!(saved.contains("Its C sharp leads to D."), "{saved}");
 }
+
+#[test]
+fn a_melody_is_harmonized_into_a_preview_with_voiced_notes() {
+    let d = dir();
+    std::fs::write(
+        d.0.join("tune.ptf"),
+        "ptf 1\npart vln \"Violin\"\npart pno \"Piano\" clefs treble bass\n\
+         global 1-2: | time 4/4 key C major | |\n\
+         vln 1-2: | E5:2 D5:2 | C5:1 |\npno.1 1-2: | R | R |\npno.2 1-2: | R | R |\n",
+    )
+    .unwrap();
+    let answer = json!({"summary": "A short close in C.", "spans": [
+        {"bar": 1, "beat": "1", "symbol": "C", "roman": "I", "key": "C major", "function": "tonic",
+         "rationale": "The melody's E sits in the tonic."},
+        {"bar": 1, "beat": "3", "symbol": "G7", "roman": "V7", "key": "C major", "function": "dominant",
+         "rationale": "D over the dominant leads home."},
+        {"bar": 2, "beat": "1", "symbol": "C", "roman": "I", "key": "C major", "function": "tonic",
+         "cadence": "authentic", "rationale": "The cadence."},
+    ]})
+    .to_string();
+    let c = cassette(&d.0, &[&answer]);
+    let replay = c.to_str().unwrap();
+    let (out, err) = ok(
+        &d.0,
+        &["ai", "run", "harmonize", "tune.ptf", "--replay", replay],
+    );
+    assert!(out.contains("G7  V7 in C major"), "{out}");
+    assert!(out.contains("Voiced in four parts into Piano."), "{out}");
+    assert!(err.contains("Nothing was saved"), "{err}");
+
+    ok(
+        &d.0,
+        &[
+            "ai",
+            "run",
+            "harmonize",
+            "tune.ptf",
+            "--replay",
+            replay,
+            "--apply",
+        ],
+    );
+    let saved = std::fs::read_to_string(d.0.join("tune.ptf")).unwrap();
+    assert!(saved.contains("harmony 1-2"), "{saved}");
+    assert!(!saved.contains("pno.2 1-2: | R | R |"), "{saved}");
+}

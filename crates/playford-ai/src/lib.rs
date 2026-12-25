@@ -12,6 +12,7 @@
 pub mod anthropic;
 pub mod config;
 pub mod feature;
+pub mod harmonize;
 pub mod harmony;
 pub mod keys;
 pub mod log;

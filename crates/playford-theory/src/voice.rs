@@ -16,8 +16,8 @@
 use std::ops::Range;
 
 use playford_core::{
-    BarItem, Command, EventSpec, Fraction, MeasureKind, MeasureRef, NoteSpec, NoteValue, Score,
-    SpelledPitch, StaffId, StaffRef, TimeSignature, Transaction, filler_rests,
+    BarItem, Command, EventSpec, Fraction, MeasureKind, MeasureRef, NoteSpec, NoteValue, PartId,
+    Score, SpelledPitch, StaffId, StaffRef, TimeSignature, Transaction, filler_rests,
 };
 use serde::Serialize;
 
@@ -456,6 +456,47 @@ impl Texture {
             ],
             Texture::Parts(s) => (0..VOICES).map(|i| line(s[i], 1, &[3 - i])).collect(),
         }
+    }
+
+    /// The texture for some parts: one part with two staves (two voices a staff when
+    /// `chorale`, else a keyboard), or four one-staff parts, soprano first.
+    pub fn for_parts(score: &Score, parts: &[PartId], chorale: bool) -> Result<Texture, String> {
+        let staves: Vec<Vec<StaffId>> = parts
+            .iter()
+            .map(|p| {
+                score
+                    .part(*p)
+                    .map(|p| p.staves.iter().copied().collect())
+                    .unwrap_or_default()
+            })
+            .collect();
+        match staves.as_slice() {
+            [s] if s.len() == 2 => {
+                let (upper, lower) = (s[0], s[1]);
+                Ok(if chorale {
+                    Texture::Chorale { upper, lower }
+                } else {
+                    Texture::Keyboard { upper, lower }
+                })
+            }
+            [a, b, c, d] if [a, b, c, d].iter().all(|s| s.len() == 1) => {
+                Ok(Texture::Parts([a[0], b[0], c[0], d[0]]))
+            }
+            _ => {
+                Err("name one part with two staves, or four one-staff parts (soprano first)".into())
+            }
+        }
+    }
+
+    /// The staves it writes, each once.
+    pub fn staves(&self) -> Vec<StaffId> {
+        let mut out: Vec<StaffId> = Vec::new();
+        for l in self.lines() {
+            if !out.contains(&l.staff) {
+                out.push(l.staff);
+            }
+        }
+        out
     }
 
     pub fn ranges(&self) -> Ranges {
