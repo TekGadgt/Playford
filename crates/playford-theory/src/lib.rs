@@ -12,6 +12,7 @@
 pub mod analysis;
 pub mod check;
 pub mod chord;
+pub mod instrument;
 pub mod key;
 pub mod name;
 pub mod slice;
