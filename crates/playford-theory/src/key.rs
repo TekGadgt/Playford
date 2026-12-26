@@ -1,10 +1,12 @@
 //! Key estimates, for a passage and bar by bar.
 //!
 //! A passage's pitch classes are weighted by how long they sound and compared with
-//! the Krumhansl–Kessler profiles of all 24 major and minor keys (the correlation is
-//! the key's fit, from -1 to 1). The written key signature breaks near ties: a key it
-//! names gets a small bonus in the ranking, never in the reported fit. A signature
-//! that names its mode ("C major") names only that key, not its relative.
+//! the Krumhansl–Kessler profiles of all 24 major and minor keys. A key's fit is
+//! the correlation, from -1 to 1, less a penalty for time spent on notes outside the
+//! key's scale that the signature writes plain (see [`FOREIGN`]), so it can fall
+//! below -1. The written key signature also breaks near ties: a key it names gets
+//! a small bonus in the ranking, never in the reported fit. A signature that names
+//! its mode ("C major") names only that key, not its relative.
 //!
 //! Regions come from fits bar by bar, each bar weighed with its neighbours, and a cost
 //! for every change of key, so a key changes only when the music stays away long
@@ -81,7 +83,8 @@ impl fmt::Display for Key {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct KeyEstimate {
     pub key: Key,
-    /// Correlation with the key's profile, from -1 to 1.
+    /// Correlation with the key's profile, from -1 to 1, less the penalty for notes
+    /// outside its scale.
     pub fit: f64,
     /// Whether the written key signature names this key: its own, or its relative's
     /// when the signature does not say major or minor.
@@ -133,14 +136,51 @@ fn correlation(a: &[f64; 12], b: &[f64]) -> f64 {
     }
 }
 
+/// Scale degrees, in semitones above the tonic. Minor has both forms of its sixth
+/// and seventh, natural and raised.
+const MAJOR_SCALE: [usize; 7] = [0, 2, 4, 5, 7, 9, 11];
+const MINOR_SCALE: [usize; 9] = [0, 2, 3, 5, 7, 8, 9, 10, 11];
+
+/// Taken from a key's fit for each whole of the music's time spent on notes that
+/// the key signature makes plain (written without accidentals) but that lie outside
+/// the key's scale. The profiles alone barely count such notes: a melody in G major
+/// that dwells on B and D fits B minor better, its C naturals notwithstanding. Notes
+/// written with accidentals cost nothing, since they are the composer's own chromatic
+/// notes: an applied chord's leading tone, a Picardy third.
+const FOREIGN: f64 = 4.0;
+
+/// The share of the time in some weights spent on notes plain in the signature
+/// but outside a key's scale.
+fn foreign(w: &[f64; 12], tonic: usize, minor: bool, signature: KeySignature) -> f64 {
+    let total: f64 = w.iter().sum();
+    if total == 0.0 {
+        return 0.0;
+    }
+    let plain_tonic = Key::of_signature(KeySignature::new(signature.fifths, Some(Mode::Major)))
+        .tonic
+        .pitch_class() as usize;
+    let scale: &[usize] = if minor { &MINOR_SCALE } else { &MAJOR_SCALE };
+    let in_key = |pc: usize| scale.contains(&((pc + 12 - tonic) % 12));
+    let outside: f64 = MAJOR_SCALE
+        .iter()
+        .map(|d| (plain_tonic + d) % 12)
+        .filter(|pc| !in_key(*pc))
+        .map(|pc| w[pc])
+        .sum();
+    outside / total
+}
+
 /// The fit of each of the 24 keys to some weights, unranked: major keys on C to B,
-/// then minor keys. All zero when nothing sounds.
-fn fits(w: &[f64; 12]) -> [f64; 24] {
+/// then minor keys. The profile correlation, less [`FOREIGN`] for each whole of the
+/// time spent on the signature's plain notes outside the key. All zero when nothing
+/// sounds.
+fn fits(w: &[f64; 12], signature: KeySignature) -> [f64; 24] {
     let mut out = [0.0; 24];
     for (m, profile) in [MAJOR_PROFILE, MINOR_PROFILE].iter().enumerate() {
         for tonic in 0..12 {
             let rotated: Vec<f64> = (0..12).map(|i| profile[(i + 12 - tonic) % 12]).collect();
-            out[m * 12 + tonic] = correlation(w, &rotated);
+            out[m * 12 + tonic] =
+                correlation(w, &rotated) - FOREIGN * foreign(w, tonic, m == 1, signature);
         }
     }
     out
@@ -156,7 +196,7 @@ pub fn estimate(w: &[f64; 12], signature: KeySignature) -> Vec<KeyEstimate> {
     if w.iter().all(|x| *x == 0.0) {
         return Vec::new();
     }
-    let f = fits(w);
+    let f = fits(w, signature);
     let mut out: Vec<KeyEstimate> = (0..24)
         .map(|i| {
             let key = key_at(i, signature);
@@ -180,10 +220,11 @@ pub fn estimate(w: &[f64; 12], signature: KeySignature) -> Vec<KeyEstimate> {
 }
 
 /// How well a key fits some bars (by index), as a region's fit is reported.
-pub fn fit_in(slices: &[Slice], bars: std::ops::Range<usize>, key: Key) -> f64 {
+pub fn fit_in(info: &Bars, slices: &[Slice], bars: std::ops::Range<usize>, key: Key) -> f64 {
+    let signature = info.keys[bars.start];
     let w = weights(slices.iter().filter(|s| bars.contains(&s.measure)));
     let k = (key.tonic.pitch_class() as usize) + if key.mode == Mode::Minor { 12 } else { 0 };
-    (fits(&w)[k] * 1000.0).round() / 1000.0
+    (fits(&w, signature)[k] * 1000.0).round() / 1000.0
 }
 
 /// A stretch of bars in one key.
@@ -240,7 +281,7 @@ pub fn regions_in(info: &Bars, slices: &[Slice], bars: std::ops::Range<usize>) -
                     }
                 }
             }
-            fits(&w)
+            fits(&w, info.keys[bars.start + i])
         })
         .collect();
 
@@ -322,7 +363,7 @@ pub fn regions_in(info: &Bars, slices: &[Slice], bars: std::ops::Range<usize>) -
             first: bars.start + i,
             last: bars.start + j,
             key: key_at(path[i], signature(i)),
-            fit: (fits(&w)[path[i]] * 1000.0).round() / 1000.0,
+            fit: (fits(&w, signature(i))[path[i]] * 1000.0).round() / 1000.0,
         });
         i = j + 1;
     }
@@ -373,5 +414,75 @@ mod tests {
             "A minor"
         );
         assert!(estimate(&[0.0; 12], KeySignature::new(0, None)).is_empty());
+    }
+
+    /// Weights from (pitch class, quarters) pairs.
+    fn quarters(notes: &[(usize, f64)]) -> [f64; 12] {
+        let mut w = [0.0; 12];
+        for (pc, q) in notes {
+            w[*pc] += q / 4.0;
+        }
+        w
+    }
+
+    #[test]
+    fn a_bare_melody_keeps_its_written_key() {
+        // B D G F# | E C A:2 | G B D C | B:4, in G major: B minor fits the profile
+        // better, but the C naturals are plain in the signature and not B minor's.
+        let g = quarters(&[
+            (11, 1.0),
+            (2, 1.0),
+            (7, 1.0),
+            (6, 1.0),
+            (4, 1.0),
+            (0, 1.0),
+            (9, 2.0),
+            (7, 1.0),
+            (11, 1.0),
+            (2, 1.0),
+            (0, 1.0),
+            (11, 4.0),
+        ]);
+        let e = estimate(&g, KeySignature::new(1, None));
+        assert_eq!(e[0].key.to_string(), "G major", "{e:?}");
+        // A C A | G:2 F | E G Bb | A:3, in F major, against A minor.
+        let f = quarters(&[
+            (9, 1.0),
+            (0, 1.0),
+            (9, 1.0),
+            (7, 2.0),
+            (5, 1.0),
+            (4, 1.0),
+            (7, 1.0),
+            (10, 1.0),
+            (9, 3.0),
+        ]);
+        let e = estimate(&f, KeySignature::new(-1, None));
+        assert_eq!(e[0].key.to_string(), "F major", "{e:?}");
+        assert!(
+            e[0].fit > e[1].fit + SIGNATURE_BONUS,
+            "not a near tie: {e:?}"
+        );
+    }
+
+    #[test]
+    fn written_accidentals_cost_the_key_nothing() {
+        // C major with an applied chord's C#: no penalty, so the plain fit stands.
+        let mut w = [0.0; 12];
+        for pc in [0, 2, 4, 5, 7, 9, 11] {
+            w[pc] = 1.0;
+        }
+        for pc in [0, 4, 7] {
+            w[pc] += 2.0;
+        }
+        w[1] = 0.5;
+        let sig = KeySignature::new(0, None);
+        let f = fits(&w, sig);
+        assert_eq!(f[0], correlation(&w, &MAJOR_PROFILE));
+        // E minor ending on E major: the G# is written, so E minor keeps its fit.
+        assert_eq!(
+            foreign(&[1.0; 12], 4, true, KeySignature::new(1, None)),
+            0.0
+        );
     }
 }

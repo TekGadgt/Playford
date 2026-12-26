@@ -265,7 +265,7 @@ fn tonicizations(
                 regions.remove(i + 1);
             }
             let r = regions[i];
-            regions[i].fit = key::fit_in(slices, r.first..r.last + 1, k);
+            regions[i].fit = key::fit_in(info, slices, r.first..r.last + 1, k);
         }
         i += 1;
     }
