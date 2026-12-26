@@ -253,10 +253,12 @@ fn build(
                     e.1 |= at_start;
                 }
             }
+            // "Most of it": more than half. A note that takes only the second half
+            // (a passing note on the weak half of a half-note chord) is not held.
             let half = (to - from) * Fraction::new(1, 2);
             let mut clash: Vec<String> = held
                 .values()
-                .filter(|(len, at_start, _, pc)| (*at_start || *len >= half) && !tones.contains(pc))
+                .filter(|(len, at_start, _, pc)| (*at_start || *len > half) && !tones.contains(pc))
                 .map(|(_, _, name, _)| name.clone())
                 .collect();
             clash.sort();
@@ -635,6 +637,28 @@ bn 1-4: | R | R | R | R |
         assert_eq!(requests.len(), 2);
         let repair = serde_json::to_string(&requests[1].messages).unwrap();
         assert!(repair.contains("E5 sounds at its start"), "{repair}");
+    }
+
+    #[test]
+    fn a_passing_note_on_the_weak_half_is_not_a_clash() {
+        // From a real run: Em over G5 F#5, the F# passing down to the next bar's E.
+        let tune = r#"ptf 1
+part vn "Violin"
+part pno "Piano" clefs treble bass
+global 1-2: | time 4/4 key G major | |
+vn 1-2: | B4:4 D5:4 G5:4 F#5:4 | E5:1 |
+pno.1 1-2: | R | R |
+pno.2 1-2: | R | R |
+"#;
+        let doc = playford_io::ptf::load(tune).unwrap();
+        let reply = answer(vec![
+            span(1, "1", "G", "I"),
+            span(1, "3", "Em", "vi"),
+            span(2, "1", "C", "IV"),
+        ]);
+        let (out, requests) = run(doc.score(), json!({}), &[&reply]);
+        out.unwrap();
+        assert_eq!(requests.len(), 1);
     }
 
     #[test]
