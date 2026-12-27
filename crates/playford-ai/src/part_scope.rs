@@ -314,7 +314,8 @@ rest where the music is better without it.\n\n\
 Write `music` as PTF music lines without IDs for {} only, one line per staff and voice \
 used, starting {heads}. {}. Every bar adds up to its length; a staff or voice you leave out \
 rests, and whatever these staves hold in these bars now is replaced. Write a transposing \
-part's pitches as PTF writes them (the part lines say how they transpose). Playford checks \
+part's pitches as PTF writes them (the part lines say how they transpose). PTF has no dynamics, articulations or ornaments yet: leave them out, and \
+mention any that matter in the description. Playford checks \
 the music and sends back what does not fit: bars that do not add up, notes outside a part's \
 range, and once, what the common-practice voice-leading rules find (parallel fifths and \
 octaves, crossing, unresolved tendency tones and the like); a style that breaks a rule on \

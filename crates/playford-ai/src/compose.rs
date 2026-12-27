@@ -887,6 +887,54 @@ fn frame(score: &Score) -> Vec<String> {
     .collect()
 }
 
+/// The lines of a written skeleton that build it, for a chunk on the emptied score:
+/// its header and global lines, and a global line of empty cells for every run of bars
+/// the writer gave none (it writes them only where something changes), so the chunk
+/// adds every bar whether or not music is written in it.
+fn frame_text(skeleton: &Score, written: &str) -> String {
+    let mut text = String::new();
+    let mut covered = std::collections::BTreeSet::new();
+    for line in written.lines() {
+        let word = line.split_whitespace().next().unwrap_or("");
+        if !matches!(
+            word,
+            "ptf" | "title" | "composer" | "part" | "groups" | "global"
+        ) {
+            continue;
+        }
+        text.push_str(line);
+        text.push('\n');
+        if word == "global" {
+            let range = line[6..].split(':').next().unwrap_or("").trim();
+            let (a, b) = range.split_once('-').unwrap_or((range, range));
+            if let (Ok(a), Ok(b)) = (a.trim().parse::<i64>(), b.trim().parse::<i64>()) {
+                covered.extend(a..=b);
+            }
+        }
+    }
+    let count = skeleton.measure_count();
+    let numbers: Vec<i64> = (0..count).map(|i| skeleton.measure_number(i)).collect();
+    let mut k = 0;
+    while k < numbers.len() {
+        if covered.contains(&numbers[k]) {
+            k += 1;
+            continue;
+        }
+        let start = k;
+        while k < numbers.len() && !covered.contains(&numbers[k]) {
+            k += 1;
+        }
+        let _ = writeln!(
+            text,
+            "global {}-{}: |{}",
+            numbers[start],
+            numbers[k - 1],
+            " |".repeat(k - start)
+        );
+    }
+    text
+}
+
 /// Whether any part has a note in the bars.
 fn any_notes(score: &Score, range: &Range<usize>) -> bool {
     let staves: Vec<playford_core::StaffId> = score
@@ -1107,7 +1155,8 @@ Write `music` as PTF music lines without IDs, one line per staff and voice used,
 {heads}. {}. Every bar adds up to its length; a staff or voice you leave out rests, and \
 whatever these bars hold now is replaced. Write a \
 transposing part's pitches as PTF writes them (the part lines say how it transposes). \
-Playford checks the section and sends back what does not fit: bars that do not add up, notes \
+PTF has no dynamics, articulations or ornaments yet: leave them out, and \
+mention any that matter in the description. Playford checks the section and sends back what does not fit: bars that do not add up, notes \
 outside a part's range, planned chords that do not sound. It also reports what the \
 common-practice voice-leading checks find, so follow them where the style does.",
                 sheet.part_words(&so_far),
@@ -1268,17 +1317,7 @@ common-practice voice-leading checks find, so follow them where the style does."
                 ..WriteOptions::default()
             },
         );
-        let mut text = String::new();
-        for line in skeleton.lines() {
-            let word = line.split_whitespace().next().unwrap_or("");
-            if matches!(
-                word,
-                "ptf" | "title" | "composer" | "part" | "groups" | "global"
-            ) {
-                text.push_str(line);
-                text.push('\n');
-            }
-        }
+        let mut text = frame_text(&laid.skeleton, &skeleton);
         for (_, m) in &written {
             text.push_str(m.trim_end());
             text.push('\n');
@@ -1631,6 +1670,29 @@ mod tests {
         );
         assert!(
             text.contains("harmony 0-4: | {key D major} A=V:4 |"),
+            "{text}"
+        );
+
+        // Only section 1 of a piece with a pickup.
+        let mut p1 = plan();
+        p1["pickup"] = json!("4");
+        let a1 = section(
+            "violin 0-2: | C#5:4 | F#5:2 A5:4 | E5:4 C#5:4 G5:4 |\ncello 0-2: | A2:4 | D3:2. | A2:2. |",
+        );
+        let (out, _) = run(NEW, json!({"plan": p1, "sections": "1"}), &[&a1]);
+        let text = after(NEW, out.unwrap().transaction.as_ref().unwrap());
+        assert!(text.contains("global 0-4:"), "{text}");
+
+        // Only section 1, of a piece longer than one written line (the writer gives
+        // global lines only where something changes): every bar is still added.
+        let mut long = plan();
+        long["pickup"] = json!("4");
+        long["sections"][1]["bars"] = json!(14);
+        let (out, _) = run(NEW, json!({"plan": long, "sections": "1"}), &[&a1]);
+        let text = after(NEW, out.unwrap().transaction.as_ref().unwrap());
+        assert_eq!(
+            ptf::load(&text).unwrap().score().measure_count(),
+            17,
             "{text}"
         );
 
