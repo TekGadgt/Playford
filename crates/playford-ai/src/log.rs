@@ -72,6 +72,62 @@ fn append(dir: &Path, path: &Path, entry: &Value) -> std::io::Result<()> {
         b.mode(0o700);
     }
     b.create(dir)?;
+    if !path.exists() {
+        // The first entry of a day: a time to clear out old days.
+        prune(dir, keep_days());
+    }
+    let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
+    line.push('\n');
+    open_private_append(path)?.write_all(line.as_bytes())
+}
+
+/// How many days of logs are kept: `PLAYFORD_LOG_DAYS`, or 30.
+fn keep_days() -> u64 {
+    crate::settings::var("PLAYFORD_LOG_DAYS")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30)
+}
+
+/// Removes the day files (`YYYY-MM-DD.jsonl`) in a log folder more than `days` old.
+/// Nothing else in the folder is touched.
+pub fn prune(dir: &Path, days: u64) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let (oldest, _) = utc(now.saturating_sub(days * 86_400));
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(date) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else {
+            continue;
+        };
+        let is_date = date.len() == 10
+            && date.chars().enumerate().all(|(i, c)| {
+                if i == 4 || i == 7 {
+                    c == '-'
+                } else {
+                    c.is_ascii_digit()
+                }
+            });
+        // Dates in this form sort as text.
+        if is_date && date < oldest.as_str() {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Opens a file of Playford's own records (logs, cassettes) for appending, readable
+/// only by the user. It refuses to write through a link, or to a file with other
+/// names (a hard link), and makes a file it finds readable by others private.
+pub fn open_private_append(path: &Path) -> std::io::Result<fs::File> {
+    let refuse = |why: &str| std::io::Error::other(format!("{why}; not writing through it"));
+    let before = fs::symlink_metadata(path).ok();
+    if before.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
+        return Err(refuse("it is a link"));
+    }
     let mut o = OpenOptions::new();
     o.create(true).append(true);
     #[cfg(unix)]
@@ -79,10 +135,28 @@ fn append(dir: &Path, path: &Path, entry: &Value) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    let mut f = o.open(path)?;
-    let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
-    line.push('\n');
-    f.write_all(line.as_bytes())
+    let f = o.open(path)?;
+    let meta = f.metadata()?;
+    if !meta.is_file() {
+        return Err(refuse("it is not a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // The file opened must be the one looked at: nothing swapped in between.
+        if let Some(b) = &before
+            && (b.ino() != meta.ino() || b.dev() != meta.dev())
+        {
+            return Err(refuse("it changed as it was opened"));
+        }
+        if meta.nlink() > 1 {
+            return Err(refuse("it has other names (hard links)"));
+        }
+        if meta.mode() & 0o077 != 0 {
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(f)
 }
 
 /// A run's ID: unique enough to find its lines in a log.
@@ -117,6 +191,51 @@ pub fn utc(secs: u64) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_days_are_cleared_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("playford-prune-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let (today, _) = utc(now);
+        let (old, _) = utc(now - 40 * 86_400);
+        for name in [
+            format!("{today}.jsonl"),
+            format!("{old}.jsonl"),
+            "notes.jsonl".into(),
+        ] {
+            fs::write(dir.join(name), "{}\n").unwrap();
+        }
+        prune(&dir, 30);
+        assert!(dir.join(format!("{today}.jsonl")).exists());
+        assert!(!dir.join(format!("{old}.jsonl")).exists());
+        assert!(dir.join("notes.jsonl").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn records_are_private_and_never_written_through_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("playford-private-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let open = dir.join("open.jsonl");
+        fs::write(&open, "").unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o644)).unwrap();
+        open_private_append(&open).unwrap();
+        let mode = fs::metadata(&open).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let target = dir.join("elsewhere");
+        fs::write(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("link.jsonl")).unwrap();
+        assert!(open_private_append(&dir.join("link.jsonl")).is_err());
+        fs::hard_link(&target, dir.join("hard.jsonl")).unwrap();
+        assert!(open_private_append(&dir.join("hard.jsonl")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn dates_are_utc() {

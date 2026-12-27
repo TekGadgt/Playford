@@ -2,7 +2,7 @@
 //! replayer of real runs ("cassettes": JSON lines of `{request, response}`).
 
 use std::collections::VecDeque;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -101,14 +101,7 @@ impl Provider for Recorder {
             response: resp.clone(),
         };
         let line = serde_json::to_string(&entry).expect("entries serialize") + "\n";
-        let mut o = OpenOptions::new();
-        o.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        o.open(&self.path)
+        crate::log::open_private_append(&self.path)
             .and_then(|mut f| f.write_all(line.as_bytes()))
             .map_err(|e| {
                 AiError::Invalid(format!("could not record to {}: {e}", self.path.display()))

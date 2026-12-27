@@ -202,7 +202,7 @@ Only Playford's settings are read from it (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`
 - **Keys stay with their provider.** An Anthropic or OpenAI key is only ever sent to Anthropic or OpenAI. A `--base-url` endpoint gets the key in `PLAYFORD_BASE_URL_API_KEY`, if you set one, and only over `https://` unless it is on this machine.
 - `playford ai status` says which keys were found and where (never the keys), the default provider and model, and where the logs are. `PLAYFORD_PROVIDER`, `PLAYFORD_MODEL` and `PLAYFORD_BASE_URL` set the defaults, in the environment or the settings file.
 - **What is sent:** the score (as PTF), its description and Playford's analysis, with your question, to the provider you chose. Claude Opus 5.6 requires your Anthropic organization to keep 30-day data retention; under zero data retention, use `--model claude-opus-5-5`.
-- **Logs:** every request and answer is a JSON line in a file per day under your local data folder (`~/Library/Application Support/playford/logs` on macOS), readable only by you. `PLAYFORD_LOG_DIR` moves them; `PLAYFORD_LOG=off` turns them off. Keys are never logged.
+- **Logs:** every request and answer is a JSON line in a file per day under your local data folder (`~/Library/Application Support/playford/logs` on macOS), readable only by you. `PLAYFORD_LOG_DIR` moves them; `PLAYFORD_LOG=off` turns them off. Days older than 30 are deleted (`PLAYFORD_LOG_DAYS` changes that). Keys are never logged.
 - **Cost:** each run is kept to 200,000 tokens (in and out) unless `--max-tokens` says otherwise: requests are sized up before they are sent, and answers are capped to what is left. `--record FILE` saves a run's calls, and `--replay FILE` answers from them without calling a model.
 
 ## License
