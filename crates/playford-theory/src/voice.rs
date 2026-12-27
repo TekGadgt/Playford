@@ -485,7 +485,15 @@ pub fn motion_cost(
     w: &Weights,
 ) -> f64 {
     let total = a.pitches.len() + a.resting.len();
-    step_cost(a, &a.midi(), &b.midi(), &Step::between(from, to, total), w)
+    let doubles = doubles_leading_tone(b, to);
+    step_cost(
+        a,
+        &a.midi(),
+        &b.midi(),
+        doubles,
+        &Step::between(from, to, total),
+        w,
+    )
 }
 
 /// What [`motion_cost`] needs to know about a pair of chords, apart from their
@@ -505,6 +513,24 @@ struct Step {
     sevenths: Vec<PitchName>,
     /// The leading tone, when the first chord is a dominant whose root moves.
     leading_tone: Option<PitchName>,
+    /// The second chord's leading tone as a pitch class, when it is a dominant.
+    arrival_leading_tone: Option<i32>,
+}
+
+/// Whether a voicing, with the fixed notes, doubles its chord's leading tone, which
+/// [`chord_cost`] charges for.
+fn doubles_leading_tone(v: &Voicing, chord: &ChordContext) -> bool {
+    let Some(lt) = chord.leading_tone().filter(|_| chord.is_dominant()) else {
+        return false;
+    };
+    let count = v
+        .pitches
+        .iter()
+        .map(|p| PitchName::of(*p))
+        .chain(chord.fixed.iter().map(|f| PitchName::of(f.pitch)))
+        .filter(|n| *n == lt)
+        .count();
+    count >= 2
 }
 
 impl Step {
@@ -542,7 +568,12 @@ impl Step {
         let leading_tone = (root_moves && from.is_dominant())
             .then(|| from.leading_tone())
             .flatten();
+        let arrival_leading_tone = to
+            .leading_tone()
+            .filter(|_| to.is_dominant())
+            .map(|t| i32::from(t.pitch_class()));
         Step {
+            arrival_leading_tone,
             pairs,
             exits,
             fixed,
@@ -554,8 +585,9 @@ impl Step {
     }
 }
 
-/// [`motion_cost`], from `a` (with MIDI keys `x`) to a voicing with MIDI keys `y`.
-fn step_cost(a: &Voicing, x: &[i32], y: &[i32], s: &Step, w: &Weights) -> f64 {
+/// [`motion_cost`], from `a` (with MIDI keys `x`) to a voicing with MIDI keys `y`,
+/// which doubles its leading tone or not (`doubles`).
+fn step_cost(a: &Voicing, x: &[i32], y: &[i32], doubles: bool, s: &Step, w: &Weights) -> f64 {
     let mut cost = 0.0;
     let both = !x.is_empty() && !y.is_empty();
     // The bass is whatever sounds lowest.
@@ -605,6 +637,18 @@ fn step_cost(a: &Voicing, x: &[i32], y: &[i32], s: &Step, w: &Weights) -> f64 {
             }
         }
         cost += w.seventh * s.exits.iter().filter(|i| seventh(**i)).count() as f64;
+        // A seventh falling to the next chord's leading tone may double it: resolving
+        // a tendency tone comes before the doubling rules (ii7 to V with the leading
+        // tone in the melody), so the doubling is not charged.
+        if doubles
+            && s.pairs.iter().any(|&(i, j)| {
+                seventh(i)
+                    && matches!(x[i] - y[j], 1 | 2)
+                    && s.arrival_leading_tone == Some(y[j].rem_euclid(12))
+            })
+        {
+            cost -= w.doubled_tendency;
+        }
     }
     // The leading tone is ours to resolve only when our top voice is the top.
     if top_is_ours && !x.is_empty() {
@@ -671,12 +715,13 @@ pub fn voice_chords(chords: &[ChordContext], ranges: &Ranges, w: &Weights) -> Ve
             let cur_midi: Vec<Vec<i32>> = cur.iter().map(|(v, _)| v.midi()).collect();
             let mut next = Vec::with_capacity(cur.len());
             let mut ptr = Vec::with_capacity(cur.len());
-            for ((_, cb), y) in cur.iter().zip(&cur_midi) {
+            for ((b, cb), y) in cur.iter().zip(&cur_midi) {
+                let doubles = doubles_leading_tone(b, &chords[i]);
                 let (j, cost) = prev
                     .iter()
                     .zip(&prev_midi)
                     .enumerate()
-                    .map(|(j, ((a, _), x))| (j, best[j] + step_cost(a, x, y, &step, w)))
+                    .map(|(j, ((a, _), x))| (j, best[j] + step_cost(a, x, y, doubles, &step, w)))
                     .min_by(|p, q| p.1.total_cmp(&q.1))
                     .expect("never empty");
                 next.push(cost + cb);
@@ -1500,6 +1545,61 @@ mod tests {
         // The tenor's step down is no longer counted, but the seventh is.
         let step = w.motion;
         assert_eq!(dropped, resolved - step + w.seventh, "{resolved} {dropped}");
+    }
+
+    #[test]
+    fn a_seventh_resolves_into_a_leading_tone_the_melody_has() {
+        // ii7 to V7 to I under a melody D5, B4, C5: the seventh of Dm7 (C) must fall
+        // to B though the melody has B too.
+        use playford_core::Step::*;
+        let w = Weights::default();
+        let ranges = Ranges {
+            voices: vec![(36, 64), (41, 67), (52, 76), (62, 86)],
+            hands: Vec::new(),
+        };
+        let melody = [
+            SpelledPitch::new(D, 0, 5),
+            SpelledPitch::new(B, 0, 4),
+            SpelledPitch::new(C, 0, 5),
+        ];
+        let mut failures = 0;
+        // Every way in: what comes before decides which voice has the seventh.
+        for first in ["C", "Am", "F", "C/E", "Em"] {
+            let chords: Vec<ChordContext> = [first, "Dm7", "G7", "C"]
+                .iter()
+                .enumerate()
+                .map(|(k, s)| {
+                    let mut c = chord(s, "C");
+                    if k > 0 {
+                        c.fixed.push(FixedNote {
+                            line: 0,
+                            pitch: melody[k - 1],
+                            above: true,
+                        });
+                    } else {
+                        c.fixed.push(FixedNote {
+                            line: 0,
+                            pitch: SpelledPitch::new(E, 0, 5),
+                            above: true,
+                        });
+                    }
+                    c
+                })
+                .collect();
+            let v: Vec<Voicing> = voice_chords(&chords, &ranges, &w)
+                .into_iter()
+                .map(Option::unwrap)
+                .collect();
+            for (i, p) in v[1].pitches.iter().enumerate() {
+                if PitchName::of(*p).to_string() == "C" {
+                    let d = p.midi() - v[2].pitches[i].midi();
+                    if !matches!(d, 1 | 2) {
+                        failures += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(failures, 0);
     }
 
     #[test]
