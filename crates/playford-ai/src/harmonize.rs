@@ -16,6 +16,7 @@ use std::ops::Range;
 
 use playford_core::{Document, Fraction, NoteId, PartId, Score, StaffId, Transaction};
 use playford_theory::{Rest, Rules, Texture, VoiceOptions, Weights};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::feature::{Context, Feature, FeatureInfo, Outcome, PREAMBLE, arg_bool, score_context};
@@ -25,7 +26,13 @@ use crate::harmony::{
 use crate::provider::{AiError, Effort, Message, Request};
 
 pub fn schema() -> Value {
-    json!({
+    schema_for(false)
+}
+
+/// The answer's schema; with `arrange`, it also has the arrangement: which parts
+/// being voiced sit out where.
+fn schema_for(arrange: bool) -> Value {
+    let mut s = json!({
         "type": "object",
         "properties": {
             "summary": {"type": "string", "description": "Two to four plain sentences: the plan of the progression, its keys and cadences."},
@@ -51,7 +58,132 @@ pub fn schema() -> Value {
         },
         "required": ["summary", "spans"],
         "additionalProperties": false
-    })
+    });
+    if arrange {
+        s["properties"]["arrangement"] = json!({
+            "type": "array",
+            "description": "Passages where some of the parts being voiced sit out, in order and not overlapping; empty when every part plays throughout.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "from_bar": {"type": "integer", "description": "First bar of the passage, as in the score."},
+                    "to_bar": {"type": "integer", "description": "Last bar of the passage."},
+                    "resting": {"type": "array", "items": {"type": "string"}, "description": "Names of the parts that sit out for the whole passage."},
+                    "rationale": {"type": "string", "description": "One short plain sentence on why; it may be read aloud."}
+                },
+                "required": ["from_bar", "to_bar", "resting", "rationale"],
+                "additionalProperties": false
+            }
+        });
+    }
+    s
+}
+
+/// The model's answer: the chords, and with an ensemble to voice, who sits out where.
+#[derive(Clone, Debug, Deserialize)]
+struct Arranged {
+    #[serde(flatten)]
+    answer: Answer,
+    #[serde(default)]
+    arrangement: Vec<Passage>,
+}
+
+/// Bars where some parts being voiced rest.
+#[derive(Clone, Debug, Deserialize)]
+struct Passage {
+    from_bar: i64,
+    to_bar: i64,
+    resting: Vec<String>,
+    rationale: String,
+}
+
+/// The rests an arrangement asks for, and a line for each passage; or what is wrong
+/// with it.
+fn plan_rests(
+    score: &Score,
+    range: &Range<usize>,
+    target: &Target,
+    passages: &[Passage],
+) -> Result<(Vec<Rest>, Vec<String>), String> {
+    let mut rests = Vec::new();
+    let mut lines = Vec::new();
+    let mut after: Option<i64> = None;
+    let (first, last) = (
+        score.measure_number(range.start),
+        score.measure_number(range.end - 1),
+    );
+    for p in passages {
+        let place = |n: i64| {
+            score
+                .measure_index_for_number(n)
+                .filter(|i| range.contains(i))
+                .ok_or_else(|| {
+                    format!(
+                        "arrangement: bar {n} is not one of the bars harmonized ({first} to {last})"
+                    )
+                })
+        };
+        let (a, b) = (place(p.from_bar)?, place(p.to_bar)?);
+        if b < a {
+            return Err(format!(
+                "arrangement: a passage from bar {} to bar {} runs backwards",
+                p.from_bar, p.to_bar
+            ));
+        }
+        if after.is_some_and(|end| p.from_bar <= end) {
+            return Err(format!(
+                "arrangement: the passage from bar {} overlaps or comes before the one ending at bar {}; list passages in order without overlaps",
+                p.from_bar,
+                after.unwrap_or_default()
+            ));
+        }
+        after = Some(p.to_bar);
+        let mut names = Vec::new();
+        for name in &p.resting {
+            let part = target
+                .parts
+                .iter()
+                .copied()
+                .find(|id| {
+                    score
+                        .part(*id)
+                        .is_some_and(|q| q.name.eq_ignore_ascii_case(name.trim()))
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "arrangement: {:?} is not one of the parts being voiced ({})",
+                        name.trim(),
+                        target.names
+                    )
+                })?;
+            if rests
+                .iter()
+                .any(|r: &Rest| r.part == part && r.bars == (a..b + 1))
+            {
+                continue;
+            }
+            rests.push(Rest {
+                part,
+                bars: a..b + 1,
+            });
+            names.push(score.part(part).map_or("", |q| q.name.as_str()).to_string());
+        }
+        if names.is_empty() {
+            continue;
+        }
+        let bars = if a == b {
+            format!("bar {}", p.from_bar)
+        } else {
+            format!("bars {}–{}", p.from_bar, p.to_bar)
+        };
+        lines.push(format!(
+            "{bars}: {} {}. {}",
+            names.join(" and "),
+            if names.len() == 1 { "rests" } else { "rest" },
+            p.rationale.trim()
+        ));
+    }
+    Ok((rests, lines))
 }
 
 fn system(style: &str, realized: &str) -> String {
@@ -81,6 +213,8 @@ symbols for inversions (C/E).\n\
 /// Where the voiced notes go.
 struct Target {
     texture: Texture,
+    /// The parts voiced into, highest first.
+    parts: Vec<PartId>,
     /// Part names, for the prompt and the report.
     names: String,
     /// Parts that rest for some bars.
@@ -202,6 +336,7 @@ fn target(score: &Score, args: &Value, range: &Range<usize>) -> Result<Target, A
     }
     Ok(Target {
         texture,
+        parts,
         names,
         rests,
         rest_words,
@@ -264,6 +399,7 @@ fn build(
     range: Range<usize>,
     target: Option<&Target>,
     a: &Answer,
+    rests: &[Rest],
 ) -> Result<(Transaction, Vec<String>), String> {
     let skip = target.map(|t| t.texture.staves()).unwrap_or_default();
     let analysis = playford_theory::analyze(
@@ -341,7 +477,7 @@ fn build(
             texture: target.texture.clone(),
             around: None,
             weights: Weights::following(&Rules::all()),
-            rests: target.rests.clone(),
+            rests: rests.to_vec(),
         },
     )?;
     let mut problems: Vec<String> = voiced
@@ -413,7 +549,7 @@ impl Feature for Harmonize {
         FeatureInfo {
             id: "harmonize",
             title: "Harmonize",
-            description: "Writes a chord progression for the bars from the music already there (a melody, a bass, or both), the key and a style, and voices it in four parts into a piano or four one-staff parts. Replaces the harmony in those bars and the music of the staves it voices into.",
+            description: "Writes a chord progression for the bars from the music already there (a melody, a bass, or both), the key and a style, and voices it into a piano or other parts, deciding which of them sit out where. Replaces the harmony in those bars and the music of the staves it voices into.",
             args_schema: json!({
                 "type": "object",
                 "properties": {
@@ -421,6 +557,7 @@ impl Feature for Harmonize {
                     "texture": {"type": "string", "enum": ["keyboard", "chorale"], "description": "For a two-staff part: \"keyboard\" (three voices above the bass, the default) or \"chorale\" (two voices a staff)."},
                     "voice": {"type": "boolean", "description": "Write the voiced notes (the default) or, when false, only the chord symbols."},
                     "replace": {"type": "boolean", "description": "Allow voicing into staves that already have notes in these bars, replacing them."},
+                    "arrange": {"type": "boolean", "description": "Let the model decide which of the parts being voiced sit out where (the default); false keeps every part playing except where rests says."},
                     "rests": {"type": "array", "items": {"type": "string"}, "description": "Parts being voiced into that sit out for some bars, each as \"Part: bars\" (\"Oboe: 5-8\"). The lowest part still playing takes the bass."},
                     "style": {"type": "string", "description": "\"common practice\" (the default), \"jazz\", \"pop\", \"hymn\", \"modal\" and so on."},
                     "notes": {"type": "string", "description": "Anything the composer should know: \"end on a half cadence\", \"keep to diatonic chords\"."}
@@ -446,6 +583,7 @@ impl Feature for Harmonize {
             .unwrap_or("common practice");
         let voice = arg_bool(&cx.args, "voice")?.unwrap_or(true);
         let replace = arg_bool(&cx.args, "replace")?.unwrap_or(false);
+        let arrange = voice && arg_bool(&cx.args, "arrange")?.unwrap_or(true);
         let target = if voice {
             Some(target(cx.score, &cx.args, &range)?)
         } else {
@@ -499,8 +637,15 @@ impl Feature for Harmonize {
                 if !t.rest_words.is_empty() {
                     let _ = write!(
                         said,
-                        " Some parts sit out, so the chords there have fewer voices, and the lowest part still playing takes the bass: {}.",
+                        " The musician has some parts sit out, so the chords there have fewer voices, and the lowest part still playing takes the bass: {}.",
                         t.rest_words.join("; ")
+                    );
+                }
+                if arrange {
+                    let _ = write!(
+                        said,
+                        "\n\nYou also arrange. In `arrangement`, list the passages where some of {} sit out, or leave it empty for everyone to play throughout. Rest a part only where the music gains from it: a quieter or lighter phrase, an entry saved for a climax, a contrast between sections. A resting part's chords lose a voice, and the lowest part still playing takes the bass, so where the harmony needs a bass keep a part that can carry one, and keep enough parts for each chord to read. Rests the musician set stay whatever the arrangement says.",
+                        t.names
                     );
                 }
                 said
@@ -525,12 +670,34 @@ impl Feature for Harmonize {
         let mut r = Request::new(system(style, &realized), vec![Message::user(user)]);
         r.effort = Some(Effort::High);
         r.max_tokens = 32_000;
-        let answer: Answer = cx.session.structured(r, schema(), |a: &Answer| {
-            build(&score, range.clone(), target.as_ref(), a).map(|_| ())
-        })?;
+        // The musician's rests, and the arrangement's.
+        let rests_for = |a: &Arranged| -> Result<(Vec<Rest>, Vec<String>), String> {
+            let Some(t) = &target else {
+                return Ok((Vec::new(), Vec::new()));
+            };
+            let (mut rests, lines) = plan_rests(&score, &range, t, &a.arrangement)?;
+            rests.extend(t.rests.iter().cloned());
+            Ok((rests, lines))
+        };
+        let arranged: Arranged = cx.session.structured(
+            r,
+            schema_for(target.is_some() && arrange),
+            |a: &Arranged| {
+                let (rests, _) = rests_for(a)?;
+                build(&score, range.clone(), target.as_ref(), &a.answer, &rests).map(|_| ())
+            },
+        )?;
+        let (rests, plan) = rests_for(&arranged).map_err(AiError::Unusable)?;
+        let answer = arranged.answer;
         let (tx, issues) =
-            build(&score, range, target.as_ref(), &answer).map_err(AiError::Unusable)?;
+            build(&score, range, target.as_ref(), &answer, &rests).map_err(AiError::Unusable)?;
         let mut text = report(&answer, None);
+        if !plan.is_empty() {
+            text.push_str("\nArrangement:\n");
+            for line in &plan {
+                let _ = writeln!(text, "  {line}");
+            }
+        }
         if let Some(t) = &target {
             let _ = write!(
                 text,
@@ -743,6 +910,128 @@ vln 1-4: | E5:2 C5:2 | D5:2 B4:2 | C5:2 E5:2 | C5:1 |
             assert!(e.contains(says), "{e}");
             assert!(requests.is_empty());
         }
+    }
+
+    /// A wind quintet: the melody in the flute, the other four empty.
+    const QUINTET: &str = r#"ptf 1
+part fl "Flute"
+part ob "Oboe"
+part cl "Clarinet"
+part hn "Horn"
+part bn "Bassoon" clefs bass
+global 1-4: | time 4/4 key C major | | | |
+fl 1-4: | E5:2 C5:2 | D5:2 B4:2 | C5:2 E5:2 | C5:1 |
+"#;
+
+    fn arranged(arrangement: Value) -> String {
+        let mut a: Value = serde_json::from_str(&good()).unwrap();
+        a["arrangement"] = arrangement;
+        a.to_string()
+    }
+
+    fn staff_of(s: &Score, name: &str) -> StaffId {
+        s.parts().find(|p| p.name == name).unwrap().staves[0]
+    }
+
+    #[test]
+    fn the_model_decides_who_sits_out() {
+        let doc = playford_io::ptf::load(QUINTET).unwrap();
+        let reply = arranged(json!([
+            {"from_bar": 3, "to_bar": 4, "resting": ["oboe"], "rationale": "A lighter close."}
+        ]));
+        let (out, requests) = run(doc.score(), json!({}), &[&reply]);
+        let out = out.unwrap();
+        let sent = serde_json::to_string(&requests[0]).unwrap();
+        assert!(sent.contains("You also arrange"), "{sent}");
+        assert!(sent.contains("\"arrangement\""), "{sent}");
+        assert!(
+            out.text
+                .contains("Arrangement:\n  bars 3–4: Oboe rests. A lighter close."),
+            "{}",
+            out.text
+        );
+        let mut d = Document::scratch(doc.score(), 0);
+        d.apply(&out.transaction.unwrap()).unwrap();
+        let s = d.score();
+        assert!(has_notes(s, staff_of(s, "Oboe"), &(0..2)));
+        assert!(!has_notes(s, staff_of(s, "Oboe"), &(2..4)));
+        for name in ["Clarinet", "Horn", "Bassoon"] {
+            assert!(has_notes(s, staff_of(s, name), &(0..4)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_arrangement_is_sent_back() {
+        let doc = playford_io::ptf::load(QUINTET).unwrap();
+        for (plan, says) in [
+            (
+                json!([{"from_bar": 1, "to_bar": 2, "resting": ["Flute"], "rationale": "x"}]),
+                "\\\"Flute\\\" is not one of the parts being voiced",
+            ),
+            (
+                json!([{"from_bar": 3, "to_bar": 9, "resting": ["Horn"], "rationale": "x"}]),
+                "bar 9 is not one of the bars harmonized (1 to 4)",
+            ),
+            (
+                json!([{"from_bar": 3, "to_bar": 2, "resting": ["Horn"], "rationale": "x"}]),
+                "runs backwards",
+            ),
+            (
+                json!([
+                    {"from_bar": 2, "to_bar": 3, "resting": ["Horn"], "rationale": "x"},
+                    {"from_bar": 3, "to_bar": 4, "resting": ["Oboe"], "rationale": "x"}
+                ]),
+                "without overlaps",
+            ),
+        ] {
+            let (out, requests) = run(doc.score(), json!({}), &[&arranged(plan), &good()]);
+            out.unwrap();
+            assert_eq!(requests.len(), 2);
+            let repair = serde_json::to_string(&requests[1]).unwrap();
+            assert!(repair.contains(says), "{says}: {repair}");
+        }
+    }
+
+    #[test]
+    fn the_musicians_rests_stay_beside_the_arrangement() {
+        let doc = playford_io::ptf::load(QUINTET).unwrap();
+        let reply = arranged(json!([
+            {"from_bar": 4, "to_bar": 4, "resting": ["Horn"], "rationale": "Space for the cadence."}
+        ]));
+        let (out, requests) = run(doc.score(), json!({"rests": ["Oboe: 1"]}), &[&reply]);
+        let out = out.unwrap();
+        let sent = serde_json::to_string(&requests[0]).unwrap();
+        assert!(
+            sent.contains("The musician has some parts sit out"),
+            "{sent}"
+        );
+        assert!(out.text.contains("bar 4: Horn rests."), "{}", out.text);
+        let mut d = Document::scratch(doc.score(), 0);
+        d.apply(&out.transaction.unwrap()).unwrap();
+        let s = d.score();
+        assert!(!has_notes(s, staff_of(s, "Oboe"), &(0..1)));
+        assert!(has_notes(s, staff_of(s, "Oboe"), &(1..4)));
+        assert!(!has_notes(s, staff_of(s, "Horn"), &(3..4)));
+        assert!(has_notes(s, staff_of(s, "Horn"), &(0..3)));
+    }
+
+    #[test]
+    fn chords_alone_and_arrange_false_are_not_arranged() {
+        let doc = playford_io::ptf::load(QUINTET).unwrap();
+        let (out, requests) = run(doc.score(), json!({"voice": false}), &[&good()]);
+        out.unwrap();
+        let schema = requests[0].output_schema.as_ref().unwrap();
+        assert!(schema["properties"].get("arrangement").is_none());
+        let sent = serde_json::to_string(&requests[0]).unwrap();
+        assert!(!sent.contains("You also arrange"));
+        let (out, requests) = run(doc.score(), json!({"arrange": false}), &[&good()]);
+        out.unwrap();
+        let schema = requests[0].output_schema.as_ref().unwrap();
+        assert!(schema["properties"].get("arrangement").is_none());
+        assert_eq!(
+            crate::pipeline::schema_problems(&schema_for(true)),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
