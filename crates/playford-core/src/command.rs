@@ -283,6 +283,13 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         composer: Option<String>,
     },
+    /// Say which parts the voice-leading checks compare as one group: each group a
+    /// list of parts, no part in two. Parts in no group follow the default: a score
+    /// of up to eight parts is one texture, a larger one is checked by instrument
+    /// family. An empty list goes back to the default for every part.
+    SetCheckGroups {
+        groups: Vec<Vec<PartRef>>,
+    },
     /// Add a part, filled with rests in every existing measure. Returns the part and staff IDs.
     AddPart {
         /// Display name, unique within the score.
@@ -566,6 +573,7 @@ impl Command {
     pub fn name(&self) -> &'static str {
         match self {
             Command::SetMetadata { .. } => "set_metadata",
+            Command::SetCheckGroups { .. } => "set_check_groups",
             Command::AddPart { .. } => "add_part",
             Command::RemovePart { .. } => "remove_part",
             Command::InsertMeasures { .. } => "insert_measures",

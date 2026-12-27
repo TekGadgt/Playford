@@ -13,6 +13,9 @@ pub struct Span {
     pub col: usize,
 }
 
+/// One group of the `groups` line: its aliases, each where it was written.
+pub type Group = Vec<(String, Span)>;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ast {
     pub title: Option<String>,
@@ -22,6 +25,9 @@ pub struct Ast {
     pub globals: Vec<GlobalLine>,
     pub lines: Vec<MusicLine>,
     pub harmony: Vec<HarmonyLine>,
+    /// The `groups` line: the parts the voice-leading checks compare together, by
+    /// alias, a list for each group.
+    pub groups: Option<(Vec<Group>, Span)>,
     /// The largest ID written anywhere, or 0.
     pub max_id: u64,
 }

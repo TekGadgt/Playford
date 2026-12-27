@@ -11,8 +11,8 @@ use super::lex::{Tok, Token, lex_line_in};
 use super::{MAX_DOCUMENT_BYTES, MAX_ERRORS, MAX_ID, PtfError};
 
 /// Words that cannot be part aliases, because they start other kinds of line.
-pub(crate) const RESERVED: [&str; 7] = [
-    "ptf", "title", "composer", "next-id", "part", "global", "harmony",
+pub(crate) const RESERVED: [&str; 8] = [
+    "ptf", "title", "composer", "next-id", "part", "global", "harmony", "groups",
 ];
 
 /// Parses a PTF document. Every line is checked; all syntax errors are returned (up to a
@@ -256,6 +256,34 @@ impl Parser<'_> {
                     })?;
                 self.end()?;
                 ast.next_id = Some(n);
+                Ok(())
+            }
+            "groups" => {
+                self.i += 1;
+                if ast.groups.is_some() {
+                    return Err(PtfError::at(span.line, span.col, "groups is given twice"));
+                }
+                let mut groups = vec![Vec::new()];
+                while self.i < self.toks.len() {
+                    if self.peek() == Some(&Tok::Bar) {
+                        self.i += 1;
+                        groups.push(Vec::new());
+                        continue;
+                    }
+                    let (alias, s) = self.word("a part alias, or | between groups")?;
+                    groups.last_mut().expect("never empty").push((alias, s));
+                }
+                if groups.iter().any(Vec::is_empty) {
+                    return Err(PtfError::at(
+                        span.line,
+                        span.col,
+                        "a group of the groups line names no parts",
+                    )
+                    .hint(
+                        "write the parts' aliases with | between groups: groups pno | vln vla vc",
+                    ));
+                }
+                ast.groups = Some((groups, span));
                 Ok(())
             }
             "part" => {

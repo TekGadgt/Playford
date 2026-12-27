@@ -171,6 +171,17 @@ pub struct Context<'a> {
 /// Most parts checked as one texture (an octet); more are checked by family.
 pub const CHAMBER: usize = 8;
 
+/// Which lines the voice-leading checks compare with each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    /// One the score names (`Score::check_groups`).
+    Named(usize),
+    /// Every part not in a named group, in chamber music.
+    Texture,
+    /// The parts of one instrument family, in a larger score.
+    Family(Option<Family>),
+}
+
 pub fn check(score: &Score, slices: &[Slice], cx: &Context, rules: &Rules) -> Vec<Issue> {
     let mut c = Checker {
         score,
@@ -280,16 +291,25 @@ impl Checker<'_> {
         self.families.get(&part).copied().flatten()
     }
 
-    /// The group a part's lines are checked in. Chamber music, up to an octet, is
-    /// one texture: every part is checked against every other, and its outer lines
-    /// are the highest and lowest sounding (a soloist over a piano is the top line,
-    /// the piano's right hand an inner one). A larger score is checked by sections
-    /// of one instrument family, since doublings across families are orchestration.
-    fn group(&self, part: PartId) -> Option<Family> {
-        if self.score.parts().count() <= CHAMBER {
-            return None;
+    /// The group a part's lines are checked in: one the score names for it, or by
+    /// default the whole texture for chamber music, up to an octet (every part is
+    /// checked against every other, and the outer lines are the highest and lowest
+    /// sounding: a soloist over a piano is the top line, the piano's right hand an
+    /// inner one), and for a larger score its section of one instrument family,
+    /// since doublings across families are orchestration.
+    fn group(&self, part: PartId) -> Group {
+        if let Some(i) = self
+            .score
+            .check_groups()
+            .iter()
+            .position(|g| g.contains(&part))
+        {
+            return Group::Named(i);
         }
-        self.instrument(part).map(|i| i.family)
+        if self.score.parts().count() <= CHAMBER {
+            return Group::Texture;
+        }
+        Group::Family(self.instrument(part).map(|i| i.family))
     }
 
     fn range(&mut self) {
@@ -387,7 +407,7 @@ impl Checker<'_> {
 
     /// The notes of a slice by group, each group's lines top to bottom.
     fn groups<'s>(&self, s: &'s Slice) -> Vec<Vec<&'s Sounding>> {
-        let mut by: Vec<(Option<Family>, Vec<&Sounding>)> = Vec::new();
+        let mut by: Vec<(Group, Vec<&Sounding>)> = Vec::new();
         for n in &s.notes {
             let g = self.group(n.part);
             match by.iter_mut().find(|(f, _)| *f == g) {

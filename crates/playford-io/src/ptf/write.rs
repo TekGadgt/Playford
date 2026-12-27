@@ -555,6 +555,29 @@ fn write_with_next(score: &Score, opts: &WriteOptions, next_id: Option<u64>) -> 
         }
         w.out.push('\n');
     }
+    // The groups for the checks, when every part is written: a chunk of some parts
+    // leaves them alone rather than setting them to its own.
+    let all_parts = opts.parts.is_none();
+    let groups: Vec<Vec<&str>> = score
+        .check_groups()
+        .iter()
+        .filter(|_| all_parts)
+        .map(|g| {
+            g.iter()
+                .filter_map(|id| {
+                    parts
+                        .iter()
+                        .position(|p| p.id == *id)
+                        .map(|k| names[k].as_str())
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|g| !g.is_empty())
+        .collect();
+    if !groups.is_empty() {
+        let text: Vec<String> = groups.iter().map(|g| g.join(" ")).collect();
+        let _ = writeln!(w.out, "groups {}", text.join(" | "));
+    }
 
     // From here on `w.out` is scratch space for one bar at a time.
     let mut doc = std::mem::take(&mut w.out);

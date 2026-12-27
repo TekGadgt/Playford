@@ -709,3 +709,79 @@ fn tempo_marks_are_checked_and_survive_bar_changes() {
     assert!(doc.score().tempo_at(5).is_none());
     assert!(validate(doc.score()).is_empty());
 }
+
+#[test]
+fn check_groups_are_kept_in_the_score() {
+    let mut doc = doc_with(&["Piano", "Violin", "Cello"], 1);
+    let groups = |doc: &Document| -> Vec<Vec<String>> {
+        let s = doc.score();
+        s.check_groups()
+            .iter()
+            .map(|g| g.iter().map(|p| s.part(*p).unwrap().name.clone()).collect())
+            .collect()
+    };
+    let before = doc.score().clone();
+    run(
+        &mut doc,
+        json!({"command": "set_check_groups", "groups": [
+            [{"name": "piano"}],
+            [{"name": "Violin"}, {"name": "Cello"}],
+        ]}),
+    );
+    assert_eq!(groups(&doc), [vec!["Piano"], vec!["Violin", "Cello"]]);
+    assert!(validate(doc.score()).is_empty());
+    let d = diff(&before, doc.score());
+    assert_eq!(
+        d.changes,
+        [Change::Metadata {
+            field: "grouping for the checks".into(),
+            before: None,
+            after: Some("Piano | Violin, Cello".into()),
+        }]
+    );
+
+    // A part in two groups, or an empty group, is refused and changes nothing.
+    let e = try_run(
+        &mut doc,
+        json!({"command": "set_check_groups", "groups": [
+            [{"name": "Piano"}, {"name": "Violin"}],
+            [{"name": "Violin"}],
+        ]}),
+    )
+    .unwrap_err();
+    assert!(
+        e.to_string().contains("Violin is in two check groups"),
+        "{e}"
+    );
+    let e = try_run(
+        &mut doc,
+        json!({"command": "set_check_groups", "groups": [[]]}),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("names no parts"), "{e}");
+    assert!(
+        try_run(
+            &mut doc,
+            json!({"command": "set_check_groups", "groups": [[{"name": "Oboe"}]]}),
+        )
+        .is_err()
+    );
+    assert_eq!(groups(&doc), [vec!["Piano"], vec!["Violin", "Cello"]]);
+
+    // Removing a part takes it out of its group, and a group left empty goes.
+    run(
+        &mut doc,
+        json!({"command": "remove_part", "part": {"name": "Piano"}}),
+    );
+    assert_eq!(groups(&doc), [vec!["Violin", "Cello"]]);
+    assert!(validate(doc.score()).is_empty());
+    doc.undo().unwrap();
+    assert_eq!(groups(&doc), [vec!["Piano"], vec!["Violin", "Cello"]]);
+
+    // An empty list goes back to the default.
+    run(
+        &mut doc,
+        json!({"command": "set_check_groups", "groups": []}),
+    );
+    assert!(doc.score().check_groups().is_empty());
+}

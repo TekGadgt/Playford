@@ -54,6 +54,12 @@ impl ScoreBuilder {
         self.score.metadata = metadata;
     }
 
+    /// Groups for the voice-leading checks, of parts added already (checked when the
+    /// score is validated).
+    pub fn set_check_groups(&mut self, groups: Vec<Vec<crate::PartId>>) {
+        self.score.check_groups = groups;
+    }
+
     /// Adds a part and its staves, after the parts added so far. `part.staves` is set
     /// from `staves`.
     pub fn add_part(&mut self, mut part: Part, staves: Vec<Staff>) {

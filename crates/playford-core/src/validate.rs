@@ -59,6 +59,20 @@ fn check_parts(c: &mut Checker) {
             c.fail(problem, []);
         }
     }
+    let mut grouped: Vec<PartId> = Vec::new();
+    for g in &s.check_groups {
+        if g.is_empty() {
+            c.fail("a check group is empty".to_string(), []);
+        }
+        for p in g {
+            if !s.part_data.contains_key(p) {
+                c.fail(format!("check group names missing part {p}"), []);
+            } else if grouped.contains(p) {
+                c.fail(format!("part {p} is in two check groups"), []);
+            }
+            grouped.push(*p);
+        }
+    }
     for p in s.part_data.values() {
         for (what, v) in [
             ("part name", Some(p.name.as_str())),

@@ -58,6 +58,8 @@ pno.2 0-3: | r:4 | G3:2. | R | R |
     - Harmony lines do not make bars: every bar they name must exist. Notes a span names that the document does not have are dropped.
     - **In chunks**, a harmony line replaces every span in its bars (`replace_harmony`): spans that cross the edges are cut back to the outside, except that a span written with its ID from the chunk's first bar (or to its last) keeps its part outside. A chunk without harmony lines leaves harmony alone.
 
+16. **Check groups.** `groups pno | vln vla vc` says which parts the voice-leading checks compare together (DESIGN §6): parts' aliases, with `|` between groups, each part in at most one group. A part in no group follows the default: a score of up to eight parts is one texture, a larger one is checked by instrument family. A document has at most one `groups` line. Playford writes it after the part lines, and only when it writes every part; a chunk with a `groups` line replaces the score's groups (`set_check_groups`), and one without leaves them alone. MusicXML has no place for it, so it is not exported.
+
 ## Grammar
 
 ```
@@ -65,6 +67,7 @@ document   = header* line*
 header     = "ptf" INT
            | "title" STRING | "composer" STRING | "next-id" INT
            | "part" ALIAS STRING part-opt* id?
+           | "groups" ALIAS+ ("|" ALIAS+)*
 part-opt   = "instrument" STRING | "clefs" (CLEF id?)+ | "transpose" SIGNED "/" SIGNED
 line       = global-line | harmony-line | music-line
 global-line = "global" range ":" "|" (cell "|")+

@@ -618,3 +618,23 @@ fn chunks_set_and_remove_tempo_marks() {
         "{out}"
     );
 }
+
+#[test]
+fn a_chunk_can_set_the_check_groups() {
+    let mut doc = minuet();
+    let text =
+        "ptf 1\npart vln \"Violin\"\npart pno \"Piano\" clefs treble bass\ngroups vln | pno\n";
+    let c = ptf::chunk(doc.score(), text).unwrap();
+    doc.apply(&c.transaction).unwrap();
+    assert_eq!(doc.score().check_groups().len(), 2);
+    // A chunk without a groups line leaves them as they are.
+    let c = ptf::chunk(doc.score(), &violin_chunk(&doc, 1..2)).unwrap();
+    doc.apply(&c.transaction).unwrap();
+    assert_eq!(doc.score().check_groups().len(), 2);
+    let e = chunk_errors(&doc, "ptf 1\npart vln \"Violin\"\ngroups vln | zz\n");
+    assert!(
+        e.iter()
+            .any(|e| e.to_string().contains("no part has the alias")),
+        "{e:?}"
+    );
+}

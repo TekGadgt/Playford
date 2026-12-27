@@ -799,11 +799,18 @@ fn a_pattern_must_name_a_part_being_voiced() {
 
 /// Horn and bassoon in octaves, in a quintet and in a larger score.
 fn octaves_found(extra_parts: usize) -> bool {
+    octaves_grouped(extra_parts, None)
+}
+
+fn octaves_grouped(extra_parts: usize, groups: Option<&str>) -> bool {
     let mut text = String::from(
         "ptf 1\npart fl \"Flute\"\npart ob \"Oboe\"\npart cl \"Clarinet\"\npart hn \"Horn\"\npart bn \"Bassoon\" clefs bass\n",
     );
     for i in 0..extra_parts {
         text += &format!("part x{i} \"Violin {}\"\n", i + 1);
+    }
+    if let Some(g) = groups {
+        text += &format!("groups {g}\n");
     }
     text += "global 1: | time 4/4 key C major |\n\
              hn 1: | C4:2 D4:2 |\n\
@@ -820,4 +827,14 @@ fn chamber_music_is_one_texture_and_larger_scores_go_by_family() {
     assert!(octaves_found(3), "an octet is chamber music");
     // Past an octet, doublings across families are orchestration.
     assert!(!octaves_found(4));
+}
+
+#[test]
+fn the_score_can_say_which_parts_are_checked_together() {
+    // The horn set apart from the quintet: its octaves with the bassoon are allowed.
+    assert!(!octaves_grouped(0, Some("hn | fl ob cl bn")));
+    // In a large score, horn and bassoon grouped together are checked together.
+    assert!(octaves_grouped(4, Some("hn bn")));
+    // Parts in no group follow the default.
+    assert!(octaves_grouped(0, Some("fl ob")));
 }

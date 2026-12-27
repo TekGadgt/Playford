@@ -25,6 +25,7 @@ pub fn load(text: &str) -> Result<Document, Vec<PtfError>> {
 }
 
 struct PartInfo {
+    id: PartId,
     staves: Vec<(StaffId, Clef)>,
 }
 
@@ -191,7 +192,35 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
                 })
                 .collect(),
         );
-        parts.insert(&decl.alias, PartInfo { staves });
+        parts.insert(&decl.alias, PartInfo { id, staves });
+    }
+
+    // Groups for the checks.
+    if let Some((groups, _)) = &ast.groups {
+        let mut out: Vec<Vec<PartId>> = Vec::new();
+        let mut seen = HashSet::new();
+        for g in groups {
+            let mut ids = Vec::new();
+            for (alias, s) in g {
+                match parts.get(alias.as_str()) {
+                    None => l.err(PtfError::at(
+                        s.line,
+                        s.col,
+                        format!("no part has the alias {alias:?}"),
+                    )),
+                    Some(_) if !seen.insert(alias.as_str()) => l.err(PtfError::at(
+                        s.line,
+                        s.col,
+                        format!("{alias} is in two groups; a part can be in only one"),
+                    )),
+                    Some(info) => ids.push(info.id),
+                }
+            }
+            if !ids.is_empty() {
+                out.push(ids);
+            }
+        }
+        builder.set_check_groups(out);
     }
 
     // Measures: which bars exist, and what the global lines say about them.

@@ -1041,6 +1041,29 @@ expression: command_schema()
       "type": "object"
     },
     {
+      "description": "Say which parts the voice-leading checks compare as one group: each group a\nlist of parts, no part in two. Parts in no group follow the default: a score\nof up to eight parts is one texture, a larger one is checked by instrument\nfamily. An empty list goes back to the default for every part.",
+      "properties": {
+        "command": {
+          "const": "set_check_groups",
+          "type": "string"
+        },
+        "groups": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/PartRef"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "groups"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Add a part, filled with rests in every existing measure. Returns the part and staff IDs.",
       "properties": {
         "before": {

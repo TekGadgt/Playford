@@ -52,6 +52,28 @@ pub(crate) fn execute(
             transposition,
             before,
         } => add_part(score, ids, name, instrument, staves, transposition, before)?,
+        Command::SetCheckGroups { groups } => {
+            let mut out: Vec<Vec<PartId>> = Vec::new();
+            for g in groups {
+                if g.is_empty() {
+                    return Err(CommandError::invalid("a check group names no parts"));
+                }
+                let mut ids = Vec::new();
+                for r in g {
+                    let id = resolve::part(score, r)?;
+                    if out.iter().chain([&ids]).any(|o| o.contains(&id)) {
+                        let name = score.part(id).map_or("", |p| p.name.as_str());
+                        return Err(CommandError::invalid(format!(
+                            "{name} is in two check groups; a part can be in only one"
+                        )));
+                    }
+                    ids.push(id);
+                }
+                out.push(ids);
+            }
+            score.check_groups = out;
+            Vec::new()
+        }
         Command::RemovePart { part } => {
             remove_part(score, resolve::part(score, part)?);
             Vec::new()
@@ -330,6 +352,10 @@ fn add_part(
 fn remove_part(score: &mut Score, pid: PartId) {
     let part = score.part_data.remove(&pid).expect("resolved part exists");
     score.parts.retain(|p| *p != pid);
+    for g in &mut score.check_groups {
+        g.retain(|p| *p != pid);
+    }
+    score.check_groups.retain(|g| !g.is_empty());
     for sid in part.staves {
         let measures: Vec<MeasureId> = score.measures.iter().copied().collect();
         for mid in measures {

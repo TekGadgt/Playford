@@ -245,6 +245,10 @@ pub struct Score {
     pub(crate) slurs: HashMap<SlurId, Slur>,
     /// Annotations (DESIGN §3.9). See `crate::annotation`.
     pub(crate) annotations: HashMap<AnnotationId, crate::annotation::Annotation>,
+    /// Parts whose lines the voice-leading checks compare as one group, in place of
+    /// the default (one texture up to an octet, families beyond). Each part is in at
+    /// most one group; none is empty.
+    pub(crate) check_groups: Vec<Vec<PartId>>,
     // Indexes. Derived from the tables above; the validator checks they agree.
     pub(crate) event_loc: HashMap<EventId, EventLoc>,
     pub(crate) note_owner: HashMap<NoteId, EventId>,
@@ -261,6 +265,12 @@ impl Score {
 
     pub fn metadata(&self) -> &Metadata {
         &self.metadata
+    }
+
+    /// The groups of parts the voice-leading checks compare together; parts in none
+    /// follow the default.
+    pub fn check_groups(&self) -> &[Vec<PartId>] {
+        &self.check_groups
     }
 
     /// Parts in score order.

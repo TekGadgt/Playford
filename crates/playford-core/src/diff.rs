@@ -526,6 +526,32 @@ pub fn diff(before: &Score, after: &Score) -> ScoreDiff {
         }
     }
 
+    // The groups for the checks, by part name.
+    let groups = |s: &Score| {
+        (!s.check_groups.is_empty()).then(|| {
+            s.check_groups
+                .iter()
+                .map(|g| {
+                    g.iter()
+                        .filter_map(|p| s.part(*p).map(|p| p.name.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+    };
+    if before.check_groups != after.check_groups {
+        let (b, a) = (groups(before), groups(after));
+        if b != a {
+            changes.push(Change::Metadata {
+                field: "grouping for the checks".into(),
+                before: b,
+                after: a,
+            });
+        }
+    }
+
     // Parts.
     for p in before.parts() {
         match after.part(p.id) {

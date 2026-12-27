@@ -192,6 +192,31 @@ impl Checker<'_> {
         // Bars, parts, time, key and bar kinds first.
         commands.extend(self.plan.commands.iter().cloned());
         lines.extend(self.plan.lines.iter().copied());
+
+        // Groups for the checks: a chunk that has the line sets them, by part name
+        // (its parts may be new).
+        if let Some((groups, span)) = &ast.groups {
+            let mut refs = Vec::new();
+            for g in groups {
+                let mut group = Vec::new();
+                for (alias, s) in g {
+                    match ast.parts.iter().find(|p| p.alias == *alias) {
+                        Some(decl) => group.push(PartRef::Name {
+                            name: decl.name.clone(),
+                        }),
+                        None => self.err(
+                            PtfError::at(s.line, s.col, format!("no part has the alias {alias:?}"))
+                                .hint(
+                                    "declare it with a part line, such as: part vln \"Violin\" @p1",
+                                ),
+                        ),
+                    }
+                }
+                refs.push(group);
+            }
+            commands.push(Command::SetCheckGroups { groups: refs });
+            lines.push(span.line);
+        }
         let parts = &self.plan.parts;
 
         // Music lines.

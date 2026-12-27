@@ -49,6 +49,7 @@ fn transaction_schema_includes_every_command() {
         "remove_voice",
         "create_tuplet",
         "remove_tuplet",
+        "set_check_groups",
     ] {
         assert!(
             schema.contains(&format!("\"{name}\"")),

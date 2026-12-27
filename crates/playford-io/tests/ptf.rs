@@ -581,3 +581,59 @@ fn tempo_marks_round_trip_and_bad_ones_are_reported() {
         assert!(errs[0].message.contains(want), "{bad}: {errs:#?}");
     }
 }
+
+const TRIO: &str = r#"ptf 1
+part pno "Piano" clefs treble bass
+part vln "Violin"
+part vc "Cello" clefs bass
+groups pno | vln vc
+global 1: | time 4/4 key C major |
+vln 1: | C5:2 D5:2 |
+"#;
+
+#[test]
+fn check_groups_load_and_write() {
+    let doc = load(TRIO);
+    let s = doc.score();
+    let names: Vec<Vec<&str>> = s
+        .check_groups()
+        .iter()
+        .map(|g| {
+            g.iter()
+                .map(|p| s.part(*p).unwrap().name.as_str())
+                .collect()
+        })
+        .collect();
+    assert_eq!(names, [vec!["Piano"], vec!["Violin", "Cello"]]);
+    let text = plain(s);
+    assert!(text.contains("\ngroups piano | violin cello\n"), "{text}");
+    assert_eq!(load(&text).score().check_groups().len(), 2);
+    // A chunk of some parts leaves the groups out.
+    let some = ptf::write(
+        s,
+        &WriteOptions {
+            parts: Some(vec![s.parts().nth(1).unwrap().id]),
+            ..WriteOptions::default()
+        },
+    );
+    assert!(!some.contains("groups"), "{some}");
+    // No groups line, no groups.
+    assert!(!plain(load(MINUET).score()).contains("groups"));
+}
+
+#[test]
+fn check_group_mistakes_are_reported() {
+    for (line, message) in [
+        ("groups pno | vln pno", "pno is in two groups"),
+        ("groups pno | zz", "no part has the alias \"zz\""),
+        ("groups pno | | vln", "names no parts"),
+        ("groups pno\ngroups vln", "groups is given twice"),
+    ] {
+        let text = TRIO.replace("groups pno | vln vc", line);
+        let e = errors(&text);
+        assert!(
+            e.iter().any(|e| e.to_string().contains(message)),
+            "{line}: {e:?}"
+        );
+    }
+}
