@@ -27,7 +27,7 @@ mod written;
 pub use config::{Kind, ProviderConfig};
 pub use feature::{Context, Feature, FeatureInfo, Outcome};
 pub use log::Log;
-pub use pipeline::Session;
+pub use pipeline::{Event, Session};
 pub use provider::{
-    AiError, Effort, Message, Part, Provider, Request, Response, Role, Stop, ToolSpec, Usage,
+    AiError, Delta, Effort, Message, Part, Provider, Request, Response, Role, Stop, ToolSpec, Usage,
 };

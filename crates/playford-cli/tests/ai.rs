@@ -622,3 +622,47 @@ fn mcp_opens_each_suggestion_as_a_preview() {
     drop(input);
     child.wait().unwrap();
 }
+
+#[test]
+fn verbose_runs_show_each_call_and_repair_as_they_happen() {
+    let d = dir();
+    let c = duo_suggestions(&d.0);
+    // A first answer with one idea too few, then the cassette's two.
+    let good = std::fs::read_to_string(&c).unwrap();
+    let short = json!({"response": {
+        "model": "claude-opus-5-6",
+        "content": [{"type": "text", "text": "{\"alternatives\": []}\u{1b}[31m"}],
+        "stop": "end_turn",
+        "usage": {"input_tokens": 1200, "output_tokens": 30},
+    }})
+    .to_string();
+    std::fs::write(&c, format!("{short}\n{good}")).unwrap();
+    let (_, err) = ok(
+        &d.0,
+        &[
+            "ai",
+            "run",
+            "suggest",
+            "duo.ptf",
+            "-a",
+            "count=1",
+            "-a",
+            "alternatives=2",
+            "--replay",
+            c.to_str().unwrap(),
+            "--verbose",
+        ],
+    );
+    assert!(err.contains("--- call 1 to claude-opus-5-6 ---"), "{err}");
+    assert!(err.contains("[answer]\n{\"alternatives\": []}"), "{err}");
+    assert!(
+        !err.contains('\u{1b}'),
+        "model text reaches the terminal escaped: {err}"
+    );
+    assert!(
+        err.contains("Sent back for repair: it is not valid JSON"),
+        "{err}"
+    );
+    assert!(err.contains("--- call 2 to"), "{err}");
+    assert!(err.contains("--- 1200 tokens in, 30 out ---"), "{err}");
+}

@@ -1,13 +1,29 @@
 //! A feature's run: every call goes through a [`Session`], which keeps to the token
 //! budget, logs, and turns "ask for JSON" into generate → validate → repair.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::log::Log;
-use crate::provider::{AiError, Message, Provider, Request, Response, Stop, Usage};
+use crate::provider::{AiError, Delta, Message, Provider, Request, Response, Stop, Usage};
+
+/// What a watched session reports as it goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event<'e> {
+    /// A call to the model starts (the first is 1).
+    Call { number: u32, model: &'e str },
+    /// A piece of its reply.
+    Delta(Delta<'e>),
+    /// The call is done.
+    Done(Usage),
+    /// Its answer could not be used and goes back, for this reason.
+    Repair(&'e str),
+}
+
+/// Something that watches a session.
+type Watch = RefCell<Box<dyn FnMut(Event)>>;
 
 pub struct Session<'a> {
     provider: &'a dyn Provider,
@@ -17,6 +33,7 @@ pub struct Session<'a> {
     budget: Option<u64>,
     used: Cell<Usage>,
     calls: Cell<u32>,
+    watch: Option<Watch>,
 }
 
 /// How many times a bad answer is sent back for correction.
@@ -87,6 +104,20 @@ impl<'a> Session<'a> {
             budget,
             used: Cell::new(Usage::default()),
             calls: Cell::new(0),
+            watch: None,
+        }
+    }
+
+    /// The session, telling `watch` what happens as it happens: each call, its reply
+    /// as it streams in, and answers sent back for repair.
+    pub fn watched(mut self, watch: impl FnMut(Event) + 'static) -> Self {
+        self.watch = Some(RefCell::new(Box::new(watch)));
+        self
+    }
+
+    fn tell(&self, e: Event) {
+        if let Some(w) = &self.watch {
+            (w.borrow_mut())(e);
         }
     }
 
@@ -136,7 +167,22 @@ impl<'a> Session<'a> {
                 r = &clamped;
             }
         }
-        let result = self.provider.complete(r);
+        let result = match &self.watch {
+            Some(w) => {
+                self.tell(Event::Call {
+                    number: self.calls.get() + 1,
+                    model: self.provider.model(),
+                });
+                let result = self
+                    .provider
+                    .complete_watched(r, &mut |d| (w.borrow_mut())(Event::Delta(d)));
+                if let Ok(resp) = &result {
+                    self.tell(Event::Done(resp.usage));
+                }
+                result
+            }
+            None => self.provider.complete(r),
+        };
         self.calls.set(self.calls.get() + 1);
         let mut e = self.entry("call");
         e.insert("request".into(), json!(r));
@@ -199,6 +245,7 @@ impl<'a> Session<'a> {
                 // The provider threw its answer away; asking again may work.
                 Stop::SchemaFailed => {
                     why = "the answer did not fit the schema".into();
+                    self.tell(Event::Repair(&why));
                     continue;
                 }
                 _ => {}
@@ -215,6 +262,9 @@ impl<'a> Session<'a> {
                     } else {
                         w
                     };
+                    if tries <= REPAIRS {
+                        self.tell(Event::Repair(&why));
+                    }
                     r.messages.push(Message::assistant(resp.content));
                     r.messages.push(Message::user(format!(
                         "That answer could not be used: {why}. Reply again with the whole answer, corrected, as JSON only."
@@ -362,5 +412,49 @@ mod tests {
         assert_eq!(strip_fences("```json\n{}\n```"), "{}");
         assert_eq!(strip_fences(" {} "), "{}");
         assert_eq!(strip_fences("```\n[1]\n```\n"), "[1]");
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+    use crate::mock::Scripted;
+    use std::rc::Rc;
+
+    #[test]
+    fn a_watched_session_tells_each_call_its_reply_and_each_repair() {
+        let p = Scripted::texts(&["not json", "{\"a\": 1}"]);
+        let log = Log::off();
+        let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+        let s = seen.clone();
+        let session = Session::new(&p, &log, "test", None).watched(move |e| {
+            s.borrow_mut().push(match e {
+                Event::Call { number, .. } => format!("call {number}"),
+                Event::Delta(Delta::Text(t)) => format!("text {t}"),
+                Event::Delta(Delta::Thinking(t)) => format!("thinking {t}"),
+                Event::Done(_) => "done".into(),
+                Event::Repair(why) => format!("repair {}", &why[..14]),
+            })
+        });
+        let v: Value = session
+            .structured(
+                Request::new("s", vec![Message::user("u")]),
+                json!({"type": "object"}),
+                |_: &Value| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(v["a"], 1);
+        assert_eq!(
+            *seen.borrow(),
+            [
+                "call 1",
+                "text not json",
+                "done",
+                "repair it is not vali",
+                "call 2",
+                "text {\"a\": 1}",
+                "done"
+            ]
+        );
     }
 }

@@ -12,7 +12,27 @@ use anthropic::types::beta::messages::MessageCreateParams;
 use anthropic::{CallError, Client, ClientBuilder, StreamError};
 use serde_json::{Value, json};
 
-use crate::provider::{AiError, Message, Part, Provider, Request, Response, Role, Stop, Usage};
+use crate::provider::{
+    AiError, Delta, Message, Part, Provider, Request, Response, Role, Stop, Usage,
+};
+use anthropic::types::beta::messages::{BetaContentBlockDelta, BetaMessageStreamEvent};
+
+/// Whether the model takes adaptive thinking (older ones take a token budget, or
+/// nothing).
+fn adaptive(model: &str) -> bool {
+    const OLD: &[&str] = &[
+        "claude-3",
+        "claude-haiku-4-5",
+        "claude-sonnet-4-5",
+        "claude-opus-4-5",
+        "claude-opus-4-1",
+        "claude-opus-4-0",
+        "claude-sonnet-4-0",
+        "claude-opus-4-2",
+        "claude-sonnet-4-2",
+    ];
+    !OLD.iter().any(|o| model.starts_with(o))
+}
 
 /// The default model: Claude Opus 5.6.
 pub const DEFAULT_MODEL: &str = "claude-opus-5-6";
@@ -216,14 +236,39 @@ impl Provider for Anthropic {
     }
 
     fn complete(&self, r: &Request) -> Result<Response, AiError> {
-        let params: MessageCreateParams = serde_json::from_value(body(&self.model, r))
+        self.send(r, None)
+    }
+
+    fn complete_watched(
+        &self,
+        r: &Request,
+        watch: &mut dyn FnMut(Delta),
+    ) -> Result<Response, AiError> {
+        self.send(r, Some(watch))
+    }
+}
+
+impl Anthropic {
+    /// One call, its reply streamed: to `watch` as it arrives, if given.
+    fn send(
+        &self,
+        r: &Request,
+        mut watch: Option<&mut dyn FnMut(Delta)>,
+    ) -> Result<Response, AiError> {
+        let mut b = body(&self.model, r);
+        // Thinking is shown only to someone watching: summarized rather than the
+        // default omitted. It changes what is shown, not what is billed.
+        if watch.is_some() && adaptive(&self.model) {
+            b["thinking"] = json!({"type": "adaptive", "display": "summarized"});
+        }
+        let params: MessageCreateParams = serde_json::from_value(b)
             .map_err(|e| AiError::Transport(format!("could not build the request: {e}")))?;
         let params = params.add_beta(FALLBACK_BETA);
         // Streamed even though only the whole message is wanted: the API refuses
         // unstreamed requests that may run past ten minutes, and the stream's
         // timeouts cover each wait for data rather than the whole reply.
         let reply = self.runtime.block_on(async {
-            let stream = self
+            let mut stream = self
                 .client
                 .beta()
                 .messages()
@@ -231,6 +276,23 @@ impl Provider for Anthropic {
                 .accumulate()
                 .await
                 .map_err(call_error)?;
+            if let Some(watch) = watch.as_mut() {
+                while let Some(event) = stream.try_next().await.map_err(stream_error)? {
+                    if let BetaMessageStreamEvent::ContentBlockDelta(e) = &event {
+                        // Output a fallback model replays was shown already.
+                        if e.replayed == Some(true) {
+                            continue;
+                        }
+                        match &e.delta {
+                            BetaContentBlockDelta::Text(d) => watch(Delta::Text(&d.text)),
+                            BetaContentBlockDelta::Thinking(d) if !d.thinking.is_empty() => {
+                                watch(Delta::Thinking(&d.thinking))
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
             stream.final_message().await.map_err(stream_error)
         })?;
         let v = serde_json::to_value(&reply)
@@ -365,6 +427,58 @@ mod tests {
         assert_eq!(sent.len(), 1);
         let seen = format!("{:?}", sent[0]);
         assert!(seen.contains(FALLBACK_BETA), "{seen}");
+    }
+
+    #[test]
+    fn a_watched_reply_arrives_in_pieces_with_its_thinking_summarized() {
+        let mock = MockHttpClient::new();
+        let mut events = reply_events("done");
+        events.insert(
+            1,
+            (
+                "content_block_start",
+                json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "thinking", "thinking": "", "signature": ""}}),
+            ),
+        );
+        events.insert(
+            2,
+            (
+                "content_block_delta",
+                json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": "Hmm."}}),
+            ),
+        );
+        events.insert(
+            3,
+            (
+                "content_block_stop",
+                json!({"type": "content_block_stop", "index": 0}),
+            ),
+        );
+        // The text block is now the second.
+        for e in &mut events[4..7] {
+            e.1["index"] = json!(1);
+        }
+        mock.push_events(events);
+        let client = Client::builder()
+            .api_key("test")
+            .max_retries(0)
+            .http_client(mock.clone())
+            .build()
+            .unwrap();
+        let p = Anthropic::with_client(client, DEFAULT_MODEL).unwrap();
+        let mut seen = Vec::new();
+        let r = p
+            .complete_watched(&request(), &mut |d| seen.push(format!("{d:?}")))
+            .unwrap();
+        assert_eq!(r.text(), "done");
+        assert_eq!(seen, ["Thinking(\"Hmm.\")", "Text(\"done\")"]);
+        assert_eq!(
+            mock.last_request().json()["thinking"],
+            json!({"type": "adaptive", "display": "summarized"})
+        );
+        assert!(!adaptive("claude-haiku-4-5") && adaptive(DEFAULT_MODEL));
     }
 
     #[test]

@@ -1138,6 +1138,7 @@ impl Playford {
             range,
             a.max_tokens.unwrap_or(ops::DEFAULT_BUDGET).min(left),
             &mut spent,
+            false,
         );
         self.ai_left = Some(left.saturating_sub(spent));
         let (outcome, usage) = run?;

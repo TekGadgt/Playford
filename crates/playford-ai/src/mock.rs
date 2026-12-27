@@ -95,7 +95,15 @@ impl Provider for Recorder {
     }
 
     fn complete(&self, r: &Request) -> Result<Response, AiError> {
-        let resp = self.inner.complete(r)?;
+        self.complete_watched(r, &mut |_| {})
+    }
+
+    fn complete_watched(
+        &self,
+        r: &Request,
+        watch: &mut dyn FnMut(crate::provider::Delta),
+    ) -> Result<Response, AiError> {
+        let resp = self.inner.complete_watched(r, watch)?;
         let entry = Entry {
             request: Some(r.clone()),
             response: resp.clone(),

@@ -400,6 +400,51 @@ pub fn features_text() -> String {
 
 /// Runs an AI feature on a score. What it says, and a line on what the run used;
 /// `spent` is set to the tokens used, whether the run succeeds or not.
+/// Prints a run as it happens, on standard error: each call, the model's thinking
+/// and answer as they stream in, and answers sent back for repair. Model text is
+/// made safe for the terminal first.
+fn show_progress() -> impl FnMut(playford_ai::Event) {
+    use playford_ai::{Delta, Event};
+    use std::io::Write as _;
+    // What is being printed: thinking (true) or the answer (false).
+    let mut now: Option<bool> = None;
+    move |e| {
+        let mut err = std::io::stderr().lock();
+        let _ = match e {
+            Event::Call { number, model } => {
+                now = None;
+                writeln!(err, "\n--- call {number} to {} ---", report::safe(model))
+            }
+            Event::Delta(d) => {
+                let (thinking, text) = match d {
+                    Delta::Thinking(t) => (true, t),
+                    Delta::Text(t) => (false, t),
+                };
+                if now != Some(thinking) {
+                    let _ = writeln!(
+                        err,
+                        "{}[{}]",
+                        if now.is_some() { "\n" } else { "" },
+                        if thinking { "thinking" } else { "answer" }
+                    );
+                    now = Some(thinking);
+                }
+                write!(err, "{}", report::safe_lines(text))
+            }
+            Event::Done(u) => writeln!(
+                err,
+                "\n--- {} tokens in, {} out ---",
+                u.input_tokens, u.output_tokens
+            ),
+            Event::Repair(why) => {
+                writeln!(err, "Sent back for repair: {}", report::safe_lines(why))
+            }
+        };
+        let _ = err.flush();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn ai_run(
     provider: &dyn playford_ai::Provider,
     score: &Score,
@@ -408,6 +453,7 @@ pub fn ai_run(
     bars: Option<Range<usize>>,
     budget: u64,
     spent: &mut u64,
+    verbose: bool,
 ) -> Result<(playford_ai::Outcome, String), Failure> {
     let ai = |e: playford_ai::AiError| Failure(e.to_string());
     let f = playford_ai::feature::find(feature).map_err(ai)?;
@@ -417,7 +463,10 @@ pub fn ai_run(
         )));
     }
     let log = playford_ai::Log::from_env();
-    let session = playford_ai::Session::new(provider, &log, feature, Some(budget));
+    let mut session = playford_ai::Session::new(provider, &log, feature, Some(budget));
+    if verbose {
+        session = session.watched(show_progress());
+    }
     let cx = playford_ai::Context {
         score,
         bars,

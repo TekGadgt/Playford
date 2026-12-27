@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::provider::{AiError, Message, Part, Provider, Request, Response, Role, Stop, Usage};
+use crate::provider::{
+    AiError, Delta, Message, Part, Provider, Request, Response, Role, Stop, Usage,
+};
 
 /// The default model: GPT-6.2 Sol.
 pub const DEFAULT_MODEL: &str = "gpt-6.2-sol";
@@ -266,6 +268,24 @@ impl Provider for OpenAi {
     }
 
     fn complete(&self, r: &Request) -> Result<Response, AiError> {
+        self.send(r, None)
+    }
+
+    fn complete_watched(
+        &self,
+        r: &Request,
+        watch: &mut dyn FnMut(Delta),
+    ) -> Result<Response, AiError> {
+        self.send(r, Some(watch))
+    }
+}
+
+impl OpenAi {
+    fn send(
+        &self,
+        r: &Request,
+        mut watch: Option<&mut dyn FnMut(Delta)>,
+    ) -> Result<Response, AiError> {
         let url = format!("{}/chat/completions", self.base_url);
         let b = body(&self.model, r, self.official());
         let mut attempt = 0;
@@ -302,7 +322,10 @@ impl Provider for OpenAi {
                     .with_config()
                     .limit(64 * 1024 * 1024)
                     .reader();
-                return parse(&gather(std::io::BufReader::new(reader))?);
+                return parse(&gather_watched(
+                    std::io::BufReader::new(reader),
+                    watch.take(),
+                )?);
             }
             // An error, or a server that does not stream: one JSON body.
             let text = resp
@@ -331,6 +354,14 @@ impl Provider for OpenAi {
 /// Reads a streamed reply (server-sent events of Chat Completions chunks) into the
 /// shape of an unstreamed one, for [`parse`].
 pub fn gather(input: impl std::io::BufRead) -> Result<Value, AiError> {
+    gather_watched(input, None)
+}
+
+/// [`gather`], giving `watch` the text and any reasoning as they arrive.
+fn gather_watched(
+    input: impl std::io::BufRead,
+    mut watch: Option<&mut dyn FnMut(Delta)>,
+) -> Result<Value, AiError> {
     let mut model = String::new();
     let mut text = String::new();
     let mut refusal: Option<String> = None;
@@ -372,6 +403,18 @@ pub fn gather(input: impl std::io::BufRead) -> Result<Value, AiError> {
         let delta = &choice["delta"];
         if let Some(t) = delta["content"].as_str() {
             text.push_str(t);
+            if let Some(w) = watch.as_mut() {
+                w(Delta::Text(t));
+            }
+        }
+        // Local servers often stream the model's reasoning beside its answer.
+        if let (Some(w), Some(t)) = (
+            watch.as_mut(),
+            delta["reasoning_content"]
+                .as_str()
+                .or_else(|| delta["reasoning"].as_str()),
+        ) {
+            w(Delta::Thinking(t));
         }
         if let Some(r) = delta["refusal"].as_str() {
             refusal.get_or_insert_with(String::new).push_str(r);
@@ -539,6 +582,15 @@ mod tests {
         assert_eq!(r.tool_calls().next().unwrap().2, &json!({"x": 2}));
         assert_eq!(r.usage.total(), 10);
 
+        let mut seen = Vec::new();
+        gather_watched(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Let me see.\"}}]}\n\n\
+             data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n"
+                .as_bytes(),
+            Some(&mut |d| seen.push(format!("{d:?}"))),
+        )
+        .unwrap();
+        assert_eq!(seen, ["Thinking(\"Let me see.\")", "Text(\"Hi\")"]);
         let failed = gather("data: {\"error\":{\"message\":\"overloaded\"}}\n\n".as_bytes());
         assert!(
             matches!(failed, Err(AiError::Api { status: None, ref message }) if message == "overloaded"),

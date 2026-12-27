@@ -276,4 +276,26 @@ pub trait Provider {
     /// The model asked for.
     fn model(&self) -> &str;
     fn complete(&self, request: &Request) -> Result<Response, AiError>;
+    /// Like `complete`, giving `watch` each piece of the reply as it arrives, with the
+    /// model's thinking summarized where the provider can show it. A provider that
+    /// does not stream gives the whole text once it has it.
+    fn complete_watched(
+        &self,
+        request: &Request,
+        watch: &mut dyn FnMut(Delta),
+    ) -> Result<Response, AiError> {
+        let r = self.complete(request)?;
+        let text = r.text();
+        if !text.is_empty() {
+            watch(Delta::Text(&text));
+        }
+        Ok(r)
+    }
+}
+
+/// A piece of a reply as it streams in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delta<'a> {
+    Text(&'a str),
+    Thinking(&'a str),
 }

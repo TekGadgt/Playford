@@ -30,6 +30,11 @@ pub struct ProviderFlags {
     /// Most tokens the run may use, in and out, over all its calls.
     #[arg(long, default_value_t = ops::DEFAULT_BUDGET)]
     max_tokens: u64,
+    /// Show the run as it happens, on standard error: each call to the model, its
+    /// thinking (summarized, for Claude) and its answer as they stream in, and
+    /// answers sent back for repair, with why.
+    #[arg(short, long)]
+    verbose: bool,
 }
 
 impl ProviderFlags {
@@ -171,6 +176,7 @@ pub fn run(cmd: AiCmd) -> Result<(), Failure> {
                 bars,
                 provider.max_tokens,
                 &mut 0,
+                provider.verbose,
             )?;
             println!("{}", report::safe_lines(&outcome.text));
             eprintln!("{usage}");
@@ -222,6 +228,7 @@ pub fn run(cmd: AiCmd) -> Result<(), Failure> {
                 bars,
                 provider.max_tokens,
                 &mut 0,
+                provider.verbose,
             )?;
             if out.json {
                 println!(
