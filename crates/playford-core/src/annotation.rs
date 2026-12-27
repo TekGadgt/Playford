@@ -186,13 +186,87 @@ pub fn symbol_words(s: &str) -> String {
     words.join(" ")
 }
 
-/// A Roman numeral in words: accidentals spelled out, and an applied chord's slash
-/// said as "of": "V7/ii" is "V7 of ii", "bVI" is "flat VI".
+/// A Roman numeral in words, for speech, where "vi" and "VI" sound alike: the number
+/// in words, then its quality as a chord symbol says it ("minor" for lower case,
+/// "diminished", "half-diminished", "augmented"; nothing for a plain upper-case
+/// numeral), then the figures (an inversion's one by one), and an applied chord's
+/// slash as "of". "ii65" is "two minor 6 5", "V7/V" is "five 7 of five", "vii°7" is
+/// "seven diminished 7", "bVI" is "flat six". What is not a plain numeral ("N6") is said
+/// as [`symbol_words`] says it.
 pub fn numeral_words(s: &str) -> String {
     s.split('/')
-        .map(symbol_words)
+        .map(|part| one_numeral_words(part).unwrap_or_else(|| symbol_words(part)))
         .collect::<Vec<_>>()
         .join(" of ")
+}
+
+const NUMBER_WORDS: [&str; 8] = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven",
+];
+
+fn one_numeral_words(s: &str) -> Option<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut rest = s;
+    loop {
+        if let Some(r) = rest.strip_prefix('b').or_else(|| rest.strip_prefix('♭')) {
+            words.push("flat".into());
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix('#').or_else(|| rest.strip_prefix('♯')) {
+            words.push("sharp".into());
+            rest = r;
+        } else {
+            break;
+        }
+    }
+    let len = rest
+        .find(|c: char| !matches!(c, 'I' | 'V' | 'i' | 'v'))
+        .unwrap_or(rest.len());
+    let (letters, mut rest) = rest.split_at(len);
+    let lower = letters.chars().all(|c| c.is_ascii_lowercase());
+    if letters.is_empty() || !(lower || letters.chars().all(|c| c.is_ascii_uppercase())) {
+        return None;
+    }
+    let n = match letters.to_ascii_uppercase().as_str() {
+        "I" => 1,
+        "II" => 2,
+        "III" => 3,
+        "IV" => 4,
+        "V" => 5,
+        "VI" => 6,
+        "VII" => 7,
+        _ => return None,
+    };
+    words.push(NUMBER_WORDS[n].into());
+    let marked = [
+        ("°", "diminished"),
+        ("ø", "half-diminished"),
+        ("+", "augmented"),
+    ]
+    .into_iter()
+    .find_map(|(mark, word)| rest.strip_prefix(mark).map(|r| (r, word)));
+    match marked {
+        Some((r, word)) => {
+            words.push(word.into());
+            rest = r;
+        }
+        None if lower => words.push("minor".into()),
+        None => {}
+    }
+    // Figures as digits, as chord symbols say them ("7"), but an inversion's said one
+    // by one ("6 5", "4 3", "4 2", "6 4"), not as a number.
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let (figures, rest) = rest.split_at(digits);
+    match figures {
+        "" => {}
+        "9" | "11" | "13" | "7" | "6" | "2" => words.push(figures.into()),
+        f => words.extend(f.chars().map(String::from)),
+    }
+    if !rest.is_empty() {
+        words.push(quality_words(rest));
+    }
+    Some(words.join(" "))
 }
 
 /// A chord symbol's quality in words: "m7" is "minor 7", "maj9" is "major 9".
@@ -1175,8 +1249,20 @@ mod tests {
         assert_eq!(symbol_words("G7sus4"), "G 7 sus4");
         assert_eq!(symbol_words("Eaug"), "E augmented");
         assert_eq!(symbol_words("bVI"), "flat VI");
-        assert_eq!(numeral_words("V7/ii"), "V7 of ii");
-        assert_eq!(numeral_words("vii°7/bVI"), "vii°7 of flat VI");
+        assert_eq!(numeral_words("V7/ii"), "five 7 of two minor");
+        assert_eq!(numeral_words("vii°7/bVI"), "seven diminished 7 of flat six");
+        // Case is heard: "minor" for lower case, nothing for upper.
+        assert_eq!(numeral_words("vi"), "six minor");
+        assert_eq!(numeral_words("VI"), "six");
+        assert_eq!(numeral_words("ii65"), "two minor 6 5");
+        assert_eq!(numeral_words("I64"), "one 6 4");
+        assert_eq!(numeral_words("V42"), "five 4 2");
+        assert_eq!(numeral_words("viiø7"), "seven half-diminished 7");
+        assert_eq!(numeral_words("III+"), "three augmented");
+        assert_eq!(numeral_words("IVmaj7"), "four major 7");
+        assert_eq!(numeral_words("#iv°7"), "sharp four diminished 7");
+        // Not a plain numeral: said as before.
+        assert_eq!(numeral_words("N6"), "N6");
         assert_eq!(symbol_words("C"), "C");
         assert_eq!(symbol_words("G7/B"), "G 7 over B");
         assert_eq!(symbol_words("V65"), "V65");

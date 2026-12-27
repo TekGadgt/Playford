@@ -353,7 +353,7 @@ Candidate AI-assisted features to discuss with users:
 - summaries of dense passages
 - braille music export
 - adjustable verbosity and custom terminology for descriptions: octaves said only after a leap (as braille music marks them), harmony on or off, reading one part at a time or every part a bar at a time
-- how Roman numerals should be spoken: their case (major or minor) is lost in speech, so "vi" and "VI" sound alike
+- how Roman numerals should be spoken. Their case (major or minor) is lost in speech, so "vi" and "VI" would sound alike. For now the number is said in words and the quality after it, as a chord symbol says it: "vi" is "six minor", "VI" is "six", "vii°7" is "seven diminished 7", "ii65" is "two minor 6 5", "V7/V" is "five 7 of five". Whether this suits blind musicians, or they would rather hear "minor six" or the letters, is to be checked with them; it is one function (`numeral_words`) to change.
 
 ---
 
