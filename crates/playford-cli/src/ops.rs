@@ -108,6 +108,45 @@ fn plain_words(what: &str, text: &str, ok: impl Fn(char) -> bool) -> Result<(), 
     Ok(())
 }
 
+/// Refuses a change from an AI feature that does more than rewrite chords and notes
+/// in the bars it was given. The features build their own commands, but where they
+/// land comes from the model's answer, and over MCP a change may be applied unseen.
+fn within(
+    score: &Score,
+    tx: &playford_core::Transaction,
+    range: &Range<usize>,
+) -> Result<(), String> {
+    use playford_core::{Command, MeasureRef};
+    let index = |m: &MeasureRef| match m {
+        MeasureRef::Id { id } => score.measure_index(*id),
+        MeasureRef::Number { number } => score.measure_index_for_number(*number),
+    };
+    let shown = |i: usize| score.measure_number(i);
+    for c in &tx.commands {
+        let (from, count) = match c {
+            Command::ReplaceHarmony { from, count, .. } => (from, *count as usize),
+            Command::ReplaceBars { from, bars, .. } => (from, bars.len()),
+            other => {
+                return Err(format!(
+                    "the change includes a {} command, which AI features may not make",
+                    other.name()
+                ));
+            }
+        };
+        let start = index(from).ok_or("the change names a bar the score does not have")?;
+        if start < range.start || start + count > range.end {
+            return Err(format!(
+                "the change reaches bars {} to {}, outside bars {} to {} it was given",
+                shown(start),
+                shown(start + count.max(1) - 1),
+                shown(range.start),
+                shown(range.end.max(range.start + 1) - 1),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The instrument table as text: ID, name, sounding range, comfortable range, and
 /// transposition, one instrument a line.
 pub fn instruments_text() -> String {
@@ -350,6 +389,11 @@ pub fn ai_run(
         Err(e) => session.finish(Err(e)),
     }
     let outcome = result.map_err(ai)?;
+    if let Some(tx) = &outcome.transaction {
+        let range = cx.bars.clone().unwrap_or(0..score.measure_count());
+        within(score, tx, &range)
+            .map_err(|m| Failure(format!("{feature}: {m}; nothing was changed")))?;
+    }
     let used = session.used();
     let calls = session.calls();
     let usage = format!(
@@ -361,4 +405,38 @@ pub fn ai_run(
         used.output_tokens
     );
     Ok((outcome, usage))
+}
+
+#[cfg(test)]
+mod guard {
+    use super::*;
+    use playford_core::{Command, MeasureRef, Transaction};
+
+    #[test]
+    fn ai_changes_stay_in_their_bars() {
+        let doc = playford_io::ptf::load(
+            "ptf 1\npart p \"Piano\" clefs treble bass\nglobal 1-4: | time 4/4 | | | |\n",
+        )
+        .unwrap();
+        let s = doc.score();
+        let harmony = |n, count| Command::ReplaceHarmony {
+            from: MeasureRef::Number { number: n },
+            count,
+            spans: Vec::new(),
+        };
+        let tx = |c| Transaction::single(c);
+        assert!(within(s, &tx(harmony(2, 2)), &(1..3)).is_ok());
+        let err = within(s, &tx(harmony(2, 3)), &(1..3)).unwrap_err();
+        assert!(err.contains("bars 2 to 4, outside bars 2 to 3"), "{err}");
+        let err = within(
+            s,
+            &tx(Command::RemoveMeasures {
+                from: MeasureRef::Number { number: 1 },
+                count: 1,
+            }),
+            &(0..4),
+        )
+        .unwrap_err();
+        assert!(err.contains("remove_measures"), "{err}");
+    }
 }
