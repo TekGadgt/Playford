@@ -87,7 +87,7 @@ pub use instrument::{Family, Instrument};
 pub use model::{
     DEFAULT_KEY, DEFAULT_TIME, Event, EventKind, EventLoc, MAX_EVENTS, MAX_MEASURES, MAX_PARTS,
     MAX_STAFF_MEASURES, MAX_TEXT_LEN, MAX_VOICES, Measure, Metadata, Note, Part, Score, Slur,
-    SlurEnd, Staff, StaffMeasure, Tuplet, text_problem,
+    SlurEnd, Staff, StaffMeasure, Tuplet, is_bidi_control, is_invisible, text_problem,
 };
 pub use navigate::{Caret, Move, navigate};
 pub use pitch::{ParsePitchError, SpelledPitch, Step};

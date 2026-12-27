@@ -92,18 +92,23 @@ fn part_name(score: &Score, id: PartId) -> String {
         .map_or_else(|| id.to_string(), |p| safe(&p.name))
 }
 
-/// Text from a score, with any control characters escaped so it cannot rewrite the
-/// terminal. Core already refuses them; this is a second line of defence.
 /// Like [`safe`], but keeps line breaks: for multi-line messages that may quote input.
 pub fn safe_lines(s: &str) -> String {
     s.split('\n').map(safe).collect::<Vec<_>>().join("\n")
 }
 
+/// Text from a score, with control characters escaped so it cannot rewrite the
+/// terminal, and bidirectional controls and invisible characters escaped so it
+/// cannot pass for other text. Core already refuses control characters and
+/// bidirectional controls; this is a second line of defence.
 pub fn safe(s: &str) -> String {
-    if s.chars().any(char::is_control) {
+    let hidden = |c: char| {
+        c.is_control() || playford_core::is_bidi_control(c) || playford_core::is_invisible(c)
+    };
+    if s.chars().any(hidden) {
         s.chars()
             .flat_map(|c| {
-                if c.is_control() {
+                if hidden(c) {
                     c.escape_default().collect::<Vec<_>>()
                 } else {
                     vec![c]

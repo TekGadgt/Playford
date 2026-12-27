@@ -43,12 +43,32 @@ pub fn text_problem(what: &str, s: &str) -> Option<String> {
             "the {what} contains a control character (such as a newline or tab)"
         ));
     }
+    if s.chars().any(is_bidi_control) {
+        return Some(format!(
+            "the {what} contains a character that reorders text as it is shown (a bidirectional override or isolate)"
+        ));
+    }
     if s.chars().count() > MAX_TEXT_LEN {
         return Some(format!(
             "the {what} is longer than {MAX_TEXT_LEN} characters"
         ));
     }
     None
+}
+
+/// The bidirectional embeddings, overrides and isolates, which change the order text
+/// is shown in, so a name can be made to look like another (U+202A to U+202E and
+/// U+2066 to U+2069). The marks (U+200E, U+200F, U+061C) only nudge neutral
+/// characters and are left alone.
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Characters that show as nothing and join nothing: zero-width space, word joiner
+/// and byte-order mark. (The zero-width joiner and non-joiner are left alone: some
+/// scripts and emoji need them.)
+pub fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200B}' | '\u{2060}' | '\u{FEFF}')
 }
 
 /// Most parts a score may have.

@@ -613,6 +613,24 @@ fn names_cannot_hold_control_characters() {
 }
 
 #[test]
+fn names_cannot_reorder_how_they_are_shown() {
+    let mut doc = doc_with(&[], 0);
+    // "Violin" with a right-to-left override, shown as something else.
+    let err = try_run(
+        &mut doc,
+        json!({"command": "add_part", "name": "Vio\u{202E}nil"}),
+    )
+    .unwrap_err();
+    assert!(err.message.contains("reorders text"), "{}", err.message);
+    // Scripts that need joiners are fine.
+    try_run(
+        &mut doc,
+        json!({"command": "add_part", "name": "می\u{200C}خواهم"}),
+    )
+    .unwrap();
+}
+
+#[test]
 fn transaction_labels_cannot_hold_control_characters() {
     let mut doc = doc_with(&[], 0);
     let tx: Transaction = serde_json::from_value(json!({
