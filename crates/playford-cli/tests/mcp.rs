@@ -38,6 +38,8 @@ impl Client {
         let mut child = Command::new(env!("CARGO_BIN_EXE_playford"))
             .args(["mcp", "--root"])
             .arg(root)
+            // Backups stay in the test's folder (removed with it), never the user's data.
+            .env("PLAYFORD_BACKUP_DIR", root.join(".backups"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -136,6 +138,36 @@ fn tools_are_listed_with_object_schemas() {
 }
 
 #[test]
+fn a_session_keeps_each_file_as_it_was_before_its_first_save() {
+    let d = dir();
+    std::fs::write(
+        d.0.join("song.ptf"),
+        "ptf 1\npart flute \"Flute\"\nglobal 1: | time 4/4 |\nflute 1: | R |\n",
+    )
+    .unwrap();
+    let mut c = Client::start(&d.0);
+    let chunk = |n: &str| json!({"path": "song.ptf", "chunk": format!("part flute \"Flute\"\nflute 1: | {n}:1 |\n")});
+    let out = c.ok("apply_chunk", chunk("C5"));
+    assert!(out.contains("is kept at"), "{out}");
+    let out = c.ok("apply_chunk", chunk("D5"));
+    assert!(!out.contains("is kept at"), "{out}");
+    let kept: Vec<std::path::PathBuf> = std::fs::read_dir(d.0.join(".backups"))
+        .unwrap()
+        .flat_map(|day| std::fs::read_dir(day.unwrap().path()).unwrap())
+        .map(|f| f.unwrap().path())
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let old = std::fs::read_to_string(&kept[0]).unwrap();
+    assert!(old.contains("| R |") && !old.contains("C5"), "{old}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&kept[0]).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
 fn a_score_is_written_previewed_undone_and_voiced() {
     let d = dir();
     let mut c = Client::start(&d.0);
@@ -154,6 +186,8 @@ fn a_score_is_written_previewed_undone_and_voiced() {
     assert!(out.contains("saved song.ptf"), "{out}");
     let saved = std::fs::read_to_string(d.0.join("song.ptf")).unwrap();
     assert!(saved.contains("E5:2"), "{saved}");
+    // A file made this session had nothing before it to keep.
+    assert!(!out.contains("is kept at"), "{out}");
 
     // A preview changes nothing until accepted.
     let shown = c.ok("show_score", json!({"path": "song.ptf", "ids": "full"}));

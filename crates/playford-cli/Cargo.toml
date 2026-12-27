@@ -16,6 +16,7 @@ playford-theory.workspace = true
 playford-io.workspace = true
 playford-ai.workspace = true
 cap-std = "4.0.3"
+dirs = "7"
 
 [dev-dependencies]
 serde_json.workspace = true

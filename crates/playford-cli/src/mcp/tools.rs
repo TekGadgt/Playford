@@ -113,6 +113,12 @@ pub struct Playford {
     provider: Option<Box<dyn playford_ai::Provider>>,
     /// Tokens the AI tools may still use this session; `None` when they are off.
     ai_left: Option<u64>,
+    /// Where each file saved this session was backed up first, as it was before.
+    backups: HashMap<PathBuf, Option<PathBuf>>,
+    /// Folder for those backups; `None` keeps none.
+    backup_dir: Option<PathBuf>,
+    /// Said once with the next tool result: where a backup was made.
+    notes: Vec<String>,
 }
 
 fn stamp(bytes: &[u8]) -> u64 {
@@ -143,6 +149,9 @@ impl Playford {
             open: HashMap::new(),
             provider: None,
             ai_left: ai_budget,
+            backups: HashMap::new(),
+            backup_dir: files::backup_dir(),
+            notes: Vec::new(),
         })
     }
 
@@ -215,6 +224,35 @@ impl Playford {
         Ok(real)
     }
 
+    /// Before a file's first save this session, copies it as it is to the backup
+    /// folder: edits save at once and undo ends with the session, so this is the way
+    /// back. A backup that cannot be made is said, and the save goes on.
+    fn back_up(&mut self, p: &Path) {
+        if self.backups.contains_key(p) {
+            return;
+        }
+        let made = match (&self.backup_dir, p.exists()) {
+            (Some(dir), true) => {
+                let rel = p.strip_prefix(&self.root).unwrap_or(p);
+                match files::back_up(dir, p, rel) {
+                    Ok(to) => {
+                        self.notes.push(format!(
+                            "(the file as it was before this session is kept at {})",
+                            report::safe(&to.display().to_string())
+                        ));
+                        Some(to)
+                    }
+                    Err(Failure(e)) => {
+                        self.notes.push(format!("(no backup was made: {e})"));
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        self.backups.insert(p.to_path_buf(), made);
+    }
+
     /// Writes a file `resolve` gave, through the open root.
     fn write(&self, p: &Path, bytes: &[u8]) -> Result<(), Failure> {
         let rel = p
@@ -269,6 +307,7 @@ impl Playford {
 
     fn save(&mut self, p: &Path) -> Result<(), Failure> {
         let text = ptf::save(&self.open[p].doc);
+        self.back_up(p);
         self.write(p, text.as_bytes())?;
         self.open.get_mut(p).expect("open").stamp = stamp(text.as_bytes());
         Ok(())
@@ -1129,25 +1168,25 @@ fn tools() -> Vec<Tool> {
             "Say a score, some bars, an event or a note in words, as a screen reader would."),
         tool!("navigate", "Navigate", NavigateArgs, navigate, read_only: true, destructive: false,
             "Move from an event (next, previous, next_bar, staff_down, part_up, ...) and say the event it lands on, with its ID."),
-        tool!("edit", "Edit", EditArgs, edit, read_only: false, destructive: false,
+        tool!("edit", "Edit", EditArgs, edit, read_only: false, destructive: true,
             "Run JSON edit commands on a score, together as one undoable step, and say what changed. Saved at once; preview: true only shows."),
-        tool!("apply_chunk", "Apply PTF chunk", ChunkArgs, apply_chunk, read_only: false, destructive: false,
+        tool!("apply_chunk", "Apply PTF chunk", ChunkArgs, apply_chunk, read_only: false, destructive: true,
             "Make some bars of some parts say exactly what a PTF chunk says (as show_score writes it). The easiest way to write or rewrite music."),
-        tool!("previews", "Previews", PreviewArgs, previews, read_only: false, destructive: false,
+        tool!("previews", "Previews", PreviewArgs, previews, read_only: false, destructive: true,
             "List, show, accept or reject the previews made with preview: true."),
-        tool!("undo", "Undo", UndoArgs, undo, read_only: false, destructive: false,
+        tool!("undo", "Undo", UndoArgs, undo, read_only: false, destructive: true,
             "Undo (or redo) the last changes made in this session."),
         tool!("check_score", "Check score", PathArgs, check, read_only: true, destructive: false,
             "Validate a score, count what is in it, and list its undo history and open previews."),
-        tool!("analyze", "Analyze", AnalyzeArgs, analyze, read_only: false, destructive: false,
+        tool!("analyze", "Analyze", AnalyzeArgs, analyze, read_only: false, destructive: true,
             "The key and key regions, the chord at each change (symbol and Roman numeral), and voice-leading and range checks. write: true saves the chords as harmony spans."),
-        tool!("voice", "Voice harmony", VoiceArgs, voice, read_only: false, destructive: false,
+        tool!("voice", "Voice harmony", VoiceArgs, voice, read_only: false, destructive: true,
             "Realize the score's harmony spans as notes in any parts, up to eight voices: a two-staff part takes four (chords over a bass, or chorale style), others one in their instrument's range, under and around a melody in other parts. Replaces what those staves held in those bars."),
         tool!("export", "Export", ExportArgs, export, read_only: false, destructive: true,
             "Write the score as MusicXML (for other notation programs) or as a MIDI file."),
         tool!("ai_features", "AI features", NoArgs, ai_features, read_only: true, destructive: false,
             "List the AI features ai_run can run, and their arguments."),
-        tool!("ai_run", "Run AI feature", AiRunArgs, ai_run, read_only: false, destructive: false,
+        tool!("ai_run", "Run AI feature", AiRunArgs, ai_run, read_only: false, destructive: true,
             "Run an AI feature on a score: it asks a language model, with the score and Playford's analysis as context. `ask` answers a question (args: {question}). Changes are previews unless apply: true."),
         tool!("import_musicxml", "Import MusicXML", ImportArgs, import, read_only: false, destructive: true,
             "Read a MusicXML file into a new PTF score, listing what could not be kept."),
@@ -1182,9 +1221,11 @@ impl Server for Playford {
 
     fn call(&mut self, name: &str, arguments: Value) -> Option<ToolResult> {
         let tool = self.offered().into_iter().find(|t| t.info.name == name)?;
-        Some(match (tool.run)(self, arguments) {
-            Ok(text) => ToolResult::ok(text),
-            Err(Failure(msg)) => ToolResult::error(msg),
+        let result = (tool.run)(self, arguments);
+        let notes: String = self.notes.drain(..).map(|n| format!("\n{n}")).collect();
+        Some(match result {
+            Ok(text) => ToolResult::ok(text + &notes),
+            Err(Failure(msg)) => ToolResult::error(msg + &notes),
         })
     }
 }

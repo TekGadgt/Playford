@@ -49,6 +49,7 @@ fn command(d: &Path) -> Command {
     }
     c.env("PLAYFORD_NO_KEYCHAIN", "1")
         .env("PLAYFORD_LOG_DIR", d.join("logs"))
+        .env("PLAYFORD_BACKUP_DIR", d.join("backups"))
         .env("PLAYFORD_ENV_FILE", d.join("env"));
     c
 }

@@ -278,6 +278,91 @@ fn create_temp(
     )))
 }
 
+/// Where MCP sessions back files up: `playford/backups` in the user's local data
+/// folder, or `PLAYFORD_BACKUP_DIR`; `PLAYFORD_BACKUP_DIR=off` keeps none.
+pub fn backup_dir() -> Option<std::path::PathBuf> {
+    match std::env::var("PLAYFORD_BACKUP_DIR") {
+        Ok(v) if v == "off" => None,
+        Ok(v) if !v.is_empty() => Some(v.into()),
+        _ => dirs::data_local_dir().map(|d| d.join("playford").join("backups")),
+    }
+}
+
+/// Copies `file` into a folder for today under `dir`, named for the time and `rel`
+/// (its path as the user sees it), readable only by the user, and clears out days
+/// more than 30 old. Returns where it went.
+pub fn back_up(dir: &Path, file: &Path, rel: &Path) -> Result<std::path::PathBuf, Failure> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let (date, time) = playford_ai::log::utc(now.as_secs());
+    let fail = |e: io::Error| Failure(format!("{}: {e}", dir.display()));
+    prune_backups(dir, 30);
+    let day = dir.join(&date);
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&day).map_err(fail)?;
+    let flat: String = rel
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c == '/' || c == '\\' { '_' } else { c })
+        .collect();
+    let bytes = read_limited(file, ptf::MAX_DOCUMENT_BYTES).map_err(fail)?;
+    for n in 0..100u32 {
+        let name = match n {
+            0 => format!("{}-{flat}", time.replace(':', "")),
+            n => format!("{}-{n}-{flat}", time.replace(':', "")),
+        };
+        let to = day.join(name);
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        match o.open(&to) {
+            Ok(mut f) => {
+                f.write_all(&bytes).map_err(fail)?;
+                return Ok(to);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(fail(e)),
+        }
+    }
+    Err(Failure(format!(
+        "{}: too many backups this second",
+        day.display()
+    )))
+}
+
+/// Removes the day folders (`YYYY-MM-DD`) under a backup folder more than `days` old,
+/// and nothing else.
+fn prune_backups(dir: &Path, days: u64) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let (oldest, _) = playford_ai::log::utc(now.saturating_sub(days * 86_400));
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(date) = name.to_str() else { continue };
+        let is_date = date.len() == 10
+            && date.chars().enumerate().all(|(i, c)| {
+                if i == 4 || i == 7 {
+                    c == '-'
+                } else {
+                    c.is_ascii_digit()
+                }
+            });
+        if is_date && date < oldest.as_str() && e.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 /// A transaction from JSON: a transaction object, one command, or a list of commands.
 pub fn parse_transaction(text: &str, source: &str) -> Result<Transaction, Failure> {
     let value: serde_json::Value = serde_json::from_str(text)
