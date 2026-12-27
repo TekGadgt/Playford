@@ -4,7 +4,7 @@
 //! the tools, so this module can be replaced by the `rmcp` crate without touching
 //! them.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 
 use serde_json::{Value, json};
 
@@ -62,23 +62,63 @@ pub trait Server {
     fn call(&mut self, name: &str, arguments: Value) -> Option<ToolResult>;
 }
 
+/// The longest message read, in bytes: room for a score as large as an import.
+const MAX_LINE: usize = 64 << 20;
+
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
 /// Serves requests from `input` until it ends, writing responses to `output`.
-pub fn serve(
+pub fn serve(server: &mut dyn Server, input: impl BufRead, output: impl Write) -> io::Result<()> {
+    serve_with(server, input, output, MAX_LINE)
+}
+
+/// [`serve`], reading messages of at most `max` bytes.
+fn serve_with(
     server: &mut dyn Server,
-    input: impl BufRead,
+    mut input: impl BufRead,
     mut output: impl Write,
+    max: usize,
 ) -> io::Result<()> {
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        // At most MAX_LINE bytes, then the rest of an overlong line is skipped.
+        let n = (&mut input)
+            .take(max as u64 + 1)
+            .read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
         }
-        let replies = match serde_json::from_str::<Value>(&line) {
+        let complete = buf.last() == Some(&b'\n');
+        let too_long = buf.len() > max && !complete;
+        if too_long {
+            // Drain the rest, in bounded chunks.
+            loop {
+                let mut rest = Vec::new();
+                let m = (&mut input).take(1 << 16).read_until(b'\n', &mut rest)?;
+                if m == 0 || rest.last() == Some(&b'\n') {
+                    break;
+                }
+            }
+        }
+        let line = match (too_long, std::str::from_utf8(&buf)) {
+            (true, _) => Err(format!("the message is longer than {max} bytes")),
+            (false, Err(_)) => Err("the message is not UTF-8".to_string()),
+            (false, Ok(text)) => Ok(text),
+        };
+        let line = match line {
+            Ok(text) if text.trim().is_empty() => continue,
+            Ok(text) => text,
+            Err(msg) => {
+                writeln!(output, "{}", error(Value::Null, PARSE_ERROR, &msg))?;
+                output.flush()?;
+                continue;
+            }
+        };
+        let replies = match serde_json::from_str::<Value>(line) {
             Ok(Value::Array(batch)) if !batch.is_empty() => {
                 let out: Vec<Value> = batch.iter().filter_map(|m| handle(server, m)).collect();
                 (!out.is_empty()).then_some(Value::Array(out))
@@ -229,6 +269,34 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn bad_bytes_and_long_lines_are_refused_without_ending_the_session() {
+        let ping = |id: i64| format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
+        let mut input = Vec::new();
+        input.extend_from_slice(b"\xff\xfe not text\n");
+        input.extend_from_slice(ping(1).as_bytes());
+        input.push(b'\n');
+        input.extend_from_slice(&[b'x'; 300]);
+        input.push(b'\n');
+        input.extend_from_slice(ping(2).as_bytes());
+        input.push(b'\n');
+        let mut out = Vec::new();
+        serve_with(&mut Echo, &input[..], &mut out, 100).unwrap();
+        let r: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(r.len(), 4, "{r:?}");
+        assert_eq!(r[0]["error"]["message"], "the message is not UTF-8");
+        assert_eq!(r[1]["id"], 1);
+        assert_eq!(
+            r[2]["error"]["message"],
+            "the message is longer than 100 bytes"
+        );
+        assert_eq!(r[3]["id"], 2);
     }
 
     #[test]
