@@ -126,12 +126,20 @@ impl Sheet {
         let mut lines = String::new();
         for (n, line) in music.lines().enumerate() {
             let t = line.trim();
-            if t.is_empty() || t.starts_with('%') {
+            if t.is_empty() {
                 lines.push('\n');
                 continue;
             }
             if let Some(p) = self.head_problem(t) {
                 problems.push(format!("music line {}: {p}", n + 1));
+            }
+            // IDs name music already in the score: an event ID would move it here
+            // from another part, a slur or tie ID reach into it.
+            if t.contains('@') || t.contains("(sp") || t.contains(")sp") || t.contains("~n") {
+                problems.push(format!(
+                    "music line {}: write new music without IDs (no @, slur IDs or tie targets)",
+                    n + 1
+                ));
             }
             lines.push_str(line);
             lines.push('\n');
@@ -165,12 +173,59 @@ impl Sheet {
                 self.first, self.last
             ));
         }
+        // Whatever the lines said, nothing outside these staves and bars may change.
+        if self.outside(scratch.score()) != self.outside(score) {
+            return Err(format!(
+                "the music changes something outside the parts being voiced or outside bars {} to {}; write only those",
+                self.first, self.last
+            ));
+        }
         let mut commands = clear.transaction.commands;
         commands.extend(written.transaction.commands);
         Ok(Transaction {
             label: "Write the voicing".into(),
             commands,
         })
+    }
+
+    /// Everything but the bars being written, with every ID: the other parts whole,
+    /// and the written parts' bars before and after.
+    fn outside(&self, score: &Score) -> String {
+        let written: Vec<PartId> = self.aliases.iter().map(|a| a.part).collect();
+        let others: Vec<PartId> = score
+            .parts()
+            .map(|p| p.id)
+            .filter(|p| !written.contains(p))
+            .collect();
+        let count = score.measure_count();
+        let start = score.measure_index_for_number(self.first).unwrap_or(0);
+        let end = score
+            .measure_index_for_number(self.last)
+            .map_or(count, |i| i + 1);
+        let write = |parts: Vec<PartId>, measures: Range<usize>| {
+            if parts.is_empty() || measures.is_empty() {
+                return String::new();
+            }
+            ptf::write(
+                score,
+                &WriteOptions {
+                    ids: IdMode::Full,
+                    parts: Some(parts),
+                    measures: Some(measures),
+                    ..WriteOptions::default()
+                },
+            )
+            .lines()
+            .filter(|l| !l.starts_with("next-id"))
+            .collect::<Vec<_>>()
+            .join("\n")
+        };
+        [
+            write(others, 0..count),
+            write(written.clone(), 0..start),
+            write(written, end..count),
+        ]
+        .join("\n")
     }
 
     /// What is wrong with a music line's head, if anything: it must name a part being
@@ -244,5 +299,45 @@ impl Sheet {
             let _ = write!(text, " ({h})");
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DUO: &str = "ptf 1\npart vln \"Violin\"\npart pno \"Piano\" clefs treble bass\n\
+                       global 1-2: | time 4/4 key C major | |\n\
+                       vln 1-2: | E5:1 | D5:1 |\n";
+
+    #[test]
+    fn music_with_ids_is_refused_and_nothing_else_may_change() {
+        let doc = playford_io::ptf::load(DUO).unwrap();
+        let s = doc.score();
+        let piano = s.parts().nth(1).unwrap().id;
+        let sheet = Sheet::new(s, &[piano], &(0..1));
+        let ok = sheet.music(s, "piano.1 1: | C4:1 |\npiano.2 1: | C3:1 |");
+        assert!(ok.is_ok(), "{ok:?}");
+        // The violin's E5, moved into the piano by its ID.
+        let violin = s.parts().next().unwrap().staves[0];
+        let m = s.measure_id_at(0).unwrap();
+        let e = s.voice(violin, m, 1).unwrap()[0];
+        let moved = sheet.music(s, &format!("piano.1 1: | E5:1@e{} |", e.raw()));
+        assert!(moved.unwrap_err().contains("without IDs"));
+        for bad in ["piano.1 1: | C4:1~n3 |", "piano.1 1: | C4:1(sp4 |"] {
+            assert!(
+                sheet.music(s, bad).unwrap_err().contains("without IDs"),
+                "{bad}"
+            );
+        }
+        // Bar 2 of the piano and the violin are outside.
+        let mut after = Document::scratch(s, 0);
+        after
+            .apply(&Transaction::single(playford_core::Command::DeleteEvent {
+                event: playford_core::EventRef::Event { event: e },
+            }))
+            .unwrap();
+        assert_ne!(sheet.outside(after.score()), sheet.outside(s));
+        assert_eq!(sheet.outside(s), sheet.outside(&s.clone()));
     }
 }

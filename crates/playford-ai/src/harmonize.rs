@@ -1617,7 +1617,10 @@ pno.2 1-2: | R | R |
                 format!("piano.1 1-5: | R | R | R | R | R |\n{second}"),
                 "reach outside bars 1 to 4",
             ),
-            (format!("global 1: | |\n{second}"), "music holds only music lines"),
+            (
+                format!("global 1: | |\n{second}"),
+                "music holds only music lines",
+            ),
             (
                 format!("piano.1 1-4: | C4:2 | R | R | R |\n{second}"),
                 "music line 1",
