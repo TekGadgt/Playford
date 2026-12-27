@@ -290,7 +290,27 @@ enum SchemaKind {
     Diff,
 }
 
+/// Exits quietly when stdout is closed under us (`playford analyze x.ptf | head`).
+/// Rust ignores SIGPIPE, so `println!` panics instead; restoring the signal would
+/// take `unsafe`. Every other panic goes to the default hook.
+fn quiet_on_broken_pipe() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        if text.starts_with("failed printing to stdout") && text.contains("Broken pipe") {
+            std::process::exit(141); // as a shell reports death by SIGPIPE
+        }
+        default(info);
+    }));
+}
+
 fn main() -> ExitCode {
+    quiet_on_broken_pipe();
     let command = Cli::parse().command;
     if matches!(command, Cmd::Ai { .. } | Cmd::Mcp { .. }) {
         for w in &playford_ai::settings::file().warnings {

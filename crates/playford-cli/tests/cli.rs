@@ -621,3 +621,31 @@ next sideways
         "{err}"
     );
 }
+
+#[test]
+fn a_reader_that_stops_early_gets_no_panic() {
+    use std::io::Read;
+    use std::process::Stdio;
+    let d = dir();
+    let n = 1500;
+    let mut ptf = format!(
+        "ptf 1\npart p \"Piano\" clefs treble\nglobal 1-{n}: | time 4/4 |{}\np 1-{n}: |",
+        " |".repeat(n - 1)
+    );
+    ptf.push_str(&" C5:4 E5:4 G5:4 C6:4 |".repeat(n));
+    ptf.push('\n');
+    std::fs::write(d.join("big.ptf"), ptf).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_playford"))
+        .args(["analyze", "big.ptf", "--slices"])
+        .current_dir(&*d)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Read a little, then close the pipe, as `| head -1` does.
+    let mut first = [0u8; 16];
+    child.stdout.take().unwrap().read_exact(&mut first).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panicked"), "{err}");
+}
