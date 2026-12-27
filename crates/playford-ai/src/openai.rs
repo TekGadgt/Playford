@@ -37,9 +37,15 @@ impl OpenAi {
                 hint: "set OPENAI_API_KEY or run `playford ai login openai`".into(),
             });
         }
+        // Replies stream, so a long answer is not cut off by a limit on the whole call:
+        // the budgets are for connecting, for the reply to start, and (generously)
+        // for the streamed body.
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(600)))
+            .timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_send_request(Some(Duration::from_secs(120)))
+            .timeout_recv_response(Some(Duration::from_secs(600)))
+            .timeout_recv_body(Some(Duration::from_secs(3600)))
             .build()
             .into();
         Ok(OpenAi {
@@ -155,8 +161,11 @@ pub fn body(model: &str, r: &Request, official: bool) -> Value {
         msgs.push(json!({"role": "system", "content": r.system}));
     }
     messages(r, &mut msgs);
-    let mut b = json!({"model": model, "messages": msgs});
+    let mut b = json!({"model": model, "messages": msgs, "stream": true});
     if official {
+        // Usage comes in a last chunk only when asked for; local servers may not
+        // know the option, and their usage is free anyway.
+        b["stream_options"] = json!({"include_usage": true});
         b["max_completion_tokens"] = json!(r.max_tokens);
         if let Some(e) = r.effort {
             b["reasoning_effort"] = json!(e.name());
@@ -282,6 +291,20 @@ impl Provider for OpenAi {
                 std::thread::sleep(wait);
                 continue;
             }
+            let streamed = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("text/event-stream"));
+            if streamed && (200..300).contains(&status) {
+                let reader = resp
+                    .body_mut()
+                    .with_config()
+                    .limit(64 * 1024 * 1024)
+                    .reader();
+                return parse(&gather(std::io::BufReader::new(reader))?);
+            }
+            // An error, or a server that does not stream: one JSON body.
             let text = resp
                 .body_mut()
                 .with_config()
@@ -303,6 +326,98 @@ impl Provider for OpenAi {
             return parse(&v);
         }
     }
+}
+
+/// Reads a streamed reply (server-sent events of Chat Completions chunks) into the
+/// shape of an unstreamed one, for [`parse`].
+pub fn gather(input: impl std::io::BufRead) -> Result<Value, AiError> {
+    let mut model = String::new();
+    let mut text = String::new();
+    let mut refusal: Option<String> = None;
+    let mut finish: Option<String> = None;
+    let mut usage = Value::Null;
+    // Tool calls arrive in pieces, by index: id and name once, arguments in parts.
+    let mut calls: Vec<(String, String, String)> = Vec::new();
+    for line in input.lines() {
+        let line = line.map_err(|e| AiError::Transport(e.to_string()))?;
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            continue;
+        };
+        if data == "[DONE]" {
+            break;
+        }
+        let chunk: Value = serde_json::from_str(data).map_err(|_| {
+            AiError::Transport(format!(
+                "a streamed chunk that is not JSON: {}",
+                snippet(data)
+            ))
+        })?;
+        if let Some(e) = chunk.get("error") {
+            return Err(AiError::Api {
+                status: None,
+                message: e["message"]
+                    .as_str()
+                    .map_or_else(|| snippet(&e.to_string()), String::from),
+            });
+        }
+        if let Some(m) = chunk["model"].as_str() {
+            model = m.to_string();
+        }
+        if chunk["usage"].is_object() {
+            usage = chunk["usage"].clone();
+        }
+        let Some(choice) = chunk["choices"].get(0) else {
+            continue;
+        };
+        let delta = &choice["delta"];
+        if let Some(t) = delta["content"].as_str() {
+            text.push_str(t);
+        }
+        if let Some(r) = delta["refusal"].as_str() {
+            refusal.get_or_insert_with(String::new).push_str(r);
+        }
+        for c in delta["tool_calls"].as_array().into_iter().flatten() {
+            let i = c["index"].as_u64().unwrap_or(calls.len() as u64) as usize;
+            if i > 256 {
+                return Err(AiError::Transport(
+                    "too many tool calls in one reply".into(),
+                ));
+            }
+            if calls.len() <= i {
+                calls.resize(i + 1, Default::default());
+            }
+            if let Some(id) = c["id"].as_str() {
+                calls[i].0 = id.to_string();
+            }
+            if let Some(n) = c["function"]["name"].as_str() {
+                calls[i].1.push_str(n);
+            }
+            if let Some(a) = c["function"]["arguments"].as_str() {
+                calls[i].2.push_str(a);
+            }
+        }
+        if let Some(f) = choice["finish_reason"].as_str() {
+            finish = Some(f.to_string());
+        }
+    }
+    let tool_calls: Vec<Value> = calls
+        .into_iter()
+        .map(|(id, name, args)| {
+            json!({"id": id, "type": "function", "function": {"name": name, "arguments": args}})
+        })
+        .collect();
+    let mut message = json!({"role": "assistant", "content": text});
+    if !tool_calls.is_empty() {
+        message["tool_calls"] = json!(tool_calls);
+    }
+    if let Some(r) = refusal {
+        message["refusal"] = json!(r);
+    }
+    Ok(json!({
+        "model": model,
+        "choices": [{"message": message, "finish_reason": finish}],
+        "usage": usage,
+    }))
 }
 
 fn log_retry(why: &str) {
@@ -406,6 +521,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn streamed_replies_are_gathered() {
+        let sse = concat!(
+            "data: {\"model\":\"gpt-6.2-sol\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Two \"}}]}\n\n",
+            ": a comment line\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"bars.\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"t\",\"arguments\":\"{\\\"x\\\"\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\":2}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let r = parse(&gather(sse.as_bytes()).unwrap()).unwrap();
+        assert_eq!(r.model, "gpt-6.2-sol");
+        assert_eq!(r.text(), "Two bars.");
+        assert_eq!(r.stop, Stop::ToolUse);
+        assert_eq!(r.tool_calls().next().unwrap().2, &json!({"x": 2}));
+        assert_eq!(r.usage.total(), 10);
+
+        let failed = gather("data: {\"error\":{\"message\":\"overloaded\"}}\n\n".as_bytes());
+        assert!(
+            matches!(failed, Err(AiError::Api { status: None, ref message }) if message == "overloaded"),
+            "{failed:?}"
+        );
+    }
+
+    #[test]
+    fn a_streaming_server_is_read_as_it_streams() {
+        let (url, server) = serve(vec![(
+            200,
+            "data: {\"model\":\"llama\",\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        )]);
+        let p = OpenAi::new("llama", None, Some(&url)).unwrap();
+        let r = p
+            .complete(&Request::new("", vec![Message::user("hello")]))
+            .unwrap();
+        assert_eq!(r.text(), "Hi");
+        assert_eq!(r.stop, Stop::EndTurn);
+        let sent = server.join().unwrap();
+        let body: Value = serde_json::from_str(sent[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["stream"], true);
+        // A local server is not sent OpenAI's own stream options.
+        assert!(body.get("stream_options").is_none(), "{body}");
+    }
+
     /// A one-shot HTTP server: answers each connection with the next reply in turn,
     /// and hands back what it was sent.
     fn serve(replies: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
@@ -432,9 +591,15 @@ mod tests {
                 let mut buf = vec![0; len];
                 reader.read_exact(&mut buf).unwrap();
                 seen.push(head + &String::from_utf8(buf).unwrap());
+                // Event streams for replies that look like one.
+                let kind = if body.starts_with("data:") {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                };
                 write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nRetry-After: 0\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nRetry-After: 0\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();
