@@ -1947,7 +1947,7 @@ mod tests {
 
     #[test]
     fn rules_turned_off_cost_nothing() {
-        let mut rules = Rules::all();
+        let mut rules = Rules::default();
         rules.turn_off(Rule::ParallelFifths);
         let w = Weights::following(&rules);
         assert_eq!(w.parallel_fifths, 0.0);

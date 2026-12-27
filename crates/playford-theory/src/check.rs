@@ -2,9 +2,10 @@
 //!
 //! The voice-leading rules are those of common-practice part-writing, and each can
 //! be turned off. They compare the lines of the texture (see [`Line`]) within groups
-//! of parts of one instrument family (a choir's parts, a string quartet, a piano's
-//! staves), since doublings across families are orchestration, not part-writing.
-//! Parts with no known instrument form one group.
+//! of parts: the groups the score names, and otherwise one texture for chamber music
+//! (up to [`CHAMBER`] parts) or the parts of one instrument family in a larger score,
+//! since doublings across families are orchestration, not part-writing. Parts with no
+//! known instrument count as one family.
 //!
 //! - A line's notes follow each other only when one starts as the last ends; a rest
 //!   breaks the line.
@@ -34,6 +35,7 @@ pub enum Rule {
     UnresolvedSeventh,
     AugmentedInterval,
     LargeLeap,
+    AwkwardLeap,
     OutOfRange,
     OutsideComfortableRange,
 }
@@ -50,7 +52,7 @@ pub enum Severity {
 }
 
 impl Rule {
-    pub const ALL: [Rule; 11] = [
+    pub const ALL: [Rule; 12] = [
         Rule::ParallelFifths,
         Rule::ParallelOctaves,
         Rule::DirectFifthsOctaves,
@@ -60,6 +62,7 @@ impl Rule {
         Rule::UnresolvedSeventh,
         Rule::AugmentedInterval,
         Rule::LargeLeap,
+        Rule::AwkwardLeap,
         Rule::OutOfRange,
         Rule::OutsideComfortableRange,
     ];
@@ -76,6 +79,7 @@ impl Rule {
             Rule::UnresolvedSeventh => "unresolved_seventh",
             Rule::AugmentedInterval => "augmented_interval",
             Rule::LargeLeap => "large_leap",
+            Rule::AwkwardLeap => "awkward_leap",
             Rule::OutOfRange => "out_of_range",
             Rule::OutsideComfortableRange => "outside_comfortable_range",
         }
@@ -85,10 +89,16 @@ impl Rule {
         Rule::ALL.into_iter().find(|r| r.id() == id)
     }
 
+    /// Whether the rule runs unless turned off. A hint about style that is not a
+    /// rule of it runs only when asked for.
+    pub fn on_by_default(self) -> bool {
+        self != Rule::AwkwardLeap
+    }
+
     pub fn severity(self) -> Severity {
         match self {
             Rule::OutOfRange => Severity::Error,
-            Rule::OutsideComfortableRange => Severity::Info,
+            Rule::OutsideComfortableRange | Rule::AwkwardLeap => Severity::Info,
             _ => Severity::Warning,
         }
     }
@@ -118,6 +128,9 @@ impl Rule {
                 "A line moves by an augmented interval (a second, fourth or more; a chromatic half step is fine)."
             }
             Rule::LargeLeap => "A line leaps by more than an octave.",
+            Rule::AwkwardLeap => {
+                "A line leaps a seventh or a diminished octave: awkward to sing or play, not wrong. Off unless turned on."
+            }
             Rule::OutOfRange => "A note is outside the instrument's range.",
             Rule::OutsideComfortableRange => {
                 "A note is outside the instrument's comfortable range."
@@ -126,23 +139,41 @@ impl Rule {
     }
 }
 
-/// Which rules run. All of them, unless turned off.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Which rules run. By default, those [on by default](Rule::on_by_default).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
-    off: HashSet<Rule>,
+    on: HashSet<Rule>,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules {
+            on: Rule::ALL
+                .into_iter()
+                .filter(|r| r.on_by_default())
+                .collect(),
+        }
+    }
 }
 
 impl Rules {
+    /// Every rule, the hints too.
     pub fn all() -> Self {
-        Rules::default()
+        Rules {
+            on: Rule::ALL.into_iter().collect(),
+        }
     }
 
     pub fn turn_off(&mut self, rule: Rule) {
-        self.off.insert(rule);
+        self.on.remove(&rule);
+    }
+
+    pub fn turn_on(&mut self, rule: Rule) {
+        self.on.insert(rule);
     }
 
     pub fn is_on(&self, rule: Rule) -> bool {
-        !self.off.contains(&rule)
+        self.on.contains(&rule)
     }
 }
 
@@ -379,6 +410,23 @@ impl Checker<'_> {
                             s,
                             format!(
                                 "{name} moves by an {} from {} to {}.",
+                                d.name(),
+                                pitch_text(prev.pitch),
+                                pitch_text(n.pitch)
+                            ),
+                            &[&prev, n],
+                        );
+                    }
+                    // Sevenths, and the diminished octave that sounds like one; an
+                    // augmented seventh is already an augmented interval.
+                    let simple =
+                        d.steps.abs() == 6 || (d.steps.abs() == 7 && d.semitones.abs() == 11);
+                    if simple && !d.is_augmented() {
+                        self.push(
+                            Rule::AwkwardLeap,
+                            s,
+                            format!(
+                                "{name} leaps a {} from {} to {}.",
                                 d.name(),
                                 pitch_text(prev.pitch),
                                 pitch_text(n.pitch)

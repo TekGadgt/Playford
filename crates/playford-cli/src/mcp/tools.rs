@@ -637,6 +637,9 @@ struct AnalyzeArgs {
     /// Checks to turn off, by name (guide topic `rules`).
     #[serde(default)]
     off: Vec<String>,
+    /// Checks to turn on that are off unless asked for, such as `awkward_leap`.
+    #[serde(default)]
+    on: Vec<String>,
     /// List every slice (each change in what sounds), not just the chords.
     #[serde(default)]
     slices: bool,
@@ -1007,7 +1010,7 @@ impl Playford {
         let score = self.doc(&p).score();
         let opts = playford_theory::Options {
             bars: bars(score, &a.bars)?,
-            rules: ops::rules(&a.off)?,
+            rules: ops::rules(&a.off, &a.on)?,
             ..Default::default()
         };
         if a.write {
@@ -1031,7 +1034,7 @@ impl Playford {
             &a.parts,
             matches!(a.style, Style::Chorale),
             range,
-            ops::rules(&a.off)?,
+            ops::rules(&a.off, &[])?,
             &a.rests,
             &a.patterns,
         )?;

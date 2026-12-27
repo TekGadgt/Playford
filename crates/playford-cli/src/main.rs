@@ -131,6 +131,10 @@ enum Cmd {
         /// Turn a check off, by its name (see --rules). Repeat for more.
         #[arg(long = "off", value_name = "RULE")]
         off: Vec<String>,
+        /// Turn on a check that is off unless asked for, such as awkward_leap.
+        /// Repeat for more.
+        #[arg(long = "on", value_name = "RULE")]
+        on: Vec<String>,
         /// List every slice (each change in what sounds), not just the chords.
         #[arg(long)]
         slices: bool,
@@ -644,6 +648,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             path,
             bars,
             off,
+            on,
             slices,
             json,
             rules,
@@ -661,7 +666,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             let score = doc.score();
             let opts = playford_theory::Options {
                 bars: bars.map(|b| bar_range(score, &b)).transpose()?,
-                rules: ops::rules(&off)?,
+                rules: ops::rules(&off, &on)?,
                 ..Default::default()
             };
             if write {
@@ -707,7 +712,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                 &parts,
                 style == Style::Chorale,
                 range,
-                ops::rules(&off)?,
+                ops::rules(&off, &[])?,
                 &rests,
                 &patterns,
             )?;

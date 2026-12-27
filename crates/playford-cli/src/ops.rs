@@ -186,16 +186,21 @@ pub fn rules_text() -> String {
         .collect()
 }
 
-/// All the checks but those named.
-pub fn rules(off: &[String]) -> Result<Rules, Failure> {
-    let mut rules = Rules::all();
-    for name in off {
-        let rule = Rule::from_id(name).ok_or_else(|| {
+/// The checks on by default, with those in `on` turned on and those in `off` off.
+pub fn rules(off: &[String], on: &[String]) -> Result<Rules, Failure> {
+    let rule = |name: &String| {
+        Rule::from_id(name).ok_or_else(|| {
             Failure(format!(
                 "{name:?} is not a check (`playford analyze --rules` lists them)"
             ))
-        })?;
-        rules.turn_off(rule);
+        })
+    };
+    let mut rules = Rules::default();
+    for name in on {
+        rules.turn_on(rule(name)?);
+    }
+    for name in off {
+        rules.turn_off(rule(name)?);
     }
     Ok(rules)
 }

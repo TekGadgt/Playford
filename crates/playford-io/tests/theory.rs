@@ -838,3 +838,38 @@ fn the_score_can_say_which_parts_are_checked_together() {
     // Parts in no group follow the default.
     assert!(octaves_grouped(0, Some("fl ob")));
 }
+
+#[test]
+fn awkward_leaps_are_a_hint_when_asked_for() {
+    // A minor seventh, a sixth, a diminished octave and a major seventh.
+    let text = "ptf 1\npart vln \"Violin\"\nglobal 1-2: | time 4/4 key C major | |\n\
+                vln 1-2: | C4:4 Bb4:4 D4:4 B4:4 | C#4:4 C5:4 C4:4 B4:4 |\n";
+    let awkward = |opts: &Options| {
+        let (_, a) = run(text, opts);
+        a.issues
+            .iter()
+            .filter(|i| i.rule == Rule::AwkwardLeap)
+            .map(|i| (i.severity, i.message.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert!(awkward(&Options::default()).is_empty(), "off by default");
+    let mut opts = Options::default();
+    opts.rules.turn_on(Rule::AwkwardLeap);
+    let found = awkward(&opts);
+    let messages: Vec<&str> = found.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "Violin leaps a minor seventh from C4 to B♭4.",
+            // Down a seventh is a seventh too.
+            "Violin leaps a minor seventh from B4 to C♯4.",
+            "Violin leaps a diminished octave from C♯4 to C5.",
+            "Violin leaps a major seventh from C4 to B4.",
+        ]
+    );
+    assert!(
+        found
+            .iter()
+            .all(|(s, _)| *s == playford_theory::Severity::Info)
+    );
+}

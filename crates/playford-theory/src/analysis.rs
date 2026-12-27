@@ -32,7 +32,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             bars: None,
-            rules: Rules::all(),
+            rules: Rules::default(),
             readings: 3,
         }
     }
