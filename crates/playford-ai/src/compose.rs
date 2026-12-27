@@ -31,7 +31,7 @@ use playford_io::ptf::{self, IdMode, WriteOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::feature::{Context, Feature, FeatureInfo, Outcome, PREAMBLE, score_context};
+use crate::feature::{Context, Feature, FeatureInfo, Outcome, PREAMBLE, arg_bool, score_context};
 use crate::harmony::{self, SpanAnswer, answer_format, build_with};
 use crate::provider::{AiError, Effort, Message, Request};
 use crate::written::Sheet;
@@ -836,6 +836,66 @@ fn by_number(score: &Score, c: &mut Command) {
     }
 }
 
+/// The sections asked for, as indexes: "2", "1-3", "1,3", or a number; `None` when
+/// not given.
+fn chosen(v: &Value, count: usize) -> Result<Option<Vec<usize>>, AiError> {
+    let bad = || {
+        AiError::Invalid(format!(
+            "sections are section numbers from 1 to {count}: \"2\", \"1-3\" or \"1,3\""
+        ))
+    };
+    let text = match v {
+        Value::Null => return Ok(None),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) if s.trim().is_empty() => return Ok(None),
+        Value::String(s) => s.clone(),
+        _ => return Err(bad()),
+    };
+    let mut out = Vec::new();
+    for piece in text.split(',') {
+        let (a, b) = piece.split_once('-').unwrap_or((piece, piece));
+        let (a, b): (usize, usize) = (
+            a.trim().parse().map_err(|_| bad())?,
+            b.trim().parse().map_err(|_| bad())?,
+        );
+        if a == 0 || b < a || b > count {
+            return Err(bad());
+        }
+        for k in a - 1..b {
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+    }
+    out.sort_unstable();
+    Ok(Some(out))
+}
+
+/// A score's frame: its part and global lines, without IDs (parts, bars, meters,
+/// keys, pickup and tempo marks).
+fn frame(score: &Score) -> Vec<String> {
+    ptf::write(
+        score,
+        &WriteOptions {
+            ids: IdMode::None,
+            ..WriteOptions::default()
+        },
+    )
+    .lines()
+    .filter(|l| l.starts_with("part ") || l.starts_with("global "))
+    .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+    .collect()
+}
+
+/// Whether any part has a note in the bars.
+fn any_notes(score: &Score, range: &Range<usize>) -> bool {
+    let staves: Vec<playford_core::StaffId> = score
+        .parts()
+        .flat_map(|p| p.staves.iter().copied())
+        .collect();
+    crate::suggest::has_notes(score, &staves, range)
+}
+
 /// Writes a new piece from a request.
 pub struct Compose;
 
@@ -851,11 +911,12 @@ impl Feature for Compose {
                     "prompt": {"type": "string", "description": "What to write: \"a 16-bar jig for fiddle and guitar in D\". Needed unless a plan is given."},
                     "stage": {"type": "string", "enum": ["plan", "music"], "description": "plan: stop at the plan and give it back as data; music (the default): write the music too."},
                     "plan": {"type": "object", "description": "A plan from stage=plan, edited or not (an object, or its JSON as text): the music is written from it, with no new plan."},
+                    "sections": {"type": "string", "description": "The plan's sections to write: \"1\", \"2-3\", \"1,3\". By default all of them, or, in a score the plan built, every one still empty. A score the plan built takes more sections later, with the same plan."},
                     "part": {"type": "string", "description": "In a score with parts: the part to write, by name. A part the score has is rewritten in the bars; a new name adds a part."},
                     "instrument": {"type": "string", "description": "A new part's instrument, from the table (\"cello\"). By default found from the part's name."},
                     "before": {"type": "string", "description": "Put a new part above this one. By default it goes where its instrument does in score order."},
                     "parts": {"type": "string", "description": "With bars chosen and no part: the parts to write in them, by name, separated by commas (\"Flute, Piano\"). By default every part."},
-                    "replace": {"type": "boolean", "description": "Allow rewriting parts that have notes in the bars."}
+                    "replace": {"type": "boolean", "description": "Allow rewriting parts, or a plan's sections, that have notes."}
                 },
                 "additionalProperties": false,
             }),
@@ -866,14 +927,25 @@ impl Feature for Compose {
 
     fn run(&self, cx: &Context) -> Result<Outcome, AiError> {
         let score = cx.score;
-        if score.parts().next().is_some() {
+        // A score with parts: one part or some bars, or more sections of a plan.
+        let continuing = score.parts().next().is_some();
+        if continuing && cx.args["plan"].is_null() {
             return crate::part_scope::run(cx);
         }
         for arg in ["part", "parts", "instrument", "before", "replace"] {
+            if continuing && arg == "replace" {
+                continue;
+            }
             if !cx.args[arg].is_null() {
-                return Err(AiError::Invalid(format!(
-                    "{arg} is for writing one part into a score that has parts; this one has none, so compose writes a whole piece"
-                )));
+                return Err(AiError::Invalid(if continuing {
+                    format!(
+                        "{arg} is for writing parts or bars without a plan; with a plan, compose writes the plan's sections (sections)"
+                    )
+                } else {
+                    format!(
+                        "{arg} is for writing one part into a score that has parts; this one has none, so compose writes a whole piece"
+                    )
+                }));
             }
         }
         if cx.bars.is_some() {
@@ -900,11 +972,14 @@ impl Feature for Compose {
                 "a plan is given, so there is no plan to make; leave out stage, or the plan".into(),
             ));
         }
+        // A plan's frame is laid out on an empty score; going on, the score must be it.
+        let empty = Score::new();
+        let base = if continuing { &empty } else { score };
 
         // The plan.
         let plan = match given {
             Some(p) => {
-                lay_out(score, &p).map_err(|e| AiError::Invalid(format!("the plan given: {e}")))?;
+                lay_out(base, &p).map_err(|e| AiError::Invalid(format!("the plan given: {e}")))?;
                 p
             }
             None => {
@@ -941,7 +1016,50 @@ it, at bar 0 (otherwise it has no harmony).\n\
                     .structured(r, plan_schema(), |p: &Plan| lay_out(score, p).map(|_| ()))?
             }
         };
-        let laid = lay_out(score, &plan).map_err(AiError::Unusable)?;
+        let laid = lay_out(base, &plan).map_err(AiError::Unusable)?;
+        if continuing {
+            let (want, have) = (frame(&laid.skeleton), frame(score));
+            if want != have {
+                let differ = want
+                    .iter()
+                    .zip(&have)
+                    .find(|(w, h)| w != h)
+                    .map(|(w, h)| format!(": the plan has `{w}`, the score `{h}`"))
+                    .unwrap_or_default();
+                return Err(AiError::Invalid(format!(
+                    "the score is not the one this plan built (its parts, bars, meters, keys and tempo marks must be as the plan says){differ}"
+                )));
+            }
+        }
+        let count = plan.sections.len();
+        let asked = chosen(&cx.args["sections"], count)?;
+        let todo: Vec<usize> = match (asked, continuing) {
+            (Some(ks), _) => ks,
+            (None, false) => (0..count).collect(),
+            // Going on: the sections with no notes yet.
+            (None, true) => (0..count)
+                .filter(|k| !any_notes(score, &laid.ranges[*k]))
+                .collect(),
+        };
+        if todo.is_empty() {
+            return Err(AiError::Invalid(
+                "every section has notes; say which to write again, with sections and replace=true"
+                    .into(),
+            ));
+        }
+        if continuing && !arg_bool(&cx.args, "replace")?.unwrap_or(false) {
+            let full: Vec<String> = todo
+                .iter()
+                .filter(|k| any_notes(score, &laid.ranges[**k]))
+                .map(|k| (k + 1).to_string())
+                .collect();
+            if !full.is_empty() {
+                return Err(AiError::Invalid(format!(
+                    "section {} has notes already; pass replace=true to write it again",
+                    full.join(", ")
+                )));
+            }
+        }
         if stage {
             return Ok(Outcome {
                 text: format!(
@@ -958,12 +1076,16 @@ it, at bar 0 (otherwise it has no harmony).\n\
         let request = prompt.map_or_else(String::new, |p| {
             format!("\n\n<musician_request>\n{p}\n</musician_request>")
         });
-        let parts: Vec<PartId> = laid.skeleton.parts().map(|p| p.id).collect();
-        let mut so_far = laid.skeleton.clone();
-        let mut written: Vec<String> = Vec::new();
+        let mut so_far = if continuing {
+            score.clone()
+        } else {
+            laid.skeleton.clone()
+        };
+        let parts: Vec<PartId> = so_far.parts().map(|p| p.id).collect();
+        let mut written: Vec<(usize, String)> = Vec::new();
         let mut report = String::new();
-        let count = plan.sections.len();
-        for (k, section) in plan.sections.iter().enumerate() {
+        for &k in &todo {
+            let section = &plan.sections[k];
             let range = &laid.ranges[k];
             let spans = &laid.outline.spans[laid.shares[k].clone()];
             let sheet = Sheet::new(&so_far, &parts, range);
@@ -979,17 +1101,19 @@ it, at bar 0 (otherwise it has no harmony).\n\
 You are a composer writing a new piece from a plan, one section at a time. Write the section \
 you are asked for, in every part, so that it carries out the plan: its character, its texture, \
 and its harmonic outline, whose chords each sound (every essential tone somewhere in the \
-chord's span, in any part). Make it follow on from the music before it, and give each part \
+chord's span, in any part). Make it follow on from the music before it (and lead into any after it), and give each part \
 music its player would enjoy and can play.\n\n\
 Write `music` as PTF music lines without IDs, one line per staff and voice used, starting \
-{heads}. {}. Every bar adds up to its length; a staff or voice you leave out rests. Write a \
+{heads}. {}. Every bar adds up to its length; a staff or voice you leave out rests, and \
+whatever these bars hold now is replaced. Write a \
 transposing part's pitches as PTF writes them (the part lines say how it transposes). \
 Playford checks the section and sends back what does not fit: bars that do not add up, notes \
 outside a part's range, planned chords that do not sound. It also reports what the \
 common-practice voice-leading checks find, so follow them where the style does.",
                 sheet.part_words(&so_far),
             );
-            let window = range.start.saturating_sub(BEFORE)..range.end;
+            let window =
+                range.start.saturating_sub(BEFORE)..(range.end + 4).min(so_far.measure_count());
             let chords: Vec<String> = spans
                 .iter()
                 .map(|s| {
@@ -1056,8 +1180,84 @@ common-practice voice-leading checks find, so follow them where the style does."
                     let _ = writeln!(report, "     {f}");
                 }
             }
-            written.push(answer.music);
+            written.push((k, answer.music));
             so_far = done.score;
+        }
+        let left: Vec<String> = (0..count)
+            .filter(|k| !any_notes(&so_far, &laid.ranges[*k]))
+            .map(|k| format!("{} ({})", k + 1, plan.sections[k].name.trim()))
+            .collect();
+        if !left.is_empty() {
+            let _ = write!(
+                report,
+                "\nStill to write: section{} {}. Accept this, then run compose again with the same plan (sections=N for one; without sections, every one still empty).\n",
+                if left.len() == 1 { "" } else { "s" },
+                left.join(", ")
+            );
+        }
+        let shown = |s: &Score| {
+            ptf::write(
+                s,
+                &WriteOptions {
+                    ids: IdMode::None,
+                    ..WriteOptions::default()
+                },
+            )
+        };
+        let unusable = |what: &str, e: String| {
+            AiError::Unusable(format!(
+                "Playford could not put the piece together ({what}): {e}"
+            ))
+        };
+        let label = format!(
+            "Compose: {}{}",
+            plan.title.trim(),
+            if todo.len() == count {
+                String::new()
+            } else {
+                format!(
+                    ", section{} {}",
+                    if todo.len() == 1 { "" } else { "s" },
+                    todo.iter()
+                        .map(|k| (k + 1).to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        );
+        let words = |report: &str| {
+            if continuing {
+                report.trim_start().to_string()
+            } else {
+                format!("{}{report}", plan_words(&plan))
+            }
+        };
+
+        if continuing {
+            // Each section's bars cleared and written, in the score as it is.
+            let mut commands = Vec::new();
+            for (k, music) in &written {
+                let tx = Sheet::new(score, &parts, &laid.ranges[*k])
+                    .music(score, music)
+                    .map_err(|e| unusable("music", e))?;
+                commands.extend(tx.commands);
+            }
+            let tx = Transaction { label, commands };
+            let mut real = Document::scratch(score, score.max_id() + 1000);
+            real.apply(&tx)
+                .map_err(|e| unusable("applying", e.message))?;
+            if shown(real.score()) != shown(&so_far) {
+                return Err(unusable(
+                    "checking",
+                    "the change does not make the music that was checked".into(),
+                ));
+            }
+            return Ok(Outcome {
+                text: words(&report),
+                transaction: Some(tx),
+                data: Some(serde_json::to_value(&plan).expect("serializes")),
+                ..Default::default()
+            });
         }
 
         // One change: the skeleton's own lines, every section's music, the harmony.
@@ -1079,15 +1279,10 @@ common-practice voice-leading checks find, so follow them where the style does."
                 text.push('\n');
             }
         }
-        for m in &written {
+        for (_, m) in &written {
             text.push_str(m.trim_end());
             text.push('\n');
         }
-        let unusable = |what: &str, e: String| {
-            AiError::Unusable(format!(
-                "Playford could not put the piece together ({what}): {e}"
-            ))
-        };
         let chunk = ptf::chunk(&laid.emptied, &text).map_err(|e| {
             unusable(
                 "music",
@@ -1111,20 +1306,8 @@ common-practice voice-leading checks find, so follow them where the style does."
         let mut commands = laid.empty.clone();
         commands.extend(chunk.transaction.commands);
         commands.extend(harmony.commands.iter().cloned());
-        let tx = Transaction {
-            label: format!("Compose: {}", plan.title.trim()),
-            commands,
-        };
+        let tx = Transaction { label, commands };
         // The change must make what was checked, whatever IDs it is given.
-        let shown = |s: &Score| {
-            ptf::write(
-                s,
-                &WriteOptions {
-                    ids: IdMode::None,
-                    ..WriteOptions::default()
-                },
-            )
-        };
         let mut real = Document::scratch(score, score.max_id() + 1000);
         real.apply(&tx)
             .map_err(|e| unusable("applying", e.message))?;
@@ -1139,7 +1322,7 @@ common-practice voice-leading checks find, so follow them where the style does."
             ));
         }
         Ok(Outcome {
-            text: format!("{}{report}", plan_words(&plan)),
+            text: words(&report),
             transaction: Some(tx),
             data: Some(serde_json::to_value(&plan).expect("serializes")),
             ..Default::default()
@@ -1295,6 +1478,97 @@ mod tests {
             out.text
         );
         assert!(out.data.is_some());
+    }
+
+    #[test]
+    fn sections_are_named_by_number() {
+        let c = |v: Value| chosen(&v, 4).map_err(|e| e.to_string());
+        assert_eq!(c(json!(null)).unwrap(), None);
+        assert_eq!(c(json!(2)).unwrap(), Some(vec![1]));
+        assert_eq!(c(json!("1-3")).unwrap(), Some(vec![0, 1, 2]));
+        assert_eq!(c(json!("4, 1")).unwrap(), Some(vec![0, 3]));
+        for bad in [
+            json!("0"),
+            json!("5"),
+            json!("3-2"),
+            json!("x"),
+            json!(true),
+        ] {
+            assert!(c(bad.clone()).unwrap_err().contains("from 1 to 4"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_piece_can_be_written_a_section_at_a_time() {
+        // Section 1 only: the frame, the whole planned harmony, and its music.
+        let (out, requests) = run(
+            NEW,
+            json!({"plan": plan(), "sections": "1"}),
+            &[&section(A)],
+        );
+        let out = out.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            out.text.contains("Still to write: section 2 (B)."),
+            "{}",
+            out.text
+        );
+        let first = after(NEW, out.transaction.as_ref().unwrap());
+        assert!(first.contains("harmony 1-4:"), "{first}");
+        assert!(
+            first.contains("| F#5:2 A5:4 | E5:4 C#5:4 G5:4 | R | R |"),
+            "{first}"
+        );
+
+        // Then the rest, from the score as accepted: the model sees section 1.
+        let (out, requests) = run(&first, json!({"plan": plan()}), &[&section(B)]);
+        let out = out.unwrap();
+        let sent = serde_json::to_string(&requests[0]).unwrap();
+        assert!(sent.contains("Write section 2 of 2"), "{sent}");
+        assert!(sent.contains("E5:4 C#5:4 G5:4"), "{sent}");
+        assert!(!out.text.contains("Still to write"), "{}", out.text);
+        let both = after(&first, out.transaction.as_ref().unwrap());
+        // As if written at once.
+        let (whole, _) = run(NEW, json!({"plan": plan()}), &[&section(A), &section(B)]);
+        let whole = after(NEW, whole.unwrap().transaction.as_ref().unwrap());
+        let plain = |t: &str| {
+            ptf::write(
+                ptf::load(t).unwrap().score(),
+                &WriteOptions {
+                    ids: IdMode::None,
+                    ..WriteOptions::default()
+                },
+            )
+        };
+        assert_eq!(plain(&both), plain(&whole));
+
+        // Nothing left; a section again only with replace.
+        let (out, _) = run(&both, json!({"plan": plan()}), &[]);
+        assert!(
+            out.unwrap_err()
+                .to_string()
+                .contains("every section has notes")
+        );
+        let (out, _) = run(&both, json!({"plan": plan(), "sections": 2}), &[]);
+        assert!(out.unwrap_err().to_string().contains("replace=true"));
+        let again =
+            section("violin 3-4: | B5:2 G#5:4 | A5:2 C#6:4 |\ncello 3-4: | E3:2. | A2:2. |");
+        let (out, _) = run(
+            &both,
+            json!({"plan": plan(), "sections": 2, "replace": true}),
+            &[&again],
+        );
+        let text = after(&both, out.unwrap().transaction.as_ref().unwrap());
+        assert!(text.contains("| B5:2 G#5:4 | A5:2 C#6:4 |"), "{text}");
+        assert!(text.contains("| F#5:2 A5:4 | E5:4 C#5:4 G5:4 |"), "{text}");
+
+        // A score the plan did not build.
+        let mut other = plan();
+        other["key"] = json!("G major");
+        let (out, _) = run(&first, json!({"plan": other}), &[]);
+        let e = out.unwrap_err().to_string();
+        assert!(e.contains("not the one this plan built"), "{e}");
+        assert!(e.contains("key G major"), "{e}");
     }
 
     #[test]

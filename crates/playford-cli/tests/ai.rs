@@ -794,3 +794,65 @@ fn a_part_is_added_to_a_score_and_applied() {
     assert!(parts[1].contains("\"Viola\""), "{shown}");
     assert!(shown.contains("| G4:1 | A4:1 |"), "{shown}");
 }
+
+#[test]
+fn a_piece_is_written_and_accepted_a_section_at_a_time() {
+    let d = dir();
+    ok(&d.0, &["new", "duo.ptf"]);
+    let plan = json!({
+        "title": "Little Duo", "summary": "Two phrases.",
+        "parts": [
+            {"name": "Violin", "instrument": "violin", "role": "melody"},
+            {"name": "Cello", "instrument": "cello", "role": "bass"}
+        ],
+        "time": "3/4", "key": "D major", "tempo": "4=96",
+        "sections": [
+            {"name": "A", "bars": 2, "character": "Plain.",
+             "chords": [{"bar": 1, "beat": "1", "symbol": "D"}, {"bar": 2, "beat": "1", "symbol": "A7"}]},
+            {"name": "B", "bars": 2, "character": "It ends.",
+             "chords": [{"bar": 1, "beat": "1", "symbol": "G"}, {"bar": 2, "beat": "1", "symbol": "D"}]}
+        ]
+    });
+    std::fs::write(d.0.join("plan.json"), plan.to_string()).unwrap();
+    let a = json!({"description": "Opens.", "music": "violin 1-2: | F#5:2 A5:4 | E5:4 C#5:4 G5:4 |\ncello 1-2: | D3:2. | A2:2. |"});
+    let c = cassette(&d.0, &[&a.to_string()]);
+    let (out, _) = ok(
+        &d.0,
+        &[
+            "ai",
+            "run",
+            "compose",
+            "duo.ptf",
+            "-a",
+            "plan=@plan.json",
+            "-a",
+            "sections=1",
+            "--apply",
+            "--replay",
+            c.to_str().unwrap(),
+        ],
+    );
+    assert!(out.contains("Still to write: section 2 (B)."), "{out}");
+    let b = json!({"description": "Ends.", "music": "violin 3-4: | B5:2 D5:4 | F#5:2. |\ncello 3-4: | G2:2. | D3:2. |"});
+    let c = cassette(&d.0, &[&b.to_string()]);
+    let (out, _) = ok(
+        &d.0,
+        &[
+            "ai",
+            "run",
+            "compose",
+            "duo.ptf",
+            "-a",
+            "plan=@plan.json",
+            "--apply",
+            "--replay",
+            c.to_str().unwrap(),
+        ],
+    );
+    assert!(out.contains("Section 2 (B), bars 3 to 4: Ends."), "{out}");
+    let (shown, _) = ok(&d.0, &["show", "duo.ptf"]);
+    assert!(
+        shown.contains("| F#5:2 A5:4 | E5:4 C#5:4 G5:4 | B5:2 D5:4 | F#5:2. |"),
+        "{shown}"
+    );
+}

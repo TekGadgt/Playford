@@ -96,7 +96,8 @@ const AI_WORKFLOW: &str = "
   with `bars`, it writes into those bars); `compose` writes a new piece into a score
   with no parts from a `prompt`: with `stage: \"plan\"` it gives back its plan (parts,
   meter, key, tempo, sections with chords) as JSON, which can be edited and passed
-  back as `plan` to write the music; in a score with parts it writes one `part`
+  back as `plan` to write the music (`sections: \"1\"` for some sections; run again
+  with the same plan on that score for the rest); in a score with parts it writes one `part`
   (new or rewritten, `replace` for bars with notes) against the others, or, with
   `bars` and no `part`, those bars in its parts (all, or `parts`). Calls are logged on that machine, cost the
   person running the server money, and are kept to a token budget. A feature that
