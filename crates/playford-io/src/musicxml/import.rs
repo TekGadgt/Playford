@@ -307,9 +307,18 @@ fn text<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
     child(n, name).and_then(|c| c.text()).map(str::trim)
 }
 
-/// Text as a name or title: whitespace runs become single spaces.
+/// Text as a name or title: whitespace runs become single spaces, and characters a
+/// score may not hold (control characters, bidirectional overrides) are dropped.
 fn clean(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    s.split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| !c.is_control() && !playford_core::is_bidi_control(*c))
+                .collect::<String>()
+        })
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn base_value(name: &str) -> Option<BaseValue> {
@@ -2413,6 +2422,17 @@ fn dynamics_text(n: Node) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_with_control_characters_are_cleaned_not_refused() {
+        // A C1 control (U+009B, a terminal escape that XML 1.0 allows) and an
+        // override, in the title and a part name.
+        let text = "<score-partwise><work><work-title>Evil\u{9b}2J Song</work-title></work><part-list><score-part id=\"P1\"><part-name>Vio\u{202E}lin</part-name></score-part></part-list><part id=\"P1\"><measure><attributes><divisions>1</divisions></attributes><note><rest/><duration>4</duration></note></measure></part></score-partwise>";
+        let imported = import_limited(text, 1000).unwrap_or_else(|e| panic!("{}", e.message));
+        let score = imported.document.score();
+        assert_eq!(score.metadata().title.as_deref(), Some("Evil2J Song"));
+        assert_eq!(score.parts().next().unwrap().name, "Violin");
+    }
 
     /// The event limit is checked bar by bar, before the score is built.
     #[test]
