@@ -223,10 +223,13 @@ pub struct VoicePlan {
     rules: Rules,
     /// Spans left as rests, and spans moved to a sixteenth.
     pub notes: Vec<String>,
+    /// The voicings held, to check when patterns break the chords into figures.
+    held: Option<Transaction>,
 }
 
 /// Plans voicing the harmony into the named parts (see `Texture::for_parts`), with
-/// some of them resting for some bars ("Oboe: 5-8").
+/// some of them resting for some bars ("Oboe: 5-8") and playing in patterns
+/// ("Piano: alberti 8").
 pub fn plan_voice(
     score: &Score,
     parts: &[String],
@@ -234,6 +237,7 @@ pub fn plan_voice(
     range: Option<Range<usize>>,
     rules: Rules,
     rests: &[String],
+    patterns: &[String],
 ) -> Result<VoicePlan, Failure> {
     let ids = crate::part_ids(score, parts)?.unwrap_or_default();
     let texture = Texture::for_parts(score, &ids, chorale).map_err(Failure)?;
@@ -241,12 +245,19 @@ pub fn plan_voice(
         .iter()
         .map(|r| playford_theory::Rest::parse(score, r).map_err(|e| Failure(report::safe(&e))))
         .collect::<Result<Vec<_>, _>>()?;
+    let patterns = patterns
+        .iter()
+        .map(|p| {
+            playford_theory::PartPattern::parse(score, p).map_err(|e| Failure(report::safe(&e)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let opts = playford_theory::VoiceOptions {
         bars: range.clone(),
         texture: texture.clone(),
         weights: playford_theory::Weights::following(&rules),
         around: None,
         rests,
+        patterns,
     };
     let voiced = playford_theory::voice(score, &opts).map_err(|e| Failure(report::safe(&e)))?;
     let mut notes: Vec<String> = voiced
@@ -267,17 +278,36 @@ pub fn plan_voice(
             voiced.moved
         ));
     }
+    if voiced.held.is_some() {
+        notes.push(
+            "the checks read broken and Alberti figures as the chords under them, held".into(),
+        );
+    }
     Ok(VoicePlan {
         transaction: voiced.transaction,
         texture,
         range,
         rules,
         notes,
+        held: voiced.held,
     })
 }
 
 /// What the checks find in the voiced staves, once the plan is applied: one line each.
 pub fn voice_checks(score: &Score, plan: &VoicePlan) -> Vec<String> {
+    // Figures are judged by the chords under them: the same staves, held.
+    let held;
+    let score = match &plan.held {
+        Some(tx) => {
+            let mut d = playford_core::Document::scratch(score, 0);
+            if d.apply(tx).is_err() {
+                return Vec::new();
+            }
+            held = d.score().clone();
+            &held
+        }
+        None => score,
+    };
     let staves: Vec<StaffId> = plan.texture.lines().iter().map(|l| l.staff).collect();
     let analysis = playford_theory::analyze(
         score,

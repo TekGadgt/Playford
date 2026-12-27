@@ -1040,22 +1040,156 @@ pub struct Held {
     pub joined: bool,
 }
 
+/// How a line plays each chord it is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Figure {
+    /// Held for the chord's span (tied over bar lines).
+    Held,
+    /// Struck again every note value.
+    Repeated,
+    /// One note at a time, low to high, again and again.
+    Up,
+    /// One note at a time, high to low.
+    Down,
+    /// Low, high, middle, high: the Alberti figure.
+    Alberti,
+}
+
+/// A figure and the note value it moves in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pattern {
+    pub figure: Figure,
+    pub every: NoteValue,
+}
+
+impl Pattern {
+    pub const HELD: Pattern = Pattern {
+        figure: Figure::Held,
+        every: NoteValue {
+            base: playford_core::BaseValue::Whole,
+            dots: 0,
+        },
+    };
+
+    /// A pattern as people write it: `held`, `repeated 4`, `broken 8`, `broken down
+    /// 16`, `alberti 8`. Repeated chords move in quarters unless a value is given,
+    /// the others in eighths.
+    pub fn parse(text: &str) -> Result<Pattern, String> {
+        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+        let bad = || {
+            format!(
+                "{:?}: a pattern is held, repeated, broken, broken down or alberti, then a note value (\"alberti 16\")",
+                text.trim()
+            )
+        };
+        let (figure, rest) = match words
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["held", rest @ ..] => (Figure::Held, rest.to_vec()),
+            ["repeated", rest @ ..] => (Figure::Repeated, rest.to_vec()),
+            ["broken", "down", rest @ ..] => (Figure::Down, rest.to_vec()),
+            ["broken", "up", rest @ ..] | ["broken", rest @ ..] => (Figure::Up, rest.to_vec()),
+            ["alberti", rest @ ..] => (Figure::Alberti, rest.to_vec()),
+            _ => return Err(bad()),
+        };
+        let every = match rest.as_slice() {
+            [] => match figure {
+                Figure::Repeated => NoteValue::new(playford_core::BaseValue::Quarter, 0),
+                _ => NoteValue::new(playford_core::BaseValue::Eighth, 0),
+            },
+            [v] if figure != Figure::Held => value(v).ok_or_else(bad)?,
+            _ => return Err(bad()),
+        };
+        if figure == Figure::Held {
+            return Ok(Pattern::HELD);
+        }
+        Ok(Pattern { figure, every })
+    }
+
+    /// The notes struck at the `k`th step of a chord whose line has `notes` (low to
+    /// high).
+    fn notes(self, notes: &[SpelledPitch], k: usize) -> Vec<SpelledPitch> {
+        let n = notes.len();
+        match self.figure {
+            Figure::Held | Figure::Repeated => notes.to_vec(),
+            Figure::Up => vec![notes[k % n]],
+            Figure::Down => vec![notes[n - 1 - k % n]],
+            Figure::Alberti => {
+                let order = [0, n - 1, n / 2, n - 1];
+                vec![notes[order[k % 4]]]
+            }
+        }
+    }
+}
+
+/// A note value written as PTF writes it: 1, 2, 4, 8, 16 or 32, with dots.
+fn value(text: &str) -> Option<NoteValue> {
+    let base = text.trim_end_matches('.');
+    let dots = (text.len() - base.len()) as u8;
+    let den: i64 = base.parse().ok()?;
+    if !matches!(den, 1 | 2 | 4 | 8 | 16 | 32) || dots > 2 {
+        return None;
+    }
+    let plain = Fraction::new(1, den);
+    let length = (0..=dots).fold(Fraction::ZERO, |sum, d| {
+        sum + plain * Fraction::new(1, 1 << d)
+    });
+    NoteValue::from_length(length)
+}
+
+/// A pattern for one part of the texture, or (`part` absent) for all of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartPattern {
+    pub part: Option<PartId>,
+    pub pattern: Pattern,
+}
+
+impl PartPattern {
+    /// `Piano: alberti 16`, or a pattern alone for every part.
+    pub fn parse(score: &Score, spec: &str) -> Result<PartPattern, String> {
+        let (part, pattern) = match spec.rsplit_once(':') {
+            Some((name, pattern)) => {
+                let name = name.trim();
+                let part = score
+                    .parts()
+                    .find(|p| p.name.eq_ignore_ascii_case(name))
+                    .map(|p| p.id)
+                    .ok_or_else(|| format!("no part is named {name:?}"))?;
+                (Some(part), pattern)
+            }
+            None => (None, spec),
+        };
+        Ok(PartPattern {
+            part,
+            pattern: Pattern::parse(pattern)?,
+        })
+    }
+}
+
 /// Where a chord can change: on sixteenths from the bar line.
 const STEP: i64 = 16;
 
 /// The `replace_bars` commands that write the held voicings into the bars of `range`,
-/// with rests where nothing is held. Notes that cross a bar line, or a beat a note
-/// value cannot, are tied. Each held chord must start and end on a sixteenth from
-/// its bar line (or at the bar line).
+/// with rests where nothing is held, each line in its pattern (one for each of the
+/// texture's lines; held when absent). Held notes that cross a bar line, and any note
+/// across a beat a note value cannot cross, are tied. A broken or Alberti figure needs
+/// two notes or more in the line: a line of one voice holds its note. A figure
+/// starts again with each chord. Each held chord must start and end on a sixteenth
+/// from its bar line (or at the bar line).
 pub fn realize(
     score: &Score,
     texture: &Texture,
     range: Range<usize>,
     held: &[Held],
+    patterns: &[Pattern],
 ) -> Result<Vec<Command>, String> {
     let bars = Bars::of(score);
     let mut commands = Vec::new();
-    for line in texture.lines() {
+    for (n, line) in texture.lines().into_iter().enumerate() {
+        let pattern = patterns.get(n).copied().unwrap_or(Pattern::HELD);
         let mut out: Vec<Option<Vec<BarItem>>> = Vec::new();
         for i in range.clone() {
             let (b0, b1) = (bars.starts[i], bars.starts[i + 1]);
@@ -1064,62 +1198,93 @@ pub fn realize(
             let phase = phase(score, i, time, len);
             let mut items = Vec::new();
             let mut at = b0;
-            let mut put =
-                |from: Fraction, to: Fraction, chord: Option<(&Held, bool, Option<&Held>)>| {
-                    let (f, t) = (from - b0, to - b0);
-                    let values = match NoteValue::from_length(t - f) {
-                        Some(v) => vec![v],
-                        None => filler_rests(time, len, phase, f, t).ok_or_else(|| {
-                            format!(
-                                "bar {}: cannot write a note from {} to {} of the bar",
-                                score.measure_number(i),
-                                f,
-                                t
-                            )
-                        })?,
-                    };
-                    let last = values.len() - 1;
-                    for (k, value) in values.into_iter().enumerate() {
-                        // A line whose voices rest for the chord gets a rest.
-                        let notes = chord.map_or(Vec::new(), |(h, tie_on, next)| {
-                            line.voices
-                                .iter()
-                                .filter_map(|&v| Some((v, h.voicing.pitch(v)?)))
-                                .map(|(v, pitch)| NoteSpec {
-                                    pitch,
-                                    id: None,
-                                    tie: k < last
-                                        || tie_on
-                                        || next.is_some_and(|n| n.voicing.pitch(v) == Some(pitch)),
-                                    tie_to: None,
-                                })
-                                .collect()
-                        });
-                        items.push(BarItem::Event(EventSpec {
-                            id: None,
-                            value,
-                            notes,
-                            explicit: false,
-                        }));
-                    }
-                    Ok::<(), String>(())
+            // Notes from `from` to `to` (a rest when there are none), each with
+            // whether it is tied on at the end.
+            let mut put = |from: Fraction, to: Fraction, chord: &[(SpelledPitch, bool)]| {
+                let (f, t) = (from - b0, to - b0);
+                let values = match NoteValue::from_length(t - f) {
+                    Some(v) => vec![v],
+                    None => filler_rests(time, len, phase, f, t).ok_or_else(|| {
+                        format!(
+                            "bar {}: cannot write a note from {} to {} of the bar",
+                            score.measure_number(i),
+                            f,
+                            t
+                        )
+                    })?,
                 };
+                let last = values.len() - 1;
+                for (k, value) in values.into_iter().enumerate() {
+                    let notes = chord
+                        .iter()
+                        .map(|&(pitch, tie_on)| NoteSpec {
+                            pitch,
+                            id: None,
+                            tie: k < last || tie_on,
+                            tie_to: None,
+                        })
+                        .collect();
+                    items.push(BarItem::Event(EventSpec {
+                        id: None,
+                        value,
+                        notes,
+                        explicit: false,
+                    }));
+                }
+                Ok::<(), String>(())
+            };
             for (k, h) in held.iter().enumerate() {
                 if h.end <= b0 || h.start >= b1 {
                     continue;
                 }
                 let (s, e) = (h.start.max(b0), h.end.min(b1));
                 if s > at {
-                    put(at, s, None)?;
+                    put(at, s, &[])?;
                 }
                 let next = held
                     .get(k + 1)
                     .filter(|n| h.joined && h.end <= b1 && n.start == h.end);
-                put(s, e, Some((h, h.end > b1, next)))?;
+                // The line's notes, low to high; none when its voices rest.
+                let notes: Vec<(usize, SpelledPitch)> = line
+                    .voices
+                    .iter()
+                    .filter_map(|&v| Some((v, h.voicing.pitch(v)?)))
+                    .collect();
+                let figured = match pattern.figure {
+                    Figure::Held => false,
+                    Figure::Repeated => true,
+                    _ => notes.len() >= 2,
+                };
+                if figured && !notes.is_empty() {
+                    let pitches: Vec<SpelledPitch> = notes.iter().map(|(_, p)| *p).collect();
+                    let step = pattern.every.length();
+                    let mut t = s;
+                    while t < e {
+                        let k = ((t - h.start) / step).floor();
+                        let u = (h.start + step * Fraction::from_int(k + 1)).min(e);
+                        let struck: Vec<(SpelledPitch, bool)> = pattern
+                            .notes(&pitches, k as usize)
+                            .into_iter()
+                            .map(|p| (p, false))
+                            .collect();
+                        put(t, u, &struck)?;
+                        t = u;
+                    }
+                } else {
+                    let chord: Vec<(SpelledPitch, bool)> = notes
+                        .iter()
+                        .map(|&(v, pitch)| {
+                            let on = h.end > b1
+                                || next.is_some_and(|n| n.voicing.pitch(v) == Some(pitch));
+                            (pitch, on)
+                        })
+                        .collect();
+                    put(s, e, &chord)?;
+                }
                 at = e;
             }
             if at < b1 {
-                put(at, b1, None)?;
+                put(at, b1, &[])?;
             }
             out.push(Some(items));
         }
@@ -1158,6 +1323,9 @@ pub struct VoiceOptions {
     /// out of the chords there, and a chord held into or out of those bars is split
     /// where the rest begins and ends.
     pub rests: Vec<Rest>,
+    /// How parts play their chords, in order: a later pattern for a part replaces an
+    /// earlier one, and one without a part is for every part. Held when none says.
+    pub patterns: Vec<PartPattern>,
 }
 
 /// A part of the texture resting for some bars (indices, end excluded).
@@ -1219,6 +1387,10 @@ pub struct Voiced {
     pub skipped: Vec<Skipped>,
     /// Spans whose start or end moved to the nearest sixteenth.
     pub moved: usize,
+    /// When some line breaks its chords into figures (broken, Alberti), the same
+    /// voicings written held: voice leading is judged on the chords under a figure,
+    /// not note by note, so this is what to check.
+    pub held: Option<Transaction>,
 }
 
 /// Voices the harmony spans of some bars into the texture's staves, replacing what
@@ -1474,7 +1646,36 @@ pub fn voice(score: &Score, opts: &VoiceOptions) -> Result<Voiced, String> {
             }),
         }
     }
-    let commands = realize(score, &opts.texture, range, &held)?;
+    // Each line's pattern, by its part.
+    let mut patterns = vec![Pattern::HELD; lines.len()];
+    for pp in &opts.patterns {
+        if let Some(part) = pp.part
+            && !part_of.contains(&Some(part))
+        {
+            let name = score.part(part).map_or("that part", |p| p.name.as_str());
+            return Err(format!(
+                "{name} has a pattern, but it is not one of the parts being voiced"
+            ));
+        }
+        for (n, l) in lines.iter().enumerate() {
+            let line_part = score.staff(l.staff).map(|st| st.part);
+            if pp.part.is_none() || pp.part == line_part {
+                patterns[n] = pp.pattern;
+            }
+        }
+    }
+    let commands = realize(score, &opts.texture, range.clone(), &held, &patterns)?;
+    let broken = patterns
+        .iter()
+        .any(|p| matches!(p.figure, Figure::Up | Figure::Down | Figure::Alberti));
+    let held_tx = if broken {
+        Some(Transaction {
+            label: "Voice the harmony".into(),
+            commands: realize(score, &opts.texture, range, &held, &[])?,
+        })
+    } else {
+        None
+    };
     Ok(Voiced {
         transaction: Transaction {
             label: "Voice the harmony".into(),
@@ -1483,6 +1684,7 @@ pub fn voice(score: &Score, opts: &VoiceOptions) -> Result<Voiced, String> {
         voicings: held.iter().map(|h| h.voicing.clone()).collect(),
         skipped,
         moved,
+        held: held_tx,
     })
 }
 
@@ -1683,6 +1885,54 @@ mod tests {
             }
         }
         assert_eq!(failures, 0);
+    }
+
+    #[test]
+    fn patterns_are_read_as_written_and_figure_their_notes() {
+        use playford_core::BaseValue::*;
+        let p = |t: &str| Pattern::parse(t).unwrap();
+        assert_eq!(
+            p("alberti"),
+            Pattern {
+                figure: Figure::Alberti,
+                every: NoteValue::new(Eighth, 0)
+            }
+        );
+        assert_eq!(
+            p("Repeated"),
+            Pattern {
+                figure: Figure::Repeated,
+                every: NoteValue::new(Quarter, 0)
+            }
+        );
+        assert_eq!(p("broken down 16").figure, Figure::Down);
+        assert_eq!(p("broken up 4.").every, NoteValue::new(Quarter, 1));
+        assert_eq!(p("held"), Pattern::HELD);
+        for bad in ["", "arpeggio", "alberti 3", "held 8", "broken 8 8"] {
+            assert!(Pattern::parse(bad).is_err(), "{bad}");
+        }
+        use playford_core::Step::*;
+        let c = [
+            SpelledPitch::new(C, 0, 4),
+            SpelledPitch::new(E, 0, 4),
+            SpelledPitch::new(G, 0, 4),
+        ];
+        let take = |pat: &str| -> Vec<String> {
+            (0..4)
+                .map(|k| {
+                    p(pat)
+                        .notes(&c, k)
+                        .iter()
+                        .map(|n| n.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect()
+        };
+        assert_eq!(take("alberti"), ["C4", "G4", "E4", "G4"]);
+        assert_eq!(take("broken"), ["C4", "E4", "G4", "C4"]);
+        assert_eq!(take("broken down"), ["G4", "E4", "C4", "G4"]);
+        assert_eq!(take("repeated 8")[0], "C4 E4 G4");
     }
 
     #[test]

@@ -72,6 +72,7 @@ cargo run -p playford-cli -- analyze song.ptf --write        # save the chords a
 cargo run -p playford-cli -- voice song.ptf --part Piano     # voice the harmony as piano chords (or --style chorale)
 cargo run -p playford-cli -- voice q.ptf --part Oboe --part Horn --part Bassoon --rest "Bassoon: 5-8"
                                                              # voice into several parts, one sitting out for bars 5-8
+cargo run -p playford-cli -- voice song.ptf --part Piano --pattern "alberti 8"   # or repeated 4, broken 16, broken down 8
 cargo run -p playford-cli -- instruments                     # ranges and transpositions
 cargo run -p playford-cli -- shell song.ptf                  # interactive: undo, previews, save; `help` inside
 ```

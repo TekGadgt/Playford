@@ -179,6 +179,11 @@ enum Cmd {
         /// for more. The lowest part still playing takes the bass.
         #[arg(long = "rest", value_name = "PART: BARS")]
         rests: Vec<String>,
+        /// How a part plays its chords, as "Part: pattern" or a pattern alone for
+        /// every part: held, repeated 4, broken 8, broken down 16, alberti 8. Broken
+        /// and Alberti figures need several voices in a staff (a piano's right hand).
+        #[arg(long = "pattern", value_name = "PART: PATTERN")]
+        patterns: Vec<String>,
         #[command(flatten)]
         out: Output,
     },
@@ -691,6 +696,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             bars,
             off,
             rests,
+            patterns,
             out,
         } => {
             let mut doc = files::load(&path)?;
@@ -703,6 +709,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                 range,
                 ops::rules(&off)?,
                 &rests,
+                &patterns,
             )?;
             let before = score.clone();
             doc.apply(&plan.transaction)

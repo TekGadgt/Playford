@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use playford_core::{Document, Fraction, NoteId, PartId, Score, StaffId, Transaction};
-use playford_theory::{Rest, Rules, Texture, VoiceOptions, Weights};
+use playford_theory::{PartPattern, Rest, Rules, Texture, VoiceOptions, Weights};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -221,6 +221,9 @@ struct Target {
     rests: Vec<Rest>,
     /// The rests in words: "Oboe rests in bars 5–8".
     rest_words: Vec<String>,
+    /// How parts play their chords, and as the musician wrote them.
+    patterns: Vec<PartPattern>,
+    pattern_words: Vec<String>,
 }
 
 /// The `rests` argument: a list of "Part: bars".
@@ -334,12 +337,40 @@ fn target(score: &Score, args: &Value, range: &Range<usize>) -> Result<Target, A
             )));
         }
     }
+    let pattern_words: Vec<String> = args["patterns"]
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .filter_map(|p| p.as_str())
+                .map(|p| p.trim().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let patterns = match &args["patterns"] {
+        Value::Null => Vec::new(),
+        Value::Array(list) => list
+            .iter()
+            .map(|p| {
+                let spec = p.as_str().ok_or_else(|| {
+                    AiError::Invalid("each pattern is a string such as \"Piano: alberti 8\"".into())
+                })?;
+                PartPattern::parse(score, spec).map_err(AiError::Invalid)
+            })
+            .collect::<Result<_, _>>()?,
+        _ => {
+            return Err(AiError::Invalid(
+                "patterns is a list such as [\"Piano: alberti 8\"]".into(),
+            ));
+        }
+    };
     Ok(Target {
         texture,
         parts,
         names,
         rests,
         rest_words,
+        patterns,
+        pattern_words,
     })
 }
 
@@ -478,6 +509,7 @@ fn build(
             around: None,
             weights: Weights::following(&Rules::all()),
             rests: rests.to_vec(),
+            patterns: target.patterns.clone(),
         },
     )?;
     let mut problems: Vec<String> = voiced
@@ -515,6 +547,12 @@ fn build(
     after
         .apply(&tx)
         .map_err(|e| format!("the voiced notes do not fit the score: {}", e.message))?;
+    // Figures are judged by the chords under them: check the voicings held.
+    if let Some(held) = &voiced.held {
+        after
+            .apply(held)
+            .map_err(|e| format!("the voiced notes do not fit the score: {}", e.message))?;
+    }
     Ok((tx, checks(after.score(), &range, &target.texture)))
 }
 
@@ -558,6 +596,7 @@ impl Feature for Harmonize {
                     "voice": {"type": "boolean", "description": "Write the voiced notes (the default) or, when false, only the chord symbols."},
                     "replace": {"type": "boolean", "description": "Allow voicing into staves that already have notes in these bars, replacing them."},
                     "arrange": {"type": "boolean", "description": "Let the model decide which of the parts being voiced sit out where (the default); false keeps every part playing except where rests says."},
+                    "patterns": {"type": "array", "items": {"type": "string"}, "description": "How parts play their chords: \"Piano: alberti 8\", \"Horn: repeated 4\", or a pattern alone for every part. Patterns: held (the default), repeated, broken, broken down, alberti, each with a note value."},
                     "rests": {"type": "array", "items": {"type": "string"}, "description": "Parts being voiced into that sit out for some bars, each as \"Part: bars\" (\"Oboe: 5-8\"). The lowest part still playing takes the bass."},
                     "style": {"type": "string", "description": "\"common practice\" (the default), \"jazz\", \"pop\", \"hymn\", \"modal\" and so on."},
                     "notes": {"type": "string", "description": "Anything the composer should know: \"end on a half cadence\", \"keep to diatonic chords\"."}
@@ -618,6 +657,7 @@ impl Feature for Harmonize {
                     around: None,
                     weights: Weights::following(&Rules::all()),
                     rests: t.rests.clone(),
+                    patterns: t.patterns.clone(),
                 },
             )
             .map_err(AiError::Invalid)?;
@@ -631,8 +671,18 @@ impl Feature for Harmonize {
         let realized = match &target {
             Some(t) => {
                 let mut said = format!(
-                    "Playford's voicer will realize your chords in {} ({}), each chord held for its span, under and around the music already there, so choose chords, not voicings; a slash bass (G7/B) sets the bass note. With fewer than four voices, the fifth is what gets left out, so make sure the chord still reads. Whatever {} holds in these bars now is replaced.",
-                    t.names, t.texture.description, t.names
+                    "Playford's voicer will realize your chords in {} ({}), each chord held for its span{}, under and around the music already there, so choose chords, not voicings; a slash bass (G7/B) sets the bass note. With fewer than four voices, the fifth is what gets left out, so make sure the chord still reads. Whatever {} holds in these bars now is replaced.",
+                    t.names,
+                    t.texture.description,
+                    if t.pattern_words.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " or played in the pattern the musician chose ({})",
+                            t.pattern_words.join("; ")
+                        )
+                    },
+                    t.names
                 );
                 if !t.rest_words.is_empty() {
                     let _ = write!(
@@ -1032,6 +1082,36 @@ fl 1-4: | E5:2 C5:2 | D5:2 B4:2 | C5:2 E5:2 | C5:1 |
             crate::pipeline::schema_problems(&schema_for(true)),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn a_pattern_is_told_to_the_model_and_checked_as_held_chords() {
+        let doc = playford_io::ptf::load(SCORE).unwrap();
+        let (out, requests) = run(
+            doc.score(),
+            json!({"patterns": ["Piano: alberti 8"], "arrange": false}),
+            &[&good()],
+        );
+        let out = out.unwrap();
+        let sent = serde_json::to_string(&requests[0]).unwrap();
+        assert!(
+            sent.contains("played in the pattern the musician chose (Piano: alberti 8)"),
+            "{sent}"
+        );
+        // The figure's leaps are not reported as voice leading.
+        assert!(!out.text.contains("augmented"), "{}", out.text);
+        let mut d = Document::scratch(doc.score(), 0);
+        d.apply(&out.transaction.unwrap()).unwrap();
+        let s = d.score();
+        let rh = s.parts().find(|p| p.name == "Piano").unwrap().staves[0];
+        let m = s.measure_id_at(0).unwrap();
+        assert_eq!(s.voice(rh, m, 1).unwrap().len(), 8);
+        let (out, _) = run(
+            doc.score(),
+            json!({"patterns": ["Piano: waltz"]}),
+            &[&good()],
+        );
+        assert!(out.unwrap_err().to_string().contains("a pattern is held"));
     }
 
     #[test]

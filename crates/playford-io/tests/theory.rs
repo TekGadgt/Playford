@@ -11,7 +11,8 @@ use edits::*;
 use playford_core::*;
 use playford_io::ptf;
 use playford_theory::{
-    Analysis, Options, Rest, Rule, Texture, VoiceOptions, Weights, analyze, voice,
+    Analysis, Options, PartPattern, Pattern, Rest, Rule, Texture, VoiceOptions, Weights, analyze,
+    voice,
 };
 use proptest::prelude::*;
 
@@ -315,6 +316,7 @@ fn voiced(text: &str, chorale: bool) -> Document {
         weights: Weights::default(),
         around: None,
         rests: Vec::new(),
+        patterns: Vec::new(),
     };
     let v = voice(s, &opts).unwrap();
     assert!(v.skipped.is_empty() && v.moved == 0);
@@ -369,6 +371,7 @@ fn held_chords_tie_over_bar_lines_and_voices_in_use_are_refused() {
         weights: Weights::default(),
         around: None,
         rests: Vec::new(),
+        patterns: Vec::new(),
     };
     let e = voice(doc.score(), &opts).unwrap_err();
     assert!(
@@ -446,13 +449,14 @@ proptest! {
     }
 
     /// The harmony of any score can be voiced into the piano, as chords or as four
-    /// voices, resting for some bars or not, unless a voice the texture does not write
+    /// voices, resting for some bars or not, in any pattern, unless a voice the texture does not write
     /// is in use; the result is valid, and every voiced chord sounds.
     #[test]
     fn harmony_can_always_be_voiced(
         ops in prop::collection::vec(op_strategy(), 1..40),
         chorale in any::<bool>(),
         rest in prop::option::of((0usize..6, 1usize..4)),
+        pattern in prop::sample::select(vec!["held", "repeated 8", "broken 16", "broken down 8", "alberti 8", "alberti 4."]),
     ) {
         let mut doc = start();
         for op in &ops {
@@ -472,7 +476,8 @@ proptest! {
             Some((a, n)) => vec![Rest { part: p.id, bars: a..a + n }],
             None => Vec::new(),
         };
-        let opts = VoiceOptions { bars: None, texture, weights: Weights::default(), around: None, rests };
+        let opts = VoiceOptions { bars: None, texture, weights: Weights::default(), around: None, rests,
+            patterns: vec![PartPattern { part: None, pattern: Pattern::parse(pattern).unwrap() }] };
         let v = match voice(s, &opts) {
             Ok(v) => v,
             Err(e) => {
@@ -571,6 +576,7 @@ fn parts_that_rest_leave_the_chord_to_the_others() {
         weights: Weights::default(),
         around: None,
         rests,
+        patterns: Vec::new(),
     };
     let v = voice(s, &opts).unwrap();
     assert!(v.skipped.is_empty(), "{:?}", v.skipped);
@@ -626,6 +632,7 @@ fn a_chord_held_through_a_rest_is_tied_in_the_parts_that_play_on() {
         weights: Weights::default(),
         around: None,
         rests: vec![Rest::parse(s, "Oboe: 2").unwrap()],
+        patterns: Vec::new(),
     };
     let v = voice(s, &opts).unwrap();
     doc.apply(&v.transaction).unwrap_or_else(|e| panic!("{e}"));
@@ -680,6 +687,7 @@ fn the_voices_follow_the_melody_between_chord_changes() {
         weights: Weights::default(),
         around: None,
         rests: Vec::new(),
+        patterns: Vec::new(),
     };
     let v = voice(&s, &opts).unwrap();
     doc.apply(&v.transaction).unwrap_or_else(|e| panic!("{e}"));
@@ -692,4 +700,99 @@ fn the_voices_follow_the_melody_between_chord_changes() {
     for pair in bass[1..5].windows(2) {
         assert!(pair[1] - pair[0] == 1, "{bass:?}");
     }
+}
+
+/// A violin tune over a piano: the right hand in figures, the left hand under it.
+const ACCOMPANIED: &str = r#"ptf 1
+part vln "Violin"
+part pno "Piano" clefs treble bass
+global 1-2: | time 4/4 key C major | |
+harmony 1-2: | C:2 Am:2 | G7:2 C:2 |
+vln 1-2: | E5:2 C5:2 | D5:2 C5:2 |
+"#;
+
+fn figured(pattern: &str) -> (String, playford_theory::Voiced) {
+    let mut doc = ptf::load(ACCOMPANIED).unwrap_or_else(|e| panic!("{e:?}"));
+    let s = doc.score().clone();
+    let piano = s.parts().nth(1).unwrap();
+    let opts = VoiceOptions {
+        bars: None,
+        texture: Texture::keyboard(piano.staves[0], piano.staves[1]),
+        weights: Weights::default(),
+        around: None,
+        rests: Vec::new(),
+        patterns: vec![PartPattern::parse(&s, pattern).unwrap()],
+    };
+    let v = voice(&s, &opts).unwrap();
+    doc.apply(&v.transaction).unwrap_or_else(|e| panic!("{e}"));
+    assert!(validate(doc.score()).is_empty());
+    let out = ptf::write(doc.score(), &ptf::WriteOptions::default());
+    (out, v)
+}
+
+fn line_of(out: &str, name: &str) -> String {
+    out.lines()
+        .find(|l| l.starts_with(name))
+        .unwrap_or_else(|| panic!("{out}"))
+        .to_string()
+}
+
+#[test]
+fn an_alberti_right_hand_over_a_held_bass() {
+    let (out, v) = figured("Piano: alberti 8");
+    let rh = line_of(&out, "piano.1");
+    let lh = line_of(&out, "piano.2");
+    let bar1: Vec<&str> = rh.split('|').nth(1).unwrap().split_whitespace().collect();
+    assert_eq!(bar1.len(), 8, "{rh}");
+    // Low, high, middle, high for each chord, starting again at the Am.
+    let at = |i: usize| bar1[i].split(':').next().unwrap();
+    assert_eq!(at(1), at(3));
+    assert_eq!(at(5), at(7));
+    assert!(at(0) < at(1) || at(0).len() == 2, "{rh}");
+    // The bass, a single voice, holds.
+    assert_eq!(
+        lh.split('|').nth(1).unwrap().split_whitespace().count(),
+        2,
+        "{lh}"
+    );
+    // The checks are to read the chords under the figure.
+    assert!(v.held.is_some());
+}
+
+#[test]
+fn repeated_chords_strike_every_line_again() {
+    let (out, v) = figured("repeated 4");
+    for line in ["piano.1", "piano.2"] {
+        let l = line_of(&out, line);
+        assert_eq!(l.split('|').nth(1).unwrap().matches(':').count(), 4, "{l}");
+        assert!(!l.contains('~'), "{l}");
+    }
+    assert!(line_of(&out, "piano.1").contains("<"), "{out}");
+    // Repeated chords are still chords: nothing to check differently.
+    assert!(v.held.is_none());
+}
+
+#[test]
+fn a_pattern_must_name_a_part_being_voiced() {
+    let doc = ptf::load(ACCOMPANIED).unwrap();
+    let s = doc.score();
+    let piano = s.parts().nth(1).unwrap();
+    let opts = VoiceOptions {
+        bars: None,
+        texture: Texture::keyboard(piano.staves[0], piano.staves[1]),
+        weights: Weights::default(),
+        around: None,
+        rests: Vec::new(),
+        patterns: vec![PartPattern::parse(s, "Violin: alberti 8").unwrap()],
+    };
+    let e = voice(s, &opts).unwrap_err();
+    assert!(
+        e.contains("Violin has a pattern, but it is not one of the parts"),
+        "{e}"
+    );
+    assert!(
+        PartPattern::parse(s, "Cello: alberti")
+            .unwrap_err()
+            .contains("no part is named")
+    );
 }

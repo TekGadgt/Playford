@@ -751,3 +751,44 @@ fn voice_leaves_resting_parts_out() {
         "{err}"
     );
 }
+
+#[test]
+fn voice_plays_parts_in_patterns() {
+    let d = dir();
+    std::fs::write(
+        d.join("tune.ptf"),
+        "ptf 1\npart vln \"Violin\"\npart pno \"Piano\" clefs treble bass\n\
+         global 1-2: | time 4/4 key C major | |\n\
+         harmony 1-2: | C:2 Am:2 | G7:2 C:2 |\n\
+         vln 1-2: | E5:2 C5:2 | D5:2 C5:2 |\n",
+    )
+    .unwrap();
+    let out = playford(
+        &[
+            "voice",
+            "tune.ptf",
+            "--part",
+            "Piano",
+            "--pattern",
+            "Piano: alberti 8",
+            "-o",
+            "-",
+        ],
+        &d,
+    );
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let rh = text.lines().find(|l| l.starts_with("piano.1")).unwrap();
+    assert_eq!(
+        rh.split('|').nth(1).unwrap().matches(':').count(),
+        8,
+        "{text}"
+    );
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("as the chords under them, held"), "{err}");
+    let err = fails(
+        &["voice", "tune.ptf", "--part", "Piano", "--pattern", "waltz"],
+        &d,
+    );
+    assert!(err.contains("a pattern is held, repeated, broken"), "{err}");
+}

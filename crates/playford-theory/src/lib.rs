@@ -26,4 +26,4 @@ pub use key::{Key, KeyEstimate, Region};
 pub use name::{Distance, Interval, PitchName};
 pub use slice::{Bars, Line, Slice, Sounding, slices};
 pub use symbol::ChordSymbol;
-pub use voice::{Rest, Texture, VoiceOptions, Voiced, Weights, voice};
+pub use voice::{PartPattern, Pattern, Rest, Texture, VoiceOptions, Voiced, Weights, voice};

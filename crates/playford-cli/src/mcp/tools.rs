@@ -683,6 +683,12 @@ struct VoiceArgs {
     /// part still playing takes the bass.
     #[serde(default)]
     rests: Vec<String>,
+    /// How parts play their chords: "Piano: alberti 8", "Horn: repeated 4", or a
+    /// pattern alone for every part. Patterns: held (the default), repeated, broken,
+    /// broken down, alberti, each with a note value. Broken and Alberti figures need
+    /// a part with several voices (a piano's right hand); a one-voice part holds.
+    #[serde(default)]
+    patterns: Vec<String>,
     #[serde(default)]
     preview: bool,
 }
@@ -1027,6 +1033,7 @@ impl Playford {
             range,
             ops::rules(&a.off)?,
             &a.rests,
+            &a.patterns,
         )?;
         let tx = plan.transaction.clone();
         let mut text = self.change(&p, None, &tx, a.preview, fail, |after| {
