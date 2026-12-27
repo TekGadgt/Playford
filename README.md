@@ -2,7 +2,7 @@
 
 An open-source desktop notation editor (scorewriter) in Rust, with AI analysis, AI generation and accessibility at its core.
 
-Status: early development. Milestone 1 (the core) is complete; milestone 2 (theory and AI) is under way. See [docs/DESIGN.md](docs/DESIGN.md) for the design and the decisions so far.
+Status: early development. Milestone 1 (the core) is complete; milestone 2 (theory and AI) is under way. Milestone 3 compiles the engine to WebAssembly for a demo on playford.app; the desktop app is milestone 4. See [docs/DESIGN.md](docs/DESIGN.md) for the design and the decisions so far.
 
 ## Layout
 
