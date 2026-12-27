@@ -162,7 +162,6 @@ pub(super) fn plan(orig: &Score, ast: &Ast) -> Result<Plan, Vec<PtfError>> {
     }
 
     // Bars: which numbers the chunk mentions, and which are new.
-    let first: i64 = if orig.has_pickup() { 0 } else { 1 };
     let count = orig.measure_count();
     let mut cells: BTreeMap<i64, &Cell> = BTreeMap::new();
     for g in &ast.globals {
@@ -181,6 +180,16 @@ pub(super) fn plan(orig: &Score, ast: &Ast) -> Result<Plan, Vec<PtfError>> {
             }
         }
     }
+    // A chunk that builds the bars of a score with none may start with a pickup.
+    let adds_pickup = match cells.get(&0).and_then(|c| c.kind) {
+        Some(KindDecl::Pickup(length)) if count == 0 => Some(length),
+        _ => None,
+    };
+    let first: i64 = if orig.has_pickup() || adds_pickup.is_some() {
+        0
+    } else {
+        1
+    };
     // The line that first mentions each bar, for errors and command lines.
     let mut mentioned: BTreeMap<i64, Span> = BTreeMap::new();
     for (bar, cell) in &cells {
@@ -204,7 +213,7 @@ pub(super) fn plan(orig: &Score, ast: &Ast) -> Result<Plan, Vec<PtfError>> {
                     format!("bar {low} does not exist")
                 },
             )
-            .hint("a chunk cannot add a pickup; use set_measure_kind on the first bar")
+            .hint("a chunk adds a pickup only to a score with no bars; use set_measure_kind on the first bar")
             .bar(low),
         );
     }
@@ -303,7 +312,8 @@ pub(super) fn plan(orig: &Score, ast: &Ast) -> Result<Plan, Vec<PtfError>> {
         }
         let is_pickup = matches!(cell.kind, Some(KindDecl::Pickup(_)));
         let was_pickup = orig.has_pickup() && *slot == Some(0);
-        if is_pickup && !was_pickup {
+        let adding = adds_pickup.is_some() && bar == 0;
+        if is_pickup && !was_pickup && !adding {
             p.err(
                 PtfError::at(
                     cell.span.line,
@@ -349,6 +359,14 @@ pub(super) fn plan(orig: &Score, ast: &Ast) -> Result<Plan, Vec<PtfError>> {
             count: (k - start) as u32,
         });
         lines.push(line_of(number_of(start)));
+    }
+    if let Some(length) = adds_pickup {
+        // Bar 1 of the bars just added (numbered from 1 until it is a pickup).
+        commands.push(Command::SetMeasureKind {
+            measure: MeasureRef::Number { number: 1 },
+            kind: MeasureKind::Pickup { length },
+        });
+        lines.push(line_of(0));
     }
 
     let mut doc = Document::scratch(orig, SCRATCH_IDS);

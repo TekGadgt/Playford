@@ -638,3 +638,38 @@ fn a_chunk_can_set_the_check_groups() {
         "{e:?}"
     );
 }
+
+#[test]
+fn a_chunk_building_an_empty_score_may_start_with_a_pickup() {
+    // As `playford new` makes it, with its bars removed: no bars and no parts.
+    let mut doc = ptf::load("ptf 1\nglobal 1: | time 4/4 |\n").unwrap();
+    doc.apply(&Transaction::single(Command::RemoveMeasures {
+        from: MeasureRef::Number { number: 1 },
+        count: 1,
+    }))
+    .unwrap();
+    let out = apply(
+        &mut doc,
+        "ptf 1\npart vln \"Violin\" clefs treble\nglobal 0-2: | pickup 1/4 time 3/4 key G major | | |\nvln 0-2: | D5:4 | G5:2. | B5:2 r:4 |\n",
+    );
+    assert!(
+        out.contains("| pickup 1/4 time 3/4 key G major | | |"),
+        "{out}"
+    );
+    assert!(out.contains("| D5:4 | G5:2. | B5:2 r:4 |"), "{out}");
+
+    // A score with bars cannot be given one by a chunk.
+    let doc = minuet_without_pickup();
+    let errors = chunk_errors(&doc, "global 0: | pickup 1/4 |\n");
+    assert!(
+        errors[0]
+            .to_string()
+            .contains("only to a score with no bars"),
+        "{errors:?}"
+    );
+}
+
+fn minuet_without_pickup() -> Document {
+    ptf::load("ptf 1\npart vln \"Violin\"\nglobal 1-2: | time 3/4 | |\nvln 1-2: | R | R |\n")
+        .unwrap()
+}

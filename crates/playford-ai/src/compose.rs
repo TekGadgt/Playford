@@ -59,6 +59,9 @@ pub struct Plan {
     pub tempo: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tempo_text: Option<String>,
+    /// An upbeat bar before section 1's bar 1, as a note value ("4", "8", "4.").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pickup: Option<String>,
     pub sections: Vec<Section>,
 }
 
@@ -150,6 +153,7 @@ fn plan_schema() -> Value {
             "key": text("The opening key: \"D major\", \"F# minor\"."),
             "tempo": text("The opening tempo as a beat's note value, \"=\" and beats a minute: \"4=96\", \"4.=60\", \"2=72\"."),
             "tempo_text": text("Optional words for the tempo mark: \"Allegro\", \"Gently\"."),
+            "pickup": text("Optional: an upbeat bar before the first full bar, its length as a note value: \"4\" a quarter, \"8\" an eighth, \"4.\" a dotted quarter. Leave out to start on a downbeat."),
             "sections": {
                 "type": "array",
                 "description": "The sections in order; together they are the whole piece.",
@@ -252,6 +256,25 @@ fn tempo_cell(tempo: &str, words: Option<&str>) -> Result<String, String> {
     Ok(cell)
 }
 
+/// A pickup's length as a fraction of a whole note, for a global cell: "4." gives
+/// "3/8". A fraction ("1/4") is taken as it is.
+fn pickup_fraction(p: &str) -> Result<String, String> {
+    let p = p.trim();
+    let bad = || format!("pickup {p:?} is not a note value such as \"4\", \"8\" or \"4.\"");
+    if let Some((a, b)) = p.split_once('/') {
+        return match (a.trim().parse::<u32>(), b.trim().parse::<u32>()) {
+            (Ok(a), Ok(b)) if a > 0 && b.is_power_of_two() => Ok(format!("{a}/{b}")),
+            _ => Err(bad()),
+        };
+    }
+    let dots = p.len() - p.trim_end_matches('.').len();
+    let n: u32 = p.trim_end_matches('.').parse().map_err(|_| bad())?;
+    if !n.is_power_of_two() || n > 64 || dots > 2 {
+        return Err(bad());
+    }
+    Ok(format!("{}/{}", (1u32 << (dots + 1)) - 1, n << dots))
+}
+
 /// Builds a plan on the score (which has no parts), or says what is wrong with it.
 fn lay_out(score: &Score, plan: &Plan) -> Result<Laid, String> {
     let mut problems = Vec::new();
@@ -303,6 +326,20 @@ fn lay_out(score: &Score, plan: &Plan) -> Result<Laid, String> {
     if let Err(e) = tempo_cell(&plan.tempo, None) {
         problems.push(e);
     }
+    let pickup = match plan
+        .pickup
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(pickup_fraction)
+    {
+        Some(Err(e)) => {
+            problems.push(e);
+            None
+        }
+        Some(Ok(f)) => Some(f),
+        None => None,
+    };
     // The sections.
     if plan.sections.is_empty() {
         problems.push("a piece has at least one section".into());
@@ -333,15 +370,24 @@ fn lay_out(score: &Score, plan: &Plan) -> Result<Laid, String> {
         if let Some(Err(e)) = s.tempo.as_deref().map(|t| tempo_cell(t, None)) {
             problems.push(format!("{at}: {e}"));
         }
+        // Section 1 may start in the pickup, bar 0.
+        let lowest = if i == 0 && pickup.is_some() { 0 } else { 1 };
         match s.chords.first() {
             None => problems.push(format!("{at}: give it at least one chord")),
-            Some(c) if c.bar != 1 || c.beat.trim() != "1" => {
-                problems.push(format!("{at}: the first chord starts at bar 1, beat 1"))
+            Some(c) if !(lowest..=1).contains(&c.bar) || c.beat.trim() != "1" => {
+                problems.push(format!(
+                    "{at}: the first chord starts at bar 1, beat 1{}",
+                    if lowest == 0 {
+                        " (or in the pickup, bar 0)"
+                    } else {
+                        ""
+                    }
+                ))
             }
             _ => {}
         }
         for (j, c) in s.chords.iter().enumerate() {
-            if !(1..=s.bars).contains(&c.bar) {
+            if !(lowest..=s.bars).contains(&c.bar) {
                 problems.push(format!(
                     "{at}, chord {}: bar {} is not in the section's {} bars",
                     j + 1,
@@ -408,6 +454,9 @@ fn lay_out(score: &Score, plan: &Plan) -> Result<Laid, String> {
             .map(|k| KeyName::from_str(k).expect("checked"))
             .filter(|k| *k != key);
         if i == 0 {
+            if let Some(f) = &pickup {
+                cell.push(format!("pickup {f}"));
+            }
             cell.push(format!("time {time} key {key} {tempo}"));
         }
         if let Some(t) = new_time {
@@ -422,11 +471,15 @@ fn lay_out(score: &Score, plan: &Plan) -> Result<Laid, String> {
             cell.push(tempo_cell(t, s.tempo_text.as_deref())?);
         }
         cells.push(cell.join(" "));
-        cells.extend((1..s.bars).map(|_| String::new()));
+        // With a pickup, section 1 has it and then all its bars.
+        let rest = if i == 0 && pickup.is_some() { 0 } else { 1 };
+        cells.extend((rest..s.bars).map(|_| String::new()));
     }
+    let first_bar = if pickup.is_some() { 0 } else { 1 };
     let _ = writeln!(
         text,
-        "global 1-{total}: |{}",
+        "global {first_bar}-{}: |{}",
+        first_bar + cells.len() as i64 - 1,
         cells
             .iter()
             .map(|c| if c.is_empty() {
@@ -472,14 +525,39 @@ fn lay_out(score: &Score, plan: &Plan) -> Result<Laid, String> {
     let mut spans = Vec::new();
     let mut key = KeyName::from_str(&plan.key).expect("checked");
     let mut start = 0usize;
-    for s in &plan.sections {
+    let mut added = false;
+    for (i, s) in plan.sections.iter().enumerate() {
         if let Some(k) = s.key.as_deref() {
             key = KeyName::from_str(k).expect("checked");
         }
         let first = spans.len();
+        // Section 1's bar 1 is the score's bar 1, after a pickup or not.
+        let bar_one = if i == 0 {
+            1
+        } else {
+            skeleton.measure_number(start)
+        };
+        let upbeat = i == 0 && pickup.is_some();
+        if upbeat && s.chords.first().is_some_and(|c| c.bar == 1) {
+            // A pickup the outline does not harmonize.
+            added = true;
+            spans.push(SpanAnswer {
+                bar: 0,
+                beat: "1".into(),
+                symbol: harmony::NO_CHORD.into(),
+                roman: None,
+                key: key.to_string(),
+                function: None,
+                cadence: None,
+                confidence: None,
+                rationale: String::new(),
+                implied: false,
+                dissonance: false,
+            });
+        }
         for c in &s.chords {
             spans.push(SpanAnswer {
-                bar: skeleton.measure_number(start) + c.bar - 1,
+                bar: bar_one + c.bar - 1,
                 beat: c.beat.trim().to_string(),
                 symbol: c.symbol.trim().to_string(),
                 roman: c.roman.clone(),
@@ -497,8 +575,9 @@ fn lay_out(score: &Score, plan: &Plan) -> Result<Laid, String> {
             });
         }
         shares.push(first..spans.len());
-        ranges.push(start..start + s.bars as usize);
-        start += s.bars as usize;
+        let length = s.bars as usize + usize::from(upbeat);
+        ranges.push(start..start + length);
+        start += length;
     }
     let outline = harmony::Answer {
         summary: plan.summary.clone(),
@@ -515,10 +594,12 @@ fn lay_out(score: &Score, plan: &Plan) -> Result<Laid, String> {
         // Say where in the plan, not where in the score.
         let mut said = e;
         for (i, share) in shares.iter().enumerate() {
-            for (j, k) in share.clone().enumerate() {
+            // The span Playford added over an unharmonized pickup is no chord of the plan.
+            let skip = usize::from(i == 0 && added);
+            for (j, k) in share.clone().enumerate().skip(skip) {
                 said = said.replace(
                     &format!("span {} (", k + 1),
-                    &format!("section {} chord {} (", i + 1, j + 1),
+                    &format!("section {} chord {} (", i + 1, j + 1 - skip),
                 );
             }
         }
@@ -656,9 +737,15 @@ fn plan_words(plan: &Plan) -> String {
         let _ = writeln!(out, "Checked together: {}", g.join(" | "));
     }
     let total: i64 = plan.sections.iter().map(|s| s.bars).sum();
+    let upbeat = plan
+        .pickup
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| format!(", after a pickup ({})", p.trim()))
+        .unwrap_or_default();
     let _ = writeln!(
         out,
-        "\n{}, {}, tempo {}{}; {total} bars.\n\nSections:",
+        "\n{}, {}, tempo {}{}; {total} bars{upbeat}.\n\nSections:",
         plan.time.trim(),
         plan.key.trim(),
         plan.tempo.trim(),
@@ -833,9 +920,11 @@ section's material, texture and dynamics are and which part leads, and the outli
 harmonic rhythm the music will follow, with the cadences that end phrases and sections.\n\n\
 - Choose instruments that suit the request, each by an ID from Playford's table: {}.\n\
 - A piece is at most {MAX_BARS} bars and a section at most {MAX_SECTION}; split longer sections. \
-Keep phrase lengths natural (4 and 8 bars, unless the style says otherwise). Pickup bars are \
-not possible yet; start on a downbeat.\n\
-- Chords are counted within their section: bar 1 is the section's first bar.\n\n\
+Keep phrase lengths natural (4 and 8 bars, unless the style says otherwise).\n\
+- A piece that starts on an upbeat has a pickup: its length as a note value. It comes before \
+section 1's bar 1 and is not counted in the section's bars; section 1's chords may start in \
+it, at bar 0 (otherwise it has no harmony).\n\
+- Chords are counted within their section: bar 1 is the section's first full bar.\n\n\
 {}",
                     instrument_list(),
                     answer_format(),
@@ -1206,6 +1295,96 @@ mod tests {
             out.text
         );
         assert!(out.data.is_some());
+    }
+
+    #[test]
+    fn pickups_are_given_as_note_values() {
+        for (given, fraction) in [
+            ("4", "1/4"),
+            ("8", "1/8"),
+            ("4.", "3/8"),
+            ("2..", "7/8"),
+            ("1/4", "1/4"),
+        ] {
+            assert_eq!(pickup_fraction(given).unwrap(), fraction, "{given}");
+        }
+        for bad in ["3", "x", "4...", "0/4", ""] {
+            assert!(pickup_fraction(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_piece_can_start_with_a_pickup() {
+        let mut p = plan();
+        p["pickup"] = json!("4");
+        p["sections"][0]["chords"] = json!([
+            {"bar": 0, "beat": "1", "symbol": "A", "roman": "V"},
+            {"bar": 1, "beat": "1", "symbol": "D", "roman": "I"},
+            {"bar": 2, "beat": "1", "symbol": "A7", "roman": "V7"}
+        ]);
+        let a = section(
+            "violin 0-2: | C#5:4 | F#5:2 A5:4 | E5:4 C#5:4 G5:4 |\ncello 0-2: | A2:4 | D3:2. | A2:2. |",
+        );
+        let (p, b) = (p.to_string(), section(B));
+        let (out, requests) = run(
+            NEW,
+            json!({"prompt": "a duo with an upbeat"}),
+            &[&p, &a, &b],
+        );
+        let out = out.unwrap();
+        assert_eq!(requests.len(), 3);
+        let first = serde_json::to_string(&requests[1]).unwrap();
+        assert!(first.contains("bars 0 to 2."), "{first}");
+        assert!(first.contains("`violin 0-2: | ... |`"), "{first}");
+        assert!(first.contains("bar 0 beat 1: A (V in D major)"), "{first}");
+        let third = serde_json::to_string(&requests[2]).unwrap();
+        assert!(third.contains("bars 3 to 4."), "{third}");
+        assert!(
+            out.text.contains("4 bars, after a pickup (4)."),
+            "{}",
+            out.text
+        );
+        let text = after(NEW, out.transaction.as_ref().unwrap());
+        assert!(
+            text.contains(
+                "| pickup 1/4 time 3/4 key D major tempo 4=96 \"Andante\" | | | key A major | |"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("| C#5:4 | F#5:2 A5:4 | E5:4 C#5:4 G5:4 | G#5:2 B5:4 | C#6:2 A5:4 |"),
+            "{text}"
+        );
+        assert!(
+            text.contains("harmony 0-4: | {key D major} A=V:4 |"),
+            "{text}"
+        );
+
+        // A pickup the outline leaves out has no harmony.
+        let mut p = plan();
+        p["pickup"] = json!("4");
+        let a = section(
+            "violin 0-2: | A4:4 | F#5:2 A5:4 | E5:4 C#5:4 G5:4 |\ncello 0-2: | r:4 | D3:2. | A2:2. |",
+        );
+        let (out, _) = run(
+            NEW,
+            json!({"prompt": "x"}),
+            &[&p.to_string(), &a, &section(B)],
+        );
+        let text = after(NEW, out.unwrap().transaction.as_ref().unwrap());
+        assert!(
+            text.contains("harmony 0-4: | | {key D major} D=I:2. |"),
+            "{text}"
+        );
+
+        // Bar 0 is only for a pickup, and a pickup is a note value.
+        let mut p = plan();
+        p["sections"][0]["chords"][0]["bar"] = json!(0);
+        p["pickup"] = json!("3");
+        let (out, _) = run(NEW, json!({"plan": p}), &[]);
+        let e = out.unwrap_err().to_string();
+        assert!(e.contains("pickup \"3\" is not a note value"), "{e}");
+        assert!(e.contains("the first chord starts at bar 1, beat 1"), "{e}");
     }
 
     #[test]
