@@ -145,15 +145,18 @@ fn within(
             None => Ok(()),
         };
     }
-    let index = |m: &MeasureRef| match m {
-        MeasureRef::Id { id } => score.measure_index(*id),
-        MeasureRef::Number { number } => score.measure_index_for_number(*number),
-    };
-    let shown = |i: usize| score.measure_number(i);
+    let reach = reaching(score, range);
     for c in &tx.commands {
-        let (from, count) = match c {
-            Command::ReplaceHarmony { from, count, .. } => (from, *count as usize),
-            Command::ReplaceBars { from, bars, .. } => (from, bars.len()),
+        let reaches: Vec<(&MeasureRef, usize)> = match c {
+            Command::ReplaceHarmony { from, count, .. } => vec![(from, *count as usize)],
+            Command::ReplaceBars { from, bars, .. } => vec![(from, bars.len())],
+            Command::ReplaceClefs { from, count, .. } => vec![(from, *count as usize)],
+            Command::ReplaceSlurs { regions, .. } => regions
+                .iter()
+                .map(|r| (&r.from, r.count as usize))
+                .collect(),
+            // Adding a part changes nothing already there (compose's part scope).
+            Command::AddPart { .. } => Vec::new(),
             other => {
                 return Err(format!(
                     "the change includes a {} command, which AI features may not make",
@@ -161,6 +164,25 @@ fn within(
                 ));
             }
         };
+        for (from, count) in reaches {
+            reach(from, count)?;
+        }
+    }
+    Ok(())
+}
+
+/// The part of [`within`] that checks one stretch of bars.
+fn reaching<'a>(
+    score: &'a Score,
+    range: &'a Range<usize>,
+) -> impl Fn(&playford_core::MeasureRef, usize) -> Result<(), String> + 'a {
+    use playford_core::MeasureRef;
+    let index = move |m: &MeasureRef| match m {
+        MeasureRef::Id { id } => score.measure_index(*id),
+        MeasureRef::Number { number } => score.measure_index_for_number(*number),
+    };
+    let shown = |i: usize| score.measure_number(i);
+    move |from, count| {
         let start = index(from).ok_or("the change names a bar the score does not have")?;
         if start < range.start || start + count > range.end {
             return Err(format!(
@@ -171,8 +193,8 @@ fn within(
                 shown(range.end.max(range.start + 1) - 1),
             ));
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// The instrument table as text: ID, name, sounding range, comfortable range, and
@@ -557,6 +579,29 @@ mod guard {
         )
         .unwrap_err();
         assert!(err.contains("remove_measures"), "{err}");
+
+        // Clef changes stay in the bars too; adding a part touches nothing there.
+        let clefs = |n, count| Command::ReplaceClefs {
+            staff: playford_core::StaffRef::InPart {
+                part: playford_core::PartRef::Name {
+                    name: "Piano".into(),
+                },
+                staff: None,
+            },
+            from: MeasureRef::Number { number: n },
+            count,
+            changes: Vec::new(),
+        };
+        assert!(within(s, &tx(clefs(2, 2)), &(1..3)).is_ok());
+        assert!(within(s, &tx(clefs(3, 2)), &(1..3)).is_err());
+        let add = Command::AddPart {
+            name: "Viola".into(),
+            instrument: Some("viola".into()),
+            staves: None,
+            transposition: None,
+            before: None,
+        };
+        assert!(within(s, &tx(add), &(1..3)).is_ok());
 
         // A score with no parts may be built (compose), but nothing else.
         let empty = playford_io::ptf::load("ptf 1\nglobal 1-4: | time 4/4 | | | |\n").unwrap();

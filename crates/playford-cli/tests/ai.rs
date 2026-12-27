@@ -743,7 +743,7 @@ fn a_piece_is_planned_kept_edited_and_written() {
     );
     assert!(shown.contains("harmony 1-4:"), "{shown}");
 
-    // Now the score has parts: compose is refused before anything is spent.
+    // Now the score has parts: compose wants the part to write, before anything is spent.
     let o = run(
         &d.0,
         &[
@@ -757,5 +757,40 @@ fn a_piece_is_planned_kept_edited_and_written() {
             c.to_str().unwrap(),
         ],
     );
-    assert!(String::from_utf8_lossy(&o.stderr).contains("no parts"));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("say which part"));
+}
+
+#[test]
+fn a_part_is_added_to_a_score_and_applied() {
+    let d = dir();
+    std::fs::write(
+        d.0.join("duo.ptf"),
+        "ptf 1\npart vln \"Violin\"\npart vc \"Cello\" instrument \"cello\" clefs bass\n\
+         global 1-2: | time 4/4 key C major | |\n\
+         vln 1-2: | E5:1 | F5:1 |\nvc 1-2: | C3:1 | F2:1 |\n",
+    )
+    .unwrap();
+    let viola = json!({"description": "Inner.", "music": "viola 1-2: | G4:1 | A4:1 |"}).to_string();
+    let c = cassette(&d.0, &[&viola, &viola]);
+    let (out, _) = ok(
+        &d.0,
+        &[
+            "ai",
+            "run",
+            "compose",
+            "duo.ptf",
+            "-a",
+            "prompt=an inner line",
+            "-a",
+            "part=Viola",
+            "--apply",
+            "--replay",
+            c.to_str().unwrap(),
+        ],
+    );
+    assert!(out.contains("Added Viola in bars 1 to 2:"), "{out}");
+    let (shown, _) = ok(&d.0, &["show", "duo.ptf"]);
+    let parts: Vec<&str> = shown.lines().filter(|l| l.starts_with("part ")).collect();
+    assert!(parts[1].contains("\"Viola\""), "{shown}");
+    assert!(shown.contains("| G4:1 | A4:1 |"), "{shown}");
 }

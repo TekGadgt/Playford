@@ -175,7 +175,7 @@ fn plan_schema() -> Value {
     })
 }
 
-fn section_schema() -> Value {
+pub(crate) fn section_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -188,9 +188,9 @@ fn section_schema() -> Value {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct Written {
-    description: String,
-    music: String,
+pub(crate) struct Written {
+    pub description: String,
+    pub music: String,
 }
 
 /// A plan, built: the skeleton score and what the sections are on it.
@@ -757,13 +757,17 @@ impl Feature for Compose {
         FeatureInfo {
             id: "compose",
             title: "Compose a piece",
-            description: "Writes a new piece from a request, into a score with no parts (`playford new`): first a plan (parts, meter, key, tempo, and sections with their harmony), then the music, a section at a time. With stage=plan it stops at the plan, to be edited and passed back as plan.",
+            description: "Writes music from a request. Into a score with no parts (`playford new`), a whole piece: first a plan (parts, meter, key, tempo, and sections with their harmony), then the music, a section at a time; with stage=plan it stops at the plan, to be edited and passed back as plan. Into a score with parts, one part (part), new or rewritten, against the others, over the bars chosen or the whole score.",
             args_schema: json!({
                 "type": "object",
                 "properties": {
                     "prompt": {"type": "string", "description": "What to write: \"a 16-bar jig for fiddle and guitar in D\". Needed unless a plan is given."},
                     "stage": {"type": "string", "enum": ["plan", "music"], "description": "plan: stop at the plan and give it back as data; music (the default): write the music too."},
-                    "plan": {"type": "object", "description": "A plan from stage=plan, edited or not (an object, or its JSON as text): the music is written from it, with no new plan."}
+                    "plan": {"type": "object", "description": "A plan from stage=plan, edited or not (an object, or its JSON as text): the music is written from it, with no new plan."},
+                    "part": {"type": "string", "description": "In a score with parts: the part to write, by name. A part the score has is rewritten in the bars; a new name adds a part."},
+                    "instrument": {"type": "string", "description": "A new part's instrument, from the table (\"cello\"). By default found from the part's name."},
+                    "before": {"type": "string", "description": "Put a new part above this one. By default it goes where its instrument does in score order."},
+                    "replace": {"type": "boolean", "description": "Allow rewriting a part that has notes in the bars."}
                 },
                 "additionalProperties": false,
             }),
@@ -775,9 +779,14 @@ impl Feature for Compose {
     fn run(&self, cx: &Context) -> Result<Outcome, AiError> {
         let score = cx.score;
         if score.parts().next().is_some() {
-            return Err(AiError::Invalid(
-                "compose writes a new piece, into a score with no parts; start one with `playford new`".into(),
-            ));
+            return crate::part_scope::run(cx);
+        }
+        for arg in ["part", "instrument", "before", "replace"] {
+            if !cx.args[arg].is_null() {
+                return Err(AiError::Invalid(format!(
+                    "{arg} is for writing one part into a score that has parts; this one has none, so compose writes a whole piece"
+                )));
+            }
         }
         if cx.bars.is_some() {
             return Err(AiError::Invalid(
@@ -1256,13 +1265,15 @@ mod tests {
         assert!(out.unwrap_err().to_string().contains("the plan given: key"));
         assert!(requests.is_empty());
 
-        // Only into a score with no parts, and only the plan when asked.
+        // A score with parts takes one part; a part is not for an empty score.
         let (out, _) = run(
             "ptf 1\npart vln \"Violin\"\nvln 1: | R |\n",
             json!({"prompt": "x"}),
             &[],
         );
-        assert!(out.unwrap_err().to_string().contains("no parts"));
+        assert!(out.unwrap_err().to_string().contains("say which part"));
+        let (out, _) = run(NEW, json!({"prompt": "x", "part": "Viola"}), &[]);
+        assert!(out.unwrap_err().to_string().contains("this one has none"));
         let (out, _) = run(NEW, json!({"plan": plan(), "stage": "plan"}), &[]);
         assert!(out.unwrap_err().to_string().contains("no plan to make"));
     }

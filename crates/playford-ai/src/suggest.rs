@@ -96,7 +96,7 @@ fn parts(score: &Score, args: &Value) -> Result<Vec<PartId>, AiError> {
 }
 
 /// Whether any of the staves has a note (not only rests) in the bars.
-fn has_notes(score: &Score, staves: &[StaffId], range: &Range<usize>) -> bool {
+pub(crate) fn has_notes(score: &Score, staves: &[StaffId], range: &Range<usize>) -> bool {
     range.clone().any(|i| {
         let Some(m) = score.measure_id_at(i) else {
             return false;

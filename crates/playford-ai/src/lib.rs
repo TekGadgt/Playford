@@ -19,6 +19,7 @@ pub mod keys;
 pub mod log;
 pub mod mock;
 pub mod openai;
+mod part_scope;
 pub mod pipeline;
 pub mod provider;
 pub mod settings;
