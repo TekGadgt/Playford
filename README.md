@@ -11,6 +11,8 @@ Status: early development. Milestone 1 (the core) is complete; milestone 2 (theo
 | `playford-core` | Data model, stable IDs, commands, validation, transactions, undo and previews |
 | `playford-theory` | Music theory engine: slices, chords, keys, voice-leading and range checks |
 | `playford-io` | Text format, MusicXML, MIDI, native file format |
+| `playford-session` | A score being worked on, and what Playford says about it (shared by the CLI and the browser) |
+| `playford-wasm` | The engine as WebAssembly, for the demo on playford.app (not published) |
 | `playford-ai` | AI provider adapters and feature pipelines (M2) |
 | `playford-cli` | Command-line tool and MCP server |
 
