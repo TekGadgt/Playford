@@ -166,6 +166,10 @@ pub fn run(cmd: AiCmd) -> Result<(), Failure> {
             provider,
             out,
         } => {
+            // Before anything is spent.
+            if apply {
+                crate::check_output(&path, &out)?;
+            }
             let mut doc = files::load(&path)?;
             let score = doc.score();
             let bars = bars.map(|b| bar_range(score, &b)).transpose()?;

@@ -150,6 +150,9 @@ enum Cmd {
         /// With --write: show what would change without saving.
         #[arg(long, requires = "write")]
         dry_run: bool,
+        /// With --output: replace that file if it is a score that already exists.
+        #[arg(long, requires = "output")]
+        force: bool,
     },
     /// Voice the score's harmony spans as notes in any parts (up to eight voices): a
     /// two-staff part takes four (a piano accompaniment, or with --style chorale two
@@ -252,6 +255,9 @@ struct Output {
     /// Show what would change without saving.
     #[arg(long)]
     dry_run: bool,
+    /// With --output: replace that file if it is a score that already exists.
+    #[arg(long, requires = "output")]
+    force: bool,
     /// Print the changes as JSON (the semantic diff) instead of text.
     #[arg(long)]
     json: bool,
@@ -397,7 +403,31 @@ pub(crate) fn part_ids(score: &Score, names: &[String]) -> Result<Option<Vec<Par
 }
 
 /// Prints what changed, then saves unless this is a dry run.
+/// Refuses `--output` naming another score that exists, unless `--force`: a score is
+/// someone's work. (Writing back to the score being changed is what the command is
+/// for, and exports, made from a score, may be made again.)
+fn check_output(path: &str, out: &Output) -> Result<(), Failure> {
+    let Some(o) = out.output.as_deref() else {
+        return Ok(());
+    };
+    let p = std::path::Path::new(o);
+    let is_score = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("ptf"));
+    let same = o == path
+        || matches!((std::fs::canonicalize(o), std::fs::canonicalize(path)), (Ok(a), Ok(b)) if a == b);
+    if o != "-" && !out.force && !out.dry_run && is_score && !same && p.exists() {
+        return Err(Failure(format!(
+            "{} already exists (use --force to replace it, or choose another file)",
+            report::safe(o)
+        )));
+    }
+    Ok(())
+}
+
 fn finish(path: &str, before: &Score, doc: &Document, out: &Output) -> Result<(), Failure> {
+    check_output(path, out)?;
     let d = diff(before, doc.score());
     if out.json {
         println!(
@@ -611,6 +641,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             write,
             output,
             dry_run,
+            force,
         } => {
             if rules {
                 print!("{}", ops::rules_text());
@@ -632,6 +663,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                 let out = Output {
                     output,
                     dry_run,
+                    force,
                     json,
                     words: None,
                 };

@@ -678,3 +678,29 @@ fn new_score_options_cannot_add_lines_of_their_own() {
         &d,
     );
 }
+
+#[test]
+fn output_does_not_replace_another_score_unless_forced() {
+    let d = dir();
+    ok(&["new", "a.ptf"], &d);
+    ok(&["new", "b.ptf", "--title", "Keep me"], &d);
+    let chunk = "part p1 \"Part 1\"\np1 1: | C5:1 |\n";
+    std::fs::write(d.join("c.ptfc"), chunk).unwrap();
+    let out = playford(&["apply", "a.ptf", "c.ptfc", "-o", "b.ptf"], &d);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--force"));
+    assert!(
+        std::fs::read_to_string(d.join("b.ptf"))
+            .unwrap()
+            .contains("Keep me")
+    );
+    ok(&["apply", "a.ptf", "c.ptfc", "-o", "b.ptf", "--force"], &d);
+    assert!(
+        std::fs::read_to_string(d.join("b.ptf"))
+            .unwrap()
+            .contains("C5")
+    );
+    // A new file, or the score itself, needs nothing.
+    ok(&["apply", "a.ptf", "c.ptfc", "-o", "new.ptf"], &d);
+    ok(&["apply", "a.ptf", "c.ptfc", "-o", "a.ptf"], &d);
+}
