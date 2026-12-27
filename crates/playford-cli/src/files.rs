@@ -116,12 +116,7 @@ pub fn export(
     let format = format
         .or_else(|| out.and_then(Format::of_path))
         .unwrap_or(Format::Musicxml);
-    let bytes = match format {
-        Format::Musicxml => playford_io::musicxml::export(doc.score())
-            .map_err(|e| Failure(format!("{path}: cannot export: {e}")))?
-            .into_bytes(),
-        Format::Midi => playford_io::midi::export(doc.score()),
-    };
+    let bytes = render(doc, path, format)?;
     let out = match out {
         Some(o) => o.to_string(),
         None => Path::new(path)
@@ -139,6 +134,16 @@ pub fn export(
     }
     write_bytes(&out, &bytes)?;
     Ok(out)
+}
+
+/// The score as a file of this format; `path` is for messages.
+pub fn render(doc: &Document, path: &str, format: Format) -> Result<Vec<u8>, Failure> {
+    Ok(match format {
+        Format::Musicxml => playford_io::musicxml::export(doc.score())
+            .map_err(|e| Failure(format!("{path}: cannot export: {e}")))?
+            .into_bytes(),
+        Format::Midi => playford_io::midi::export(doc.score()),
+    })
 }
 
 /// Writes text to a file atomically (or to standard output for `-`).
@@ -174,25 +179,83 @@ pub fn write_bytes(path: &str, bytes: &[u8]) -> Result<(), Failure> {
     Ok(())
 }
 
+/// A name for a temporary file beside `name` that no one can predict.
+fn temp_name(name: &str, attempt: u32) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    // RandomState is seeded randomly per process; mixing in the time and attempt
+    // makes each name different and unguessable.
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    h.write_u32(attempt);
+    h.write_u32(std::process::id());
+    format!(".{name}.{:016x}.tmp", h.finish())
+}
+
+/// Writes bytes atomically to `rel`, a path inside the folder `root` is open on.
+/// Every step goes through that handle, so nothing done to the paths meanwhile (a
+/// folder swapped for a link) can send the write outside it: cap-std refuses any
+/// lookup that would leave the folder.
+pub fn write_within(root: &cap_std::fs::Dir, rel: &Path, bytes: &[u8]) -> Result<(), Failure> {
+    let shown = rel.display();
+    let name = rel
+        .file_name()
+        .ok_or_else(|| Failure(format!("{shown}: not a file path")))?;
+    let fail = |e: io::Error| Failure(format!("{shown}: {e}"));
+    let dir = match rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(parent) => root.open_dir(parent).map_err(fail)?,
+        None => root.try_clone().map_err(fail)?,
+    };
+    let existing = dir.metadata(name).ok();
+    let mut created = None;
+    for attempt in 0..16u32 {
+        let tmp = temp_name(&name.to_string_lossy(), attempt);
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if existing.is_some() {
+            cap_std::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        }
+        match dir.open_with(&tmp, &options) {
+            Ok(f) => {
+                created = Some((tmp, f));
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(fail(e)),
+        }
+    }
+    let (tmp, mut file) = created.ok_or_else(|| {
+        Failure(format!(
+            "{shown}: could not create a temporary file to save through"
+        ))
+    })?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| match &existing {
+            Some(m) => file.set_permissions(m.permissions()),
+            None => Ok(()),
+        });
+    drop(file);
+    if let Err(e) = written.and_then(|()| dir.rename(&tmp, &dir, name)) {
+        let _ = dir.remove_file(&tmp);
+        return Err(fail(e));
+    }
+    Ok(())
+}
+
 /// A new file next to `target` with a name no one can predict, created exclusively.
 fn create_temp(
     target: &Path,
     name: &str,
     private: bool,
 ) -> Result<(std::path::PathBuf, fs::File), Failure> {
-    use std::hash::{BuildHasher, Hasher};
     for attempt in 0..16u32 {
-        // RandomState is seeded randomly per process; mixing in the time and attempt
-        // makes each name different and unguessable.
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-        );
-        h.write_u32(attempt);
-        h.write_u32(std::process::id());
-        let tmp = target.with_file_name(format!(".{name}.{:016x}.tmp", h.finish()));
+        let tmp = target.with_file_name(temp_name(name, attempt));
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         // Replacing a file: private while it is written, then given that file's
@@ -229,4 +292,32 @@ pub fn parse_transaction(text: &str, source: &str) -> Result<Transaction, Failur
     }
     let command: Command = serde_json::from_value(value).map_err(fail)?;
     Ok(Transaction::single(command))
+}
+
+#[cfg(test)]
+mod within {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_link_out_is_not_written_through() {
+        let base = std::env::temp_dir().join(format!("playford-within-{}", std::process::id()));
+        let (root, outside) = (base.join("root"), base.join("outside"));
+        fs::create_dir_all(root.join("scores")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let dir = cap_std::fs::Dir::open_ambient_dir(&root, cap_std::ambient_authority()).unwrap();
+        assert!(write_within(&dir, Path::new("scores/a.ptf"), b"one").is_ok());
+        assert_eq!(fs::read(root.join("scores/a.ptf")).unwrap(), b"one");
+        // Replaced, after a path check would have passed, by a link out of the root.
+        fs::remove_dir_all(root.join("scores")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("scores")).unwrap();
+        assert!(write_within(&dir, Path::new("scores/a.ptf"), b"two").is_err());
+        assert!(fs::read_dir(&outside).unwrap().next().is_none());
+        // A link to a file outside is refused too.
+        std::os::unix::fs::symlink(outside.join("b.ptf"), root.join("b.ptf")).unwrap();
+        fs::write(outside.join("b.ptf"), b"theirs").unwrap();
+        let _ = write_within(&dir, Path::new("b.ptf"), b"mine");
+        assert_eq!(fs::read(outside.join("b.ptf")).unwrap(), b"theirs");
+        fs::remove_dir_all(&base).unwrap();
+    }
 }

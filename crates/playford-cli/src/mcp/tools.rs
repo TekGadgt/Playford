@@ -106,6 +106,8 @@ struct Open {
 /// The tools, and the scores they have opened.
 pub struct Playford {
     root: PathBuf,
+    /// The root, open: every write goes through it (see [`files::write_within`]).
+    root_dir: cap_std::fs::Dir,
     open: HashMap<PathBuf, Open>,
     /// The AI provider, made when a tool first needs one.
     provider: Option<Box<dyn playford_ai::Provider>>,
@@ -133,8 +135,11 @@ impl Playford {
         if !root.is_dir() {
             return Err(Failure(format!("{} is not a folder", root.display())));
         }
+        let root_dir = cap_std::fs::Dir::open_ambient_dir(&root, cap_std::ambient_authority())
+            .map_err(|e| Failure(format!("{}: {e}", root.display())))?;
         Ok(Playford {
             root,
+            root_dir,
             open: HashMap::new(),
             provider: None,
             ai_left: ai_budget,
@@ -210,6 +215,14 @@ impl Playford {
         Ok(real)
     }
 
+    /// Writes a file `resolve` gave, through the open root.
+    fn write(&self, p: &Path, bytes: &[u8]) -> Result<(), Failure> {
+        let rel = p
+            .strip_prefix(&self.root)
+            .map_err(|_| Failure(format!("{} is outside the folder", self.shown(p))))?;
+        files::write_within(&self.root_dir, rel, bytes)
+    }
+
     /// The path as the user sees it: relative to the root.
     fn shown(&self, p: &Path) -> String {
         report::safe(
@@ -256,7 +269,7 @@ impl Playford {
 
     fn save(&mut self, p: &Path) -> Result<(), Failure> {
         let text = ptf::save(&self.open[p].doc);
-        files::write_text(&p.to_string_lossy(), &text)?;
+        self.write(p, text.as_bytes())?;
         self.open.get_mut(p).expect("open").stamp = stamp(text.as_bytes());
         Ok(())
     }
@@ -1004,13 +1017,18 @@ impl Playford {
                 self.shown(&out)
             )));
         }
-        let written = files::export(
-            self.doc(&p),
-            &p.to_string_lossy(),
-            Some(&out.to_string_lossy()),
-            format,
-        )?;
-        Ok(format!("wrote {}", self.shown(Path::new(&written))))
+        let format = format
+            .or_else(|| files::Format::of_path(&out.to_string_lossy()))
+            .unwrap_or(files::Format::Musicxml);
+        if out == p {
+            return Err(Failure(format!(
+                "{}: that is the score itself; choose another output",
+                self.shown(&out)
+            )));
+        }
+        let bytes = files::render(self.doc(&p), &self.shown(&p), format)?;
+        self.write(&out, &bytes)?;
+        Ok(format!("wrote {}", self.shown(&out)))
     }
 
     fn ai_features(&mut self, _: NoArgs) -> Result<String, Failure> {
