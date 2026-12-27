@@ -227,12 +227,17 @@ fn quality_words(q: &str) -> String {
 
 /// Whether a character may be part of a chord symbol or Roman numeral: ASCII letters
 /// and digits, `# . / - ! _ + ( )`, and any other non-ASCII character that is not a
-/// space or a control character (`ø`, `°`, `Δ`, `♭`). PTF's harmony lines read exactly
+/// space, a control character, a bidirectional control or invisible (`ø`, `°`, `Δ`,
+/// `♭`). PTF's harmony lines read exactly
 /// these as one word, so whatever is allowed here can be saved and loaded again.
 pub fn is_symbol_char(c: char) -> bool {
     c.is_ascii_alphanumeric()
         || matches!(c, '#' | '.' | '/' | '-' | '!' | '_' | '+' | '(' | ')')
-        || (!c.is_ascii() && !c.is_whitespace() && !c.is_control())
+        || (!c.is_ascii()
+            && !c.is_whitespace()
+            && !c.is_control()
+            && !crate::model::is_bidi_control(c)
+            && !crate::model::is_invisible(c))
 }
 
 /// Spans start and end on a grid of this many points per whole note (2^10 · 3 · 5 · 7):
@@ -1149,6 +1154,15 @@ pub(crate) fn settle(score: &mut Score) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symbols_cannot_hide_or_reorder_characters() {
+        for bad in ["G7\u{202E}", "C\u{200B}", "V\u{2066}7"] {
+            assert!(symbol_problem("chord symbol", bad).is_some(), "{bad:?}");
+            assert!(symbol_problem("Roman numeral", bad).is_some(), "{bad:?}");
+        }
+        assert!(symbol_problem("Roman numeral", "viiø7/V").is_none());
+    }
 
     #[test]
     fn symbols_are_read_in_words() {
