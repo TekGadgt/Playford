@@ -1,0 +1,248 @@
+//! Voicings the model writes itself (DESIGN §7.2, realization "checked by the
+//! deterministic voice-leading rules"): the model answers with PTF music lines for
+//! the staves being written, and Playford turns them into notes, keeping them to
+//! those staves and bars.
+//!
+//! The staves are cleared first, so a staff or voice the model leaves out rests, and
+//! then the model's lines are applied as a chunk. Its lines carry no IDs: they are new
+//! music. Everything else the chunk needs (part lines with their IDs, global lines) is
+//! written by Playford around them, so the model writes only music.
+
+use std::fmt::Write as _;
+use std::ops::Range;
+
+use playford_core::{Document, PartId, Score, Transaction};
+use playford_io::ptf::{self, IdMode, PtfError, WriteOptions};
+
+/// A part being written, as the model names it.
+pub(crate) struct Alias {
+    pub alias: String,
+    pub part: PartId,
+    pub name: String,
+    pub staves: usize,
+}
+
+/// What Playford writes around the model's music.
+pub(crate) struct Sheet {
+    /// Part lines and global lines for the bars, with IDs.
+    header: String,
+    header_lines: usize,
+    pub aliases: Vec<Alias>,
+    /// A chunk that clears every voice of the staves being written.
+    clear: String,
+    first: i64,
+    last: i64,
+}
+
+impl Sheet {
+    pub(crate) fn new(score: &Score, parts: &[PartId], range: &Range<usize>) -> Sheet {
+        let text = ptf::write(
+            score,
+            &WriteOptions {
+                ids: IdMode::Edit,
+                parts: Some(parts.to_vec()),
+                measures: Some(range.clone()),
+                ..WriteOptions::default()
+            },
+        );
+        let mut header = String::new();
+        let mut aliases = Vec::new();
+        for line in text.lines() {
+            let word = line.split_whitespace().next().unwrap_or("");
+            if !matches!(word, "ptf" | "part" | "global") {
+                continue;
+            }
+            header.push_str(line);
+            header.push('\n');
+            if word == "part" {
+                let mut w = line.split_whitespace();
+                let alias = w.nth(1).unwrap_or("").to_string();
+                let name = line.split('"').nth(1).unwrap_or("").to_string();
+                if let Some(p) = score
+                    .parts()
+                    .find(|p| p.name == name && parts.contains(&p.id))
+                {
+                    aliases.push(Alias {
+                        alias,
+                        part: p.id,
+                        name,
+                        staves: p.staves.len(),
+                    });
+                }
+            }
+        }
+        let (first, last) = (
+            score.measure_number(range.start),
+            score.measure_number(range.end - 1),
+        );
+        let mut clear = header.clone();
+        for a in &aliases {
+            for staff in 1..=a.staves {
+                let _ = writeln!(
+                    clear,
+                    "{}.{staff} {first}-{last}: |{}",
+                    a.alias,
+                    " R |".repeat(range.len())
+                );
+                for voice in 2..=4 {
+                    let _ = writeln!(
+                        clear,
+                        "{}.{staff}/v{voice} {first}-{last}: |{}",
+                        a.alias,
+                        " |".repeat(range.len())
+                    );
+                }
+            }
+        }
+        Sheet {
+            header_lines: header.lines().count(),
+            header,
+            aliases,
+            clear,
+            first,
+            last,
+        }
+    }
+
+    /// The music lines the model must write, as an example: "pno.1 1-4:".
+    pub(crate) fn line_heads(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for a in &self.aliases {
+            for staff in 1..=a.staves {
+                let head = if a.staves == 1 {
+                    a.alias.clone()
+                } else {
+                    format!("{}.{staff}", a.alias)
+                };
+                out.push(format!("{head} {}-{}:", self.first, self.last));
+            }
+        }
+        out
+    }
+
+    /// The model's music as a transaction, or what is wrong with it.
+    pub(crate) fn music(&self, score: &Score, music: &str) -> Result<Transaction, String> {
+        let mut problems = Vec::new();
+        let mut lines = String::new();
+        for (n, line) in music.lines().enumerate() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with('%') {
+                lines.push('\n');
+                continue;
+            }
+            if let Some(p) = self.head_problem(t) {
+                problems.push(format!("music line {}: {p}", n + 1));
+            }
+            lines.push_str(line);
+            lines.push('\n');
+        }
+        if music.trim().is_empty() {
+            problems.push("music is empty; write the notes of the parts being voiced".into());
+        }
+        if !problems.is_empty() {
+            return Err(problems.join("; "));
+        }
+        let fail = |e: Vec<PtfError>| -> String {
+            e.iter()
+                .map(|e| self.place(e))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        let clear = ptf::chunk(score, &self.clear)
+            .map_err(|e| format!("Playford could not clear the staves: {}", fail(e)))?;
+        let mut scratch = Document::scratch(score, 0);
+        scratch
+            .apply(&clear.transaction)
+            .map_err(|e| format!("Playford could not clear the staves: {}", e.message))?;
+        let text = format!("{}{lines}", self.header);
+        let written = ptf::chunk(scratch.score(), &text).map_err(fail)?;
+        scratch
+            .apply(&written.transaction)
+            .map_err(|e| format!("the music does not fit the score: {}", e.message))?;
+        if scratch.score().measure_count() != score.measure_count() {
+            return Err(format!(
+                "the music adds bars; write only bars {} to {}",
+                self.first, self.last
+            ));
+        }
+        let mut commands = clear.transaction.commands;
+        commands.extend(written.transaction.commands);
+        Ok(Transaction {
+            label: "Write the voicing".into(),
+            commands,
+        })
+    }
+
+    /// What is wrong with a music line's head, if anything: it must name a part being
+    /// written and stay in the bars.
+    fn head_problem(&self, line: &str) -> Option<String> {
+        let Some((head, _)) = line.split_once(':') else {
+            return Some(
+                "a music line starts with its staff and bars, then a colon: \"pno.1 1-4: | ... |\""
+                    .into(),
+            );
+        };
+        let first = head.split_whitespace().next().unwrap_or("");
+        if matches!(
+            first,
+            "ptf" | "title" | "composer" | "next-id" | "part" | "global" | "harmony" | "groups"
+        ) {
+            return Some(format!(
+                "music holds only music lines, not {first} lines; Playford writes the part and global lines around them"
+            ));
+        }
+        let mut words = head.split_whitespace();
+        let (Some(staff), Some(bars), None) = (words.next(), words.next(), words.next()) else {
+            return Some(format!(
+                "{:?} is not a music line's head; music holds only music lines, such as {:?}",
+                head.trim(),
+                self.line_heads().first().cloned().unwrap_or_default()
+            ));
+        };
+        let alias = staff.split(['.', '/']).next().unwrap_or("");
+        if !self.aliases.iter().any(|a| a.alias == alias) {
+            let names: Vec<String> = self
+                .aliases
+                .iter()
+                .map(|a| format!("{} ({})", a.alias, a.name))
+                .collect();
+            return Some(format!(
+                "{alias:?} is not one of the parts being voiced; write only {}",
+                names.join(", ")
+            ));
+        }
+        let (a, b) = match bars.split_once('-') {
+            Some((a, b)) => (a.parse::<i64>().ok(), b.parse::<i64>().ok()),
+            None => (bars.parse().ok(), bars.parse().ok()),
+        };
+        match (a, b) {
+            (Some(a), Some(b)) if a >= self.first && b <= self.last => None,
+            (Some(_), Some(_)) => Some(format!(
+                "bars {bars} reach outside bars {} to {}",
+                self.first, self.last
+            )),
+            _ => Some(format!("{bars:?} is not a bar range such as 1-4")),
+        }
+    }
+
+    /// An error with its line counted in the model's music, not in the chunk.
+    fn place(&self, e: &PtfError) -> String {
+        let mut text = match (e.line, e.column) {
+            (Some(l), Some(c)) if l > self.header_lines => {
+                format!(
+                    "music line {}, column {c}: {}",
+                    l - self.header_lines,
+                    e.message
+                )
+            }
+            (Some(l), None) if l > self.header_lines => {
+                format!("music line {}: {}", l - self.header_lines, e.message)
+            }
+            _ => e.message.clone(),
+        };
+        if let Some(h) = &e.hint {
+            let _ = write!(text, " ({h})");
+        }
+        text
+    }
+}

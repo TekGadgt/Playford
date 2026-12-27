@@ -21,6 +21,7 @@ pub mod openai;
 pub mod pipeline;
 pub mod provider;
 pub mod settings;
+mod written;
 
 pub use config::{Kind, ProviderConfig};
 pub use feature::{Context, Feature, FeatureInfo, Outcome};
