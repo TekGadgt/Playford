@@ -722,3 +722,32 @@ fn output_does_not_replace_another_score_unless_forced() {
     ok(&["apply", "a.ptf", "c.ptfc", "-o", "new.ptf"], &d);
     ok(&["apply", "a.ptf", "c.ptfc", "-o", "a.ptf"], &d);
 }
+
+#[test]
+fn voice_leaves_resting_parts_out() {
+    let d = dir();
+    std::fs::write(
+        d.join("trio.ptf"),
+        "ptf 1\npart vln \"Violin\"\npart vla \"Viola\"\npart vc \"Cello\"\n\
+         global 1-2: | time 4/4 key C major | |\n\
+         harmony 1-2: | C:1 | G7:2 C:2 |\n\
+         vln 1-2: | E5:1 | D5:2 C5:2 |\n",
+    )
+    .unwrap();
+    let args = ["voice", "trio.ptf", "--part", "Viola", "--part", "Cello"];
+    let mut with_rest = args.to_vec();
+    with_rest.extend(["--rest", "Cello: 2", "-o", "-"]);
+    let out = ok(&with_rest, &d);
+    let cello = out.lines().find(|l| l.starts_with("cello")).unwrap();
+    assert!(
+        cello.split('|').nth(2).unwrap().trim().starts_with('R'),
+        "{out}"
+    );
+    let mut wrong = args.to_vec();
+    wrong.extend(["--rest", "Violin: 1"]);
+    let err = fails(&wrong, &d);
+    assert!(
+        err.contains("Violin rests, but it is not one of the parts"),
+        "{err}"
+    );
+}

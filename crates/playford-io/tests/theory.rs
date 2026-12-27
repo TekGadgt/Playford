@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use edits::*;
 use playford_core::*;
 use playford_io::ptf;
-use playford_theory::{Analysis, Options, Rule, Texture, VoiceOptions, Weights, analyze, voice};
+use playford_theory::{
+    Analysis, Options, Rest, Rule, Texture, VoiceOptions, Weights, analyze, voice,
+};
 use proptest::prelude::*;
 
 /// Four voices in C with mistakes written in on purpose.
@@ -312,6 +314,7 @@ fn voiced(text: &str, chorale: bool) -> Document {
         texture,
         weights: Weights::default(),
         around: None,
+        rests: Vec::new(),
     };
     let v = voice(s, &opts).unwrap();
     assert!(v.skipped.is_empty() && v.moved == 0);
@@ -365,6 +368,7 @@ fn held_chords_tie_over_bar_lines_and_voices_in_use_are_refused() {
         texture: Texture::keyboard(p.staves[0], p.staves[1]),
         weights: Weights::default(),
         around: None,
+        rests: Vec::new(),
     };
     let e = voice(doc.score(), &opts).unwrap_err();
     assert!(
@@ -442,12 +446,13 @@ proptest! {
     }
 
     /// The harmony of any score can be voiced into the piano, as chords or as four
-    /// voices, unless a voice the texture does not write is in use; the result is
-    /// valid, and every voiced chord sounds.
+    /// voices, resting for some bars or not, unless a voice the texture does not write
+    /// is in use; the result is valid, and every voiced chord sounds.
     #[test]
     fn harmony_can_always_be_voiced(
         ops in prop::collection::vec(op_strategy(), 1..40),
         chorale in any::<bool>(),
+        rest in prop::option::of((0usize..6, 1usize..4)),
     ) {
         let mut doc = start();
         for op in &ops {
@@ -463,7 +468,11 @@ proptest! {
         } else {
             Texture::keyboard(upper, lower)
         };
-        let opts = VoiceOptions { bars: None, texture, weights: Weights::default(), around: None };
+        let rests = match rest {
+            Some((a, n)) => vec![Rest { part: p.id, bars: a..a + n }],
+            None => Vec::new(),
+        };
+        let opts = VoiceOptions { bars: None, texture, weights: Weights::default(), around: None, rests };
         let v = match voice(s, &opts) {
             Ok(v) => v,
             Err(e) => {
@@ -473,7 +482,7 @@ proptest! {
         };
         doc.apply(&v.transaction).map_err(|e| TestCaseError::fail(e.to_string()))?;
         prop_assert!(validate(doc.score()).is_empty());
-        let sounding: usize = v.voicings.len();
+        let sounding = v.voicings.iter().filter(|v| !v.pitches.is_empty()).count();
         let a = analyze(doc.score(), &Options::default());
         prop_assert!(sounding == 0 || !a.slices.is_empty());
     }
@@ -530,5 +539,118 @@ p.2 1-3: | C3:1 | G2:1 | D3:2 G2:2 |
         a.regions.iter().all(|r| r.last_bar > r.first_bar),
         "{:?}",
         regions(&a)
+    );
+}
+
+/// A wind quintet's melody in the flute, the other four voicing the chords, with the
+/// bassoon resting in bar 2 and the oboe in bars 3 and 4.
+const TACET: &str = r#"ptf 1
+part fl "Flute"
+part ob "Oboe"
+part cl "Clarinet in B flat" transpose 1/2
+part hn "Horn in F" transpose 5/7
+part bn "Bassoon" clefs bass
+global 1-4: | time 4/4 key C major | | | |
+harmony 1-4: | C:2 F:2 | G7:1 | Am:2 Dm:2 | G7:2 C:2 |
+fl 1-4: | E5:2 F5:2 | D5:1 | C5:2 D5:2 | B4:2 C5:2 |
+"#;
+
+#[test]
+fn parts_that_rest_leave_the_chord_to_the_others() {
+    let mut doc = ptf::load(TACET).unwrap_or_else(|e| panic!("{e:?}"));
+    let s = doc.score();
+    let parts: Vec<PartId> = s.parts().skip(1).map(|p| p.id).collect();
+    let texture = Texture::for_parts(s, &parts, false).unwrap();
+    let rests = ["Bassoon: 2", "oboe: 3-4"]
+        .iter()
+        .map(|r| Rest::parse(s, r).unwrap())
+        .collect();
+    let opts = VoiceOptions {
+        bars: None,
+        texture,
+        weights: Weights::default(),
+        around: None,
+        rests,
+    };
+    let v = voice(s, &opts).unwrap();
+    assert!(v.skipped.is_empty(), "{:?}", v.skipped);
+    doc.apply(&v.transaction).unwrap_or_else(|e| panic!("{e}"));
+    let out = ptf::save(&doc);
+    let line = |name: &str| {
+        out.lines()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_else(|| panic!("{out}"))
+            .to_string()
+    };
+    // Rests where the parts sit out; music everywhere else.
+    let bassoon = line("bassoon");
+    let cells: Vec<&str> = bassoon.split('|').map(str::trim).collect();
+    assert!(cells[2].starts_with("R@"), "{bassoon}");
+    assert!(
+        !cells[1].starts_with('R') && !cells[3].starts_with('R'),
+        "{bassoon}"
+    );
+    let oboe = line("oboe");
+    let cells: Vec<&str> = oboe.split('|').map(str::trim).collect();
+    assert!(
+        cells[3].starts_with("R@") && cells[4].starts_with("R@"),
+        "{oboe}"
+    );
+    // In bar 2 the horn, lowest of those playing, has the G7's root.
+    let horn = line("horn");
+    let bar2 = horn.split('|').nth(2).unwrap().trim();
+    assert!(bar2.starts_with('G'), "{horn}");
+    // Every chord still has its third and seventh, and the checks find nothing.
+    let a = analyze(doc.score(), &Options::default());
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    for v in &v.voicings {
+        assert!(v.pitches.len() + v.resting.len() == 4);
+    }
+}
+
+#[test]
+fn a_chord_held_through_a_rest_is_tied_in_the_parts_that_play_on() {
+    let mut doc = ptf::load(
+        "ptf 1\npart fl \"Flute\"\npart ob \"Oboe\"\npart bn \"Bassoon\" clefs bass\n\
+         global 1-3: | time 4/4 key C major | | |\n\
+         harmony 1-3: | C:1 | ~:1 | G7:2 C:2 |\n\
+         fl 1-3: | E5:1 | E5:2 D5:2 | C5:1 |\n",
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let before = doc.score().clone();
+    let s = &before;
+    let parts: Vec<PartId> = s.parts().skip(1).map(|p| p.id).collect();
+    let opts = VoiceOptions {
+        bars: None,
+        texture: Texture::for_parts(s, &parts, false).unwrap(),
+        weights: Weights::default(),
+        around: None,
+        rests: vec![Rest::parse(s, "Oboe: 2").unwrap()],
+    };
+    let v = voice(s, &opts).unwrap();
+    doc.apply(&v.transaction).unwrap_or_else(|e| panic!("{e}"));
+    let out = ptf::save(&doc);
+    let bassoon = out.lines().find(|l| l.starts_with("bassoon")).unwrap();
+    let oboe = out.lines().find(|l| l.starts_with("oboe")).unwrap();
+    // The C goes on in the bassoon, tied into bar 2, while the oboe stops.
+    assert!(bassoon.contains("C3:1~"), "{bassoon}");
+    assert!(
+        oboe.split('|').nth(2).unwrap().trim().starts_with("R@"),
+        "{oboe}"
+    );
+    assert!(!oboe.contains('~'), "{oboe}");
+    // A part that is not being voiced cannot rest.
+    let mut wrong = opts.clone();
+    wrong.rests = vec![Rest::parse(s, "Flute: 1").unwrap()];
+    let e = voice(s, &wrong).unwrap_err();
+    assert!(
+        e.contains("Flute rests, but it is not one of the parts"),
+        "{e}"
+    );
+    assert!(Rest::parse(s, "Oboe 2").unwrap_err().contains("a colon"));
+    assert!(
+        Rest::parse(s, "Oboe: 9")
+            .unwrap_err()
+            .contains("bar 9 does not exist")
     );
 }

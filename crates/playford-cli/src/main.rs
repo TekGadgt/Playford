@@ -175,6 +175,10 @@ enum Cmd {
         /// Turn a voice-leading rule off, by its name (see analyze --rules).
         #[arg(long = "off", value_name = "RULE")]
         off: Vec<String>,
+        /// A part that sits out for some bars, as "Part: bars" ("Oboe: 5-8"); repeat
+        /// for more. The lowest part still playing takes the bass.
+        #[arg(long = "rest", value_name = "PART: BARS")]
+        rests: Vec<String>,
         #[command(flatten)]
         out: Output,
     },
@@ -686,6 +690,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             style,
             bars,
             off,
+            rests,
             out,
         } => {
             let mut doc = files::load(&path)?;
@@ -697,6 +702,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
                 style == Style::Chorale,
                 range,
                 ops::rules(&off)?,
+                &rests,
             )?;
             let before = score.clone();
             doc.apply(&plan.transaction)

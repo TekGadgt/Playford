@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 4c08473d87a036e430bb329de9dad1a6860876cc9538de1b461547760a3924e6 # shrinks to ops = [RemoveMeasures { at: 0, count: 1 }, RemoveMeasures { at: 0, count: 1 }, RemoveMeasures { at: 0, count: 1 }]
 cc 17e7702d9350f9e639288186946f55fe09334d51ff6b8c5f564daa44bebfba06 # shrinks to ops = [RemoveMeasures { at: 403865232108683166, count: 2 }, RemoveMeasures { at: 0, count: 1 }]
+cc de6ddd9100d4078ce53f69009dcc0974e487a76c3163519b571d7a5def9dbcbd # shrinks to ops = [ReplaceHarmony { measure: 8315405303840482716, count: 1, spans: [(0, 1)] }], chorale = false, rest = Some((0, 1))

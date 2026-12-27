@@ -679,6 +679,10 @@ struct VoiceArgs {
     /// Voice-leading rules to ignore, by name (guide topic `rules`).
     #[serde(default)]
     off: Vec<String>,
+    /// Parts that sit out for some bars, each "Part: bars" ("Oboe: 5-8"). The lowest
+    /// part still playing takes the bass.
+    #[serde(default)]
+    rests: Vec<String>,
     #[serde(default)]
     preview: bool,
 }
@@ -1022,6 +1026,7 @@ impl Playford {
             matches!(a.style, Style::Chorale),
             range,
             ops::rules(&a.off)?,
+            &a.rests,
         )?;
         let tx = plan.transaction.clone();
         let mut text = self.change(&p, None, &tx, a.preview, fail, |after| {

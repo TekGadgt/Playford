@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use playford_core::{Document, Fraction, NoteId, PartId, Score, StaffId, Transaction};
-use playford_theory::{Rules, Texture, VoiceOptions, Weights};
+use playford_theory::{Rest, Rules, Texture, VoiceOptions, Weights};
 use serde_json::{Value, json};
 
 use crate::feature::{Context, Feature, FeatureInfo, Outcome, PREAMBLE, arg_bool, score_context};
@@ -83,6 +83,43 @@ struct Target {
     texture: Texture,
     /// Part names, for the prompt and the report.
     names: String,
+    /// Parts that rest for some bars.
+    rests: Vec<Rest>,
+    /// The rests in words: "Oboe rests in bars 5–8".
+    rest_words: Vec<String>,
+}
+
+/// The `rests` argument: a list of "Part: bars".
+fn rests(score: &Score, args: &Value) -> Result<(Vec<Rest>, Vec<String>), AiError> {
+    let list = match &args["rests"] {
+        Value::Null => return Ok((Vec::new(), Vec::new())),
+        Value::Array(list) => list,
+        _ => {
+            return Err(AiError::Invalid(
+                "rests is a list such as [\"Oboe: 5-8\"]".into(),
+            ));
+        }
+    };
+    let mut out = Vec::new();
+    let mut words = Vec::new();
+    for item in list {
+        let spec = item.as_str().ok_or_else(|| {
+            AiError::Invalid("each rest is a string such as \"Oboe: 5-8\"".into())
+        })?;
+        let r = Rest::parse(score, spec).map_err(AiError::Invalid)?;
+        let name = score.part(r.part).map_or("", |p| p.name.as_str());
+        let (a, b) = (
+            score.measure_number(r.bars.start),
+            score.measure_number(r.bars.end - 1),
+        );
+        words.push(if a == b {
+            format!("{name} rests in bar {a}")
+        } else {
+            format!("{name} rests in bars {a}–{b}")
+        });
+        out.push(r);
+    }
+    Ok((out, words))
 }
 
 fn part_named(score: &Score, name: &str) -> Result<PartId, AiError> {
@@ -154,7 +191,21 @@ fn target(score: &Score, args: &Value, range: &Range<usize>) -> Result<Target, A
         .filter_map(|p| score.part(*p).map(|p| p.name.clone()))
         .collect::<Vec<_>>()
         .join(", ");
-    Ok(Target { texture, names })
+    let (rests, rest_words) = rests(score, args)?;
+    for r in &rests {
+        if !parts.contains(&r.part) {
+            let name = score.part(r.part).map_or("", |p| p.name.as_str());
+            return Err(AiError::Invalid(format!(
+                "{name} rests, but it is not one of the parts being voiced ({names})"
+            )));
+        }
+    }
+    Ok(Target {
+        texture,
+        names,
+        rests,
+        rest_words,
+    })
 }
 
 /// What sounds outside the target staves, a line for each change of notes.
@@ -290,6 +341,7 @@ fn build(
             texture: target.texture.clone(),
             around: None,
             weights: Weights::following(&Rules::all()),
+            rests: target.rests.clone(),
         },
     )?;
     let mut problems: Vec<String> = voiced
@@ -369,6 +421,7 @@ impl Feature for Harmonize {
                     "texture": {"type": "string", "enum": ["keyboard", "chorale"], "description": "For a two-staff part: \"keyboard\" (three voices above the bass, the default) or \"chorale\" (two voices a staff)."},
                     "voice": {"type": "boolean", "description": "Write the voiced notes (the default) or, when false, only the chord symbols."},
                     "replace": {"type": "boolean", "description": "Allow voicing into staves that already have notes in these bars, replacing them."},
+                    "rests": {"type": "array", "items": {"type": "string"}, "description": "Parts being voiced into that sit out for some bars, each as \"Part: bars\" (\"Oboe: 5-8\"). The lowest part still playing takes the bass."},
                     "style": {"type": "string", "description": "\"common practice\" (the default), \"jazz\", \"pop\", \"hymn\", \"modal\" and so on."},
                     "notes": {"type": "string", "description": "Anything the composer should know: \"end on a half cadence\", \"keep to diatonic chords\"."}
                 },
@@ -396,6 +449,11 @@ impl Feature for Harmonize {
         let target = if voice {
             Some(target(cx.score, &cx.args, &range)?)
         } else {
+            if !cx.args["rests"].is_null() {
+                return Err(AiError::Invalid(
+                    "rests say which parts sit out while the chords are voiced; with voice=false nothing is voiced".into(),
+                ));
+            }
             None
         };
         // Old chords in these bars would sway the model, and they are being replaced.
@@ -421,6 +479,7 @@ impl Feature for Harmonize {
                     texture: t.texture.clone(),
                     around: None,
                     weights: Weights::following(&Rules::all()),
+                    rests: t.rests.clone(),
                 },
             )
             .map_err(AiError::Invalid)?;
@@ -432,10 +491,20 @@ impl Feature for Harmonize {
             )));
         }
         let realized = match &target {
-            Some(t) => format!(
-                "Playford's voicer will realize your chords in {} ({}), each chord held for its span, under and around the music already there, so choose chords, not voicings; a slash bass (G7/B) sets the bass note. With fewer than four voices, the fifth is what gets left out, so make sure the chord still reads. Whatever {} holds in these bars now is replaced.",
-                t.names, t.texture.description, t.names
-            ),
+            Some(t) => {
+                let mut said = format!(
+                    "Playford's voicer will realize your chords in {} ({}), each chord held for its span, under and around the music already there, so choose chords, not voicings; a slash bass (G7/B) sets the bass note. With fewer than four voices, the fifth is what gets left out, so make sure the chord still reads. Whatever {} holds in these bars now is replaced.",
+                    t.names, t.texture.description, t.names
+                );
+                if !t.rest_words.is_empty() {
+                    let _ = write!(
+                        said,
+                        " Some parts sit out, so the chords there have fewer voices, and the lowest part still playing takes the bass: {}.",
+                        t.rest_words.join("; ")
+                    );
+                }
+                said
+            }
             None => "Your chords become chord symbols in the score.".into(),
         };
         let mut user = format!(
@@ -468,6 +537,9 @@ impl Feature for Harmonize {
                 "\nVoiced into {} ({}).",
                 t.names, t.texture.description
             );
+            if !t.rest_words.is_empty() {
+                let _ = write!(text, " {}.", t.rest_words.join("; "));
+            }
             if issues.is_empty() {
                 text.push_str(" The voice-leading checks found nothing.\n");
             } else {
@@ -623,6 +695,53 @@ bn 1-4: | R | R | R | R |
             for m in notes_of(name) {
                 assert!(m <= top + 7, "{name} plays {m} well above the melody");
             }
+        }
+    }
+
+    #[test]
+    fn parts_can_sit_out_while_the_others_voice_the_chords() {
+        let trio = r#"ptf 1
+part vln "Violin"
+part vla "Viola"
+part vc "Cello"
+global 1-4: | time 4/4 key C major | | | |
+vln 1-4: | E5:2 C5:2 | D5:2 B4:2 | C5:2 E5:2 | C5:1 |
+"#;
+        let doc = playford_io::ptf::load(trio).unwrap();
+        let args = json!({"into": "Viola, Cello", "rests": ["Cello: 2"]});
+        let (out, requests) = run(doc.score(), args, &[&good()]);
+        let out = out.unwrap();
+        let sent = serde_json::to_string(&requests[0]).unwrap();
+        assert!(sent.contains("Cello rests in bar 2"), "{sent}");
+        assert!(out.text.contains("Cello rests in bar 2."), "{}", out.text);
+        let mut d = Document::scratch(doc.score(), 0);
+        d.apply(&out.transaction.unwrap()).unwrap();
+        let s = d.score();
+        let cello = s.parts().find(|p| p.name == "Cello").unwrap().staves[0];
+        let viola = s.parts().find(|p| p.name == "Viola").unwrap().staves[0];
+        assert!(!has_notes(s, cello, &(1..2)));
+        assert!(has_notes(s, cello, &(0..1)) && has_notes(s, cello, &(2..4)));
+        assert!(has_notes(s, viola, &(0..4)));
+
+        // Rests name parts being voiced, and only when voicing.
+        for (args, says) in [
+            (
+                json!({"into": "Viola", "rests": ["Cello: 2"]}),
+                "not one of the parts",
+            ),
+            (
+                json!({"into": "Viola", "rests": "Viola: 2"}),
+                "rests is a list",
+            ),
+            (
+                json!({"voice": false, "rests": ["Viola: 2"]}),
+                "nothing is voiced",
+            ),
+        ] {
+            let (out, requests) = run(doc.score(), args, &[&good()]);
+            let e = out.unwrap_err().to_string();
+            assert!(e.contains(says), "{e}");
+            assert!(requests.is_empty());
         }
     }
 

@@ -14,7 +14,12 @@
 //!   [`realize`] writes voicings into the score as `replace_bars` commands, one chord
 //!   held for each span.
 //!
-//! [`voice`] does all of it for the harmony spans of some bars.
+//! A voice can rest for some chords (a part that is tacet): the chord says which
+//! voices rest, its voicings have pitches for the others only, and the lowest voice
+//! sounding takes the bass.
+//!
+//! [`voice`] does all of it for the harmony spans of some bars, with the parts that
+//! rest for some of them.
 
 use std::ops::Range;
 
@@ -36,16 +41,34 @@ pub const VOICES: usize = 4;
 /// Most voices the voicer writes at once.
 pub const MAX_VOICES: usize = 8;
 
-/// Pitches, bass first, one for each voice.
+/// Pitches, bass first, one for each voice that sounds: every voice of the texture
+/// but those `resting`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Voicing {
     pub pitches: Vec<SpelledPitch>,
+    /// The texture's voices (bass 0 upward) that rest, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resting: Vec<usize>,
 }
 
 impl Voicing {
     fn midi(&self) -> Vec<i32> {
         self.pitches.iter().map(|p| p.midi()).collect()
     }
+
+    /// The pitch of one of the texture's voices; `None` while it rests.
+    pub fn pitch(&self, voice: usize) -> Option<SpelledPitch> {
+        if self.resting.contains(&voice) {
+            return None;
+        }
+        let before = self.resting.iter().filter(|r| **r < voice).count();
+        self.pitches.get(voice - before).copied()
+    }
+}
+
+/// The texture's voices that sound when `resting` rest, of `total`.
+fn sounding(total: usize, resting: &[usize]) -> Vec<usize> {
+    (0..total).filter(|v| !resting.contains(v)).collect()
 }
 
 /// A note already in the music that a chord sounds against: the top note of a fixed
@@ -59,13 +82,15 @@ pub struct FixedNote {
     pub above: bool,
 }
 
-/// A chord to voice: its symbol, the key it is heard in (for the leading tone), and
-/// the fixed notes it sounds against.
+/// A chord to voice: its symbol, the key it is heard in (for the leading tone), the
+/// fixed notes it sounds against, and the voices that rest for it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ChordContext {
     pub symbol: ChordSymbol,
     pub key: Option<Key>,
     pub fixed: Vec<FixedNote>,
+    /// The texture's voices (bass 0 upward) that rest for this chord, in order.
+    pub resting: Vec<usize>,
 }
 
 impl ChordContext {
@@ -74,6 +99,7 @@ impl ChordContext {
             symbol,
             key,
             fixed: Vec::new(),
+            resting: Vec::new(),
         }
     }
 
@@ -141,6 +167,25 @@ impl Ranges {
         Ranges {
             voices: vec![(36, 60), (52, 72), (55, 74), (57, 76)],
             hands: vec![(vec![1, 2, 3], 12)],
+        }
+    }
+
+    /// The ranges of the voices that sound when `resting` rest, numbered afresh.
+    pub fn without(&self, resting: &[usize]) -> Ranges {
+        let keep = sounding(self.voices.len(), resting);
+        Ranges {
+            voices: keep.iter().map(|v| self.voices[*v]).collect(),
+            hands: self
+                .hands
+                .iter()
+                .filter_map(|(vs, span)| {
+                    let vs: Vec<usize> = vs
+                        .iter()
+                        .filter_map(|v| keep.iter().position(|k| k == v))
+                        .collect();
+                    (!vs.is_empty()).then_some((vs, *span))
+                })
+                .collect(),
         }
     }
 }
@@ -251,14 +296,22 @@ fn placements(name: PitchName, (lo, hi): (i32, i32)) -> Vec<SpelledPitch> {
 /// Most candidates listed for one chord.
 const MAX_CANDIDATES: usize = 60_000;
 
-/// Every voicing of a chord that fits the ranges: the symbol's bass in the bass, chord
-/// tones above it, no voice crossing, upper voices within an octave of each other, and
-/// a keyboard hand within its span. Chord tones may be left out or doubled
-/// ([`chord_cost`] says how much that costs).
+/// Every voicing of a chord that fits the ranges: the symbol's bass in the lowest
+/// voice sounding, chord tones above it, no voice crossing, upper voices within an
+/// octave of each other, and a keyboard hand within its span. Chord tones may be left
+/// out or doubled ([`chord_cost`] says how much that costs). With every voice
+/// resting, the one voicing is silence.
 pub fn candidates(chord: &ChordContext, ranges: &Ranges) -> Vec<Voicing> {
+    if ranges.voices.is_empty() {
+        return Vec::new();
+    }
+    let ranges = &ranges.without(&chord.resting);
     let n = ranges.voices.len();
     if n == 0 {
-        return Vec::new();
+        return vec![Voicing {
+            pitches: Vec::new(),
+            resting: chord.resting.clone(),
+        }];
     }
     let tones: Vec<PitchName> = chord.symbol.tones().iter().map(|(t, _)| *t).collect();
     let options: Vec<Vec<SpelledPitch>> = (0..n)
@@ -308,6 +361,7 @@ pub fn candidates(chord: &ChordContext, ranges: &Ranges) -> Vec<Voicing> {
         if v == options.len() {
             out.push(Voicing {
                 pitches: cur.clone(),
+                resting: Vec::new(),
             });
             return;
         }
@@ -332,6 +386,11 @@ pub fn candidates(chord: &ChordContext, ranges: &Ranges) -> Vec<Voicing> {
         let mut cur = vec![bass];
         walk(1, &mut cur, &options, &shared, &hands_ok, &mut out);
     }
+    if !chord.resting.is_empty() {
+        for v in &mut out {
+            v.resting.clone_from(&chord.resting);
+        }
+    }
     out
 }
 
@@ -339,6 +398,13 @@ pub fn candidates(chord: &ChordContext, ranges: &Ranges) -> Vec<Voicing> {
 /// doublings, distance from the middle of the ranges, unisons, a wide gap above the
 /// bass, and voices above the melody.
 pub fn chord_cost(v: &Voicing, chord: &ChordContext, ranges: &Ranges, w: &Weights) -> f64 {
+    let fewer;
+    let ranges = if chord.resting.is_empty() {
+        ranges
+    } else {
+        fewer = ranges.without(&chord.resting);
+        &fewer
+    };
     let mut names: Vec<PitchName> = v.pitches.iter().map(|p| PitchName::of(*p)).collect();
     names.extend(chord.fixed.iter().map(|f| PitchName::of(f.pitch)));
     let mut cost = 0.0;
@@ -372,6 +438,9 @@ pub fn chord_cost(v: &Voicing, chord: &ChordContext, ranges: &Ranges, w: &Weight
         }
     }
     let midi = v.midi();
+    if midi.is_empty() {
+        return cost;
+    }
     for (i, m) in midi.iter().enumerate() {
         let (lo, hi) = ranges.voices[i];
         cost += w.center * (2 * m - lo - hi).abs() as f64 / 2.0;
@@ -405,7 +474,9 @@ fn parallels(a: i32, b: i32, c: i32, d: i32, w: &Weights) -> f64 {
 
 /// What moving from one voicing to the next costs: how far the voices move, parallel
 /// and direct fifths and octaves (with the melody too), overlapping voices, and
-/// tendency tones that do not resolve.
+/// tendency tones that do not resolve. Each voice is followed to itself: the lowest
+/// voices sounding are the bass even when they are different voices, and a voice that
+/// stops on a seventh (or on the leading tone, at the top) leaves it unresolved.
 pub fn motion_cost(
     a: &Voicing,
     from: &ChordContext,
@@ -413,12 +484,18 @@ pub fn motion_cost(
     to: &ChordContext,
     w: &Weights,
 ) -> f64 {
-    step_cost(a, &a.midi(), &b.midi(), &Step::between(from, to), w)
+    let total = a.pitches.len() + a.resting.len();
+    step_cost(a, &a.midi(), &b.midi(), &Step::between(from, to, total), w)
 }
 
 /// What [`motion_cost`] needs to know about a pair of chords, apart from their
 /// voicings: worked out once for a pair, not once for every pair of voicings.
 struct Step {
+    /// The voices sounding at both chords, low to high: where each is among the
+    /// first chord's pitches and among the second's.
+    pairs: Vec<(usize, usize)>,
+    /// Where the voices that stop are among the first chord's pitches.
+    exits: Vec<usize>,
     /// The fixed lines sounding at both chords: their MIDI keys at each.
     fixed: Vec<(i32, i32)>,
     /// The melody's MIDI keys at each chord, when one line is the melody at both.
@@ -431,7 +508,17 @@ struct Step {
 }
 
 impl Step {
-    fn between(from: &ChordContext, to: &ChordContext) -> Step {
+    /// Between two chords of a texture of `total` voices.
+    fn between(from: &ChordContext, to: &ChordContext, total: usize) -> Step {
+        let (was, now) = (sounding(total, &from.resting), sounding(total, &to.resting));
+        let mut pairs = Vec::new();
+        let mut exits = Vec::new();
+        for (i, v) in was.iter().enumerate() {
+            match now.iter().position(|u| u == v) {
+                Some(j) => pairs.push((i, j)),
+                None => exits.push(i),
+            }
+        }
         let fixed = from
             .fixed
             .iter()
@@ -456,6 +543,8 @@ impl Step {
             .then(|| from.leading_tone())
             .flatten();
         Step {
+            pairs,
+            exits,
             fixed,
             melody,
             root_moves,
@@ -467,32 +556,34 @@ impl Step {
 
 /// [`motion_cost`], from `a` (with MIDI keys `x`) to a voicing with MIDI keys `y`.
 fn step_cost(a: &Voicing, x: &[i32], y: &[i32], s: &Step, w: &Weights) -> f64 {
-    let n = x.len().min(y.len());
-    if n == 0 {
-        return 0.0;
+    let mut cost = 0.0;
+    let both = !x.is_empty() && !y.is_empty();
+    // The bass is whatever sounds lowest.
+    if both {
+        cost += w.bass_motion * (y[0] - x[0]).abs() as f64;
     }
-    let mut cost = w.bass_motion * (y[0] - x[0]).abs() as f64;
-    for v in 1..n {
-        let d = (y[v] - x[v]).abs();
+    for &(i, j) in &s.pairs {
+        if i == 0 && j == 0 {
+            continue;
+        }
+        let d = (y[j] - x[i]).abs();
         cost += w.motion * d as f64 + w.leap * (d - 4).max(0) as f64;
     }
-    for lo in 0..n {
-        for hi in lo + 1..n {
-            cost += parallels(x[lo], x[hi], y[lo], y[hi], w);
+    for (k, &(i, j)) in s.pairs.iter().enumerate() {
+        for &(p, q) in &s.pairs[k + 1..] {
+            cost += parallels(x[i], x[p], y[j], y[q], w);
         }
     }
     // Against each fixed line sounding at both chords.
     for &(p, q) in &s.fixed {
-        for v in 0..n {
-            cost += parallels(x[v].min(p), x[v].max(p), y[v].min(q), y[v].max(q), w);
+        for &(i, j) in &s.pairs {
+            cost += parallels(x[i].min(p), x[i].max(p), y[j].min(q), y[j].max(q), w);
         }
     }
     // The outer voices: the bass, and the melody when there is one, else the top voice.
-    let (top_from, top_to, top_is_ours) = match s.melody {
-        Some((f, g)) => (f, g, false),
-        None => (x[n - 1], y[n - 1], true),
-    };
-    if n >= 2 || !top_is_ours {
+    let top_is_ours = s.melody.is_none();
+    if both && (!top_is_ours || (x.len() >= 2 && y.len() >= 2)) {
+        let (top_from, top_to) = s.melody.unwrap_or((x[x.len() - 1], y[y.len() - 1]));
         let (bass, sop) = (y[0] - x[0], top_to - top_from);
         let outer = (top_to - y[0]).rem_euclid(12);
         if bass.signum() == sop.signum() && bass != 0 && sop.abs() > 2 && (outer == 0 || outer == 7)
@@ -500,24 +591,34 @@ fn step_cost(a: &Voicing, x: &[i32], y: &[i32], s: &Step, w: &Weights) -> f64 {
             cost += w.direct;
         }
     }
-    for v in 0..n - 1 {
-        if y[v] > x[v + 1] || y[v + 1] < x[v] {
+    for pair in s.pairs.windows(2) {
+        let ((i, j), (p, q)) = (pair[0], pair[1]);
+        if y[j] > x[p] || y[q] < x[i] {
             cost += w.overlap;
         }
     }
+    let seventh = |i: usize| s.sevenths.contains(&PitchName::of(a.pitches[i]));
     if s.root_moves && !s.sevenths.is_empty() {
-        for v in 0..n {
-            if s.sevenths.contains(&PitchName::of(a.pitches[v])) && !matches!(x[v] - y[v], 1 | 2) {
+        for &(i, j) in &s.pairs {
+            if seventh(i) && !matches!(x[i] - y[j], 1 | 2) {
                 cost += w.seventh;
             }
         }
+        cost += w.seventh * s.exits.iter().filter(|i| seventh(**i)).count() as f64;
     }
     // The leading tone is ours to resolve only when our top voice is the top.
-    if top_is_ours
-        && s.leading_tone == Some(PitchName::of(a.pitches[n - 1]))
-        && y[n - 1] - x[n - 1] != 1
-    {
-        cost += w.leading_tone;
+    if top_is_ours && !x.is_empty() {
+        let top = x.len() - 1;
+        if s.leading_tone == Some(PitchName::of(a.pitches[top])) {
+            let rises = s
+                .pairs
+                .iter()
+                .find(|(i, _)| *i == top)
+                .is_some_and(|&(i, j)| y[j] - x[i] == 1);
+            if !rises {
+                cost += w.leading_tone;
+            }
+        }
     }
     cost
 }
@@ -566,7 +667,7 @@ pub fn voice_chords(chords: &[ChordContext], ranges: &Ranges, w: &Weights) -> Ve
         i += 1;
         while i < chords.len() && !lists[i].is_empty() {
             let (prev, cur) = (&lists[i - 1], &lists[i]);
-            let step = Step::between(&chords[i - 1], &chords[i]);
+            let step = Step::between(&chords[i - 1], &chords[i], ranges.voices.len());
             let cur_midi: Vec<Vec<i32>> = cur.iter().map(|(v, _)| v.midi()).collect();
             let mut next = Vec::with_capacity(cur.len());
             let mut ptr = Vec::with_capacity(cur.len());
@@ -840,6 +941,9 @@ pub struct Held {
     pub start: Fraction,
     pub end: Fraction,
     pub voicing: Voicing,
+    /// The chord goes on in the next one, with a part resting or coming in: a voice
+    /// that keeps its pitch is tied into it rather than played again.
+    pub joined: bool,
 }
 
 /// Where a chord can change: on sixteenths from the bar line.
@@ -866,47 +970,58 @@ pub fn realize(
             let phase = phase(score, i, time, len);
             let mut items = Vec::new();
             let mut at = b0;
-            let mut put = |from: Fraction, to: Fraction, chord: Option<(&Held, bool)>| {
-                let (f, t) = (from - b0, to - b0);
-                let values = match NoteValue::from_length(t - f) {
-                    Some(v) => vec![v],
-                    None => filler_rests(time, len, phase, f, t).ok_or_else(|| {
-                        format!(
-                            "bar {}: cannot write a note from {} to {} of the bar",
-                            score.measure_number(i),
-                            f,
-                            t
-                        )
-                    })?,
+            let mut put =
+                |from: Fraction, to: Fraction, chord: Option<(&Held, bool, Option<&Held>)>| {
+                    let (f, t) = (from - b0, to - b0);
+                    let values = match NoteValue::from_length(t - f) {
+                        Some(v) => vec![v],
+                        None => filler_rests(time, len, phase, f, t).ok_or_else(|| {
+                            format!(
+                                "bar {}: cannot write a note from {} to {} of the bar",
+                                score.measure_number(i),
+                                f,
+                                t
+                            )
+                        })?,
+                    };
+                    let last = values.len() - 1;
+                    for (k, value) in values.into_iter().enumerate() {
+                        // A line whose voices rest for the chord gets a rest.
+                        let notes = chord.map_or(Vec::new(), |(h, tie_on, next)| {
+                            line.voices
+                                .iter()
+                                .filter_map(|&v| Some((v, h.voicing.pitch(v)?)))
+                                .map(|(v, pitch)| NoteSpec {
+                                    pitch,
+                                    id: None,
+                                    tie: k < last
+                                        || tie_on
+                                        || next.is_some_and(|n| n.voicing.pitch(v) == Some(pitch)),
+                                    tie_to: None,
+                                })
+                                .collect()
+                        });
+                        items.push(BarItem::Event(EventSpec {
+                            id: None,
+                            value,
+                            notes,
+                            explicit: false,
+                        }));
+                    }
+                    Ok::<(), String>(())
                 };
-                let last = values.len() - 1;
-                for (k, value) in values.into_iter().enumerate() {
-                    let notes = chord.map_or(Vec::new(), |(h, tie_on)| {
-                        line.voices
-                            .iter()
-                            .map(|&v| NoteSpec {
-                                pitch: h.voicing.pitches[v],
-                                id: None,
-                                tie: k < last || tie_on,
-                                tie_to: None,
-                            })
-                            .collect()
-                    });
-                    items.push(BarItem::Event(EventSpec {
-                        id: None,
-                        value,
-                        notes,
-                        explicit: false,
-                    }));
+            for (k, h) in held.iter().enumerate() {
+                if h.end <= b0 || h.start >= b1 {
+                    continue;
                 }
-                Ok::<(), String>(())
-            };
-            for h in held.iter().filter(|h| h.end > b0 && h.start < b1) {
                 let (s, e) = (h.start.max(b0), h.end.min(b1));
                 if s > at {
                     put(at, s, None)?;
                 }
-                put(s, e, Some((h, h.end > b1)))?;
+                let next = held
+                    .get(k + 1)
+                    .filter(|n| h.joined && h.end <= b1 && n.start == h.end);
+                put(s, e, Some((h, h.end > b1, next)))?;
                 at = e;
             }
             if at < b1 {
@@ -945,6 +1060,53 @@ pub struct VoiceOptions {
     /// count toward each chord, and motion against them is scored. By default every
     /// staff outside the texture with notes in these bars.
     pub around: Option<Vec<StaffId>>,
+    /// Parts of the texture that rest for some bars (tacet): their voices are left
+    /// out of the chords there, and a chord held into or out of those bars is split
+    /// where the rest begins and ends.
+    pub rests: Vec<Rest>,
+}
+
+/// A part of the texture resting for some bars (indices, end excluded).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rest {
+    pub part: PartId,
+    pub bars: Range<usize>,
+}
+
+impl Rest {
+    /// A rest as people write it: a part's name, a colon, and a bar number or range
+    /// ("Oboe: 5-8", "Violin 1: 12").
+    pub fn parse(score: &Score, spec: &str) -> Result<Rest, String> {
+        let bad = || format!("{spec:?}: write a part, a colon and bars, such as \"Oboe: 5-8\"");
+        let (name, bars) = spec.rsplit_once(':').ok_or_else(bad)?;
+        let name = name.trim();
+        let part = score
+            .parts()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .map(|p| p.id)
+            .ok_or_else(|| format!("no part is named {name:?}"))?;
+        let number = |t: &str| t.trim().parse::<i64>().map_err(|_| bad());
+        let (a, b) = match bars.split_once('-') {
+            Some((a, b)) => (number(a)?, number(b)?),
+            None => {
+                let n = number(bars)?;
+                (n, n)
+            }
+        };
+        let index = |n: i64| {
+            score
+                .measure_index_for_number(n)
+                .ok_or_else(|| format!("bar {n} does not exist"))
+        };
+        let (a, b) = (index(a)?, index(b)?);
+        if b < a {
+            return Err(bad());
+        }
+        Ok(Rest {
+            part,
+            bars: a..b + 1,
+        })
+    }
 }
 
 /// A span the voicer left as rests, and why.
@@ -1008,6 +1170,31 @@ pub fn voice(score: &Score, opts: &VoiceOptions) -> Result<Voiced, String> {
 
     let bars = Bars::of(score);
     let (r0, r1) = (bars.starts[range.start], bars.starts[range.end]);
+    // Which part each of the texture's voices belongs to, and where parts rest, in
+    // whole notes from the start.
+    let total = opts.texture.ranges.voices.len();
+    let mut part_of: Vec<Option<PartId>> = vec![None; total];
+    for l in &lines {
+        let part = score.staff(l.staff).map(|st| st.part);
+        for v in &l.voices {
+            if let Some(slot) = part_of.get_mut(*v) {
+                *slot = part;
+            }
+        }
+    }
+    let mut rests: Vec<(PartId, Fraction, Fraction)> = Vec::new();
+    for r in &opts.rests {
+        if !part_of.contains(&Some(r.part)) {
+            let name = score.part(r.part).map_or("that part", |p| p.name.as_str());
+            return Err(format!(
+                "{name} rests, but it is not one of the parts being voiced"
+            ));
+        }
+        let (a, b) = (r.bars.start.min(count), r.bars.end.min(count));
+        if a < b {
+            rests.push((r.part, bars.starts[a], bars.starts[b]));
+        }
+    }
     // A point on the sixteenth grid of its bar, in whole notes from the start.
     let snap = |i: usize, offset: Fraction| {
         let ticks = (offset * Fraction::from_int(STEP) + Fraction::new(1, 2)).floor();
@@ -1017,6 +1204,8 @@ pub fn voice(score: &Score, opts: &VoiceOptions) -> Result<Voiced, String> {
     let mut skipped = Vec::new();
     let mut moved = 0;
     let mut spans: Vec<(Fraction, Fraction, ChordContext)> = Vec::new();
+    // Whether each span goes on in the next (a span split where a part rests).
+    let mut joined: Vec<bool> = Vec::new();
     for (_, h) in score.harmony_spans() {
         let (Some(si), Some(ei)) = (
             score.measure_index(h.start.measure),
@@ -1055,7 +1244,30 @@ pub fn voice(score: &Score, opts: &VoiceOptions) -> Result<Voiced, String> {
                 mode: k.mode,
             })
             .unwrap_or_else(|| Key::of_signature(score.key_signature_at(si)));
-        spans.push((start, end, ChordContext::new(symbol, Some(key))));
+        let chord = ChordContext::new(symbol, Some(key));
+        // Split where a rest begins or ends, so each piece has one set of voices.
+        let mut cuts: Vec<Fraction> = rests
+            .iter()
+            .flat_map(|(_, a, b)| [*a, *b])
+            .filter(|t| start < *t && *t < end)
+            .collect();
+        cuts.sort();
+        cuts.dedup();
+        let mut from = start;
+        let pieces = cuts.len() + 1;
+        for (k, to) in cuts.into_iter().chain([end]).enumerate() {
+            joined.push(k + 1 < pieces);
+            let mut piece = chord.clone();
+            piece.resting = (0..total)
+                .filter(|v| {
+                    rests
+                        .iter()
+                        .any(|(p, a, b)| part_of[*v] == Some(*p) && *a <= from && from < *b)
+                })
+                .collect();
+            spans.push((from, to, piece));
+            from = to;
+        }
     }
 
     // The music the voices go around, and the notes of it each chord starts against.
@@ -1122,12 +1334,13 @@ pub fn voice(score: &Score, opts: &VoiceOptions) -> Result<Voiced, String> {
     let chords: Vec<ChordContext> = spans.iter().map(|(_, _, c)| c.clone()).collect();
     let voiced = voice_chords(&chords, &ranges, &opts.weights);
     let mut held = Vec::new();
-    for ((start, end, chord), v) in spans.iter().zip(&voiced) {
+    for (((start, end, chord), v), joined) in spans.iter().zip(&voiced).zip(joined) {
         match v {
             Some(voicing) => held.push(Held {
                 start: *start,
                 end: *end,
                 voicing: voicing.clone(),
+                joined,
             }),
             None => skipped.push(Skipped {
                 bar: score.measure_number(bars.starts.partition_point(|s| s <= start) - 1),
@@ -1237,6 +1450,56 @@ mod tests {
         // Root in the bass; the other voice takes the fifth, not a third the melody has.
         assert_eq!(names, ["C", "G"], "{}", names.join(" "));
         assert!(v.pitches.iter().all(|p| p.midi() < 76));
+    }
+
+    #[test]
+    fn a_resting_voice_leaves_the_bass_to_the_next() {
+        let r = Ranges::keyboard().without(&[0]);
+        assert_eq!(r.voices, [(52, 72), (55, 74), (57, 76)]);
+        assert_eq!(r.hands, [(vec![0, 1, 2], 12)]);
+        let mut c = chord("G7", "C");
+        c.resting = vec![0];
+        let all = candidates(&c, &Ranges::keyboard());
+        assert!(!all.is_empty());
+        for v in &all {
+            assert_eq!(v.pitches.len(), 3);
+            assert_eq!(PitchName::of(v.pitches[0]).to_string(), "G");
+            assert_eq!(v.pitch(0), None);
+            assert_eq!(v.pitch(1), Some(v.pitches[0]));
+        }
+        // With every voice resting, the chord is silence.
+        c.resting = vec![0, 1, 2, 3];
+        let v = voice_chords(&[c], &Ranges::keyboard(), &Weights::default());
+        assert_eq!(v[0].as_ref().map(|v| v.pitches.len()), Some(0));
+    }
+
+    #[test]
+    fn a_voice_that_stops_on_a_seventh_leaves_it_unresolved() {
+        let w = Weights::default();
+        let p = |s: playford_core::Step, o| SpelledPitch::new(s, 0, o);
+        use playford_core::Step::*;
+        let g7 = chord("G7", "C");
+        let c = chord("C", "C");
+        // Bass G2, tenor F3 (the seventh), alto B3, soprano D4.
+        let a = Voicing {
+            pitches: vec![p(G, 2), p(F, 3), p(B, 3), p(D, 4)],
+            resting: Vec::new(),
+        };
+        let on = Voicing {
+            pitches: vec![p(C, 3), p(E, 3), p(C, 4), p(C, 4)],
+            resting: Vec::new(),
+        };
+        let mut c_rest = c.clone();
+        c_rest.resting = vec![1];
+        let off = Voicing {
+            pitches: vec![p(C, 3), p(C, 4), p(C, 4)],
+            resting: vec![1],
+        };
+        let resolved = motion_cost(&a, &g7, &on, &c, &w);
+        let dropped = motion_cost(&a, &g7, &off, &c_rest, &w);
+        // The tenor's step down is no longer counted, but the seventh is.
+        let step = w.motion;
+        assert_eq!(dropped, resolved - step + w.seventh, "{resolved} {dropped}");
     }
 
     #[test]

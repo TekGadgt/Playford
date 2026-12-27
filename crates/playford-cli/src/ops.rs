@@ -225,21 +225,28 @@ pub struct VoicePlan {
     pub notes: Vec<String>,
 }
 
-/// Plans voicing the harmony into the named parts (see `Texture::for_parts`).
+/// Plans voicing the harmony into the named parts (see `Texture::for_parts`), with
+/// some of them resting for some bars ("Oboe: 5-8").
 pub fn plan_voice(
     score: &Score,
     parts: &[String],
     chorale: bool,
     range: Option<Range<usize>>,
     rules: Rules,
+    rests: &[String],
 ) -> Result<VoicePlan, Failure> {
     let ids = crate::part_ids(score, parts)?.unwrap_or_default();
     let texture = Texture::for_parts(score, &ids, chorale).map_err(Failure)?;
+    let rests = rests
+        .iter()
+        .map(|r| playford_theory::Rest::parse(score, r).map_err(|e| Failure(report::safe(&e))))
+        .collect::<Result<Vec<_>, _>>()?;
     let opts = playford_theory::VoiceOptions {
         bars: range.clone(),
         texture: texture.clone(),
         weights: playford_theory::Weights::following(&rules),
         around: None,
+        rests,
     };
     let voiced = playford_theory::voice(score, &opts).map_err(|e| Failure(report::safe(&e)))?;
     let mut notes: Vec<String> = voiced
