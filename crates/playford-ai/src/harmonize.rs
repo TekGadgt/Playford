@@ -778,27 +778,7 @@ fn checks(score: &Score, range: &Range<usize>, texture: &Texture) -> Vec<String>
 
 /// The instructions for a model writing its own voicing.
 fn written_words(score: &Score, t: &Target, sheet: &Sheet) -> String {
-    let parts: Vec<String> = sheet
-        .aliases
-        .iter()
-        .map(|a| {
-            let range = playford_theory::instrument::of(score, a.part)
-                .map(|r| {
-                    format!(
-                        ", comfortable range {}–{} sounding",
-                        midi_name(r.comfortable.0),
-                        midi_name(r.comfortable.1)
-                    )
-                })
-                .unwrap_or_default();
-            let staves = if a.staves == 1 {
-                "one staff".to_string()
-            } else {
-                format!("{} staves", a.staves)
-            };
-            format!("`{}` is {} ({staves}{range})", a.alias, a.name)
-        })
-        .collect();
+    let parts = sheet.part_words(score);
     let mut said = format!(
         "You also write the voicing yourself, in `music`: the notes of {} in these bars, as PTF music lines without IDs, one line per staff and voice you use, starting {}. {}. Write pitches as they sound for a part that does not transpose, and as PTF writes them for one that does (the score's own lines show which). Choose whatever texture suits the music and the style: held or repeated chords, broken figures, a bass line that moves, counter-lines. Every bar adds up to its length; a staff or voice you leave out rests, and whatever these staves hold in these bars now is replaced.\n\n\
 Playford checks the result and sends back what it finds: that every essential tone of each chord sounds somewhere in its span; that notes at a chord's start, or held through most of it, are chord tones (set dissonance to true for a deliberate suspension, appoggiatura or accented passing note, and name it); that each part stays in its range; and the common-practice voice-leading rules against everything that sounds (parallel fifths and octaves, direct fifths and octaves in the outer lines, voice crossing, spacing over an octave between upper lines, leading tones and sevenths that do not resolve, augmented intervals and leaps over an octave). Write so that they pass. A style that breaks a rule on purpose may keep it; say so in the summary.",
@@ -809,7 +789,7 @@ Playford checks the result and sends back what it finds: that every essential to
             .map(|h| format!("`{h} | ... |`"))
             .collect::<Vec<_>>()
             .join(", "),
-        parts.join("; "),
+        parts,
     );
     if !t.rest_words.is_empty() {
         let _ = write!(
@@ -826,18 +806,6 @@ Playford checks the result and sends back what it finds: that every essential to
         );
     }
     said
-}
-
-/// A MIDI key as a pitch name: 60 is C4.
-fn midi_name(m: i32) -> String {
-    const NAMES: [&str; 12] = [
-        "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
-    ];
-    format!(
-        "{}{}",
-        NAMES[m.rem_euclid(12) as usize],
-        m.div_euclid(12) - 1
-    )
 }
 
 /// Writes a chord progression for the score, or some bars, and voices it.
@@ -866,6 +834,7 @@ impl Feature for Harmonize {
                 "additionalProperties": false,
             }),
             changes_score: true,
+            alternatives: false,
         }
     }
 
@@ -1080,6 +1049,7 @@ impl Feature for Harmonize {
         Ok(Outcome {
             text,
             transaction: Some(tx),
+            ..Default::default()
         })
     }
 }

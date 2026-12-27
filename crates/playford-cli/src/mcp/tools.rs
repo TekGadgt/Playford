@@ -90,10 +90,14 @@ const AI_WORKFLOW: &str = "
   server runs) about the score; `ai_run` runs one. `ask` answers a question; `harmony`
   proposes an analyst's harmony layer (chords, numerals, cadences, reasons);
   `harmonize` writes a progression for a melody or bass and voices it into a piano or
-  any ensemble (args `into`, `texture`, `voice`, `replace`, `style`). Calls are
-  logged on that machine, cost the person running the server money, and are kept to a
-  token budget. A feature that proposes a change opens it as a preview unless
-  `apply: true`.
+  any ensemble (args `into`, `texture`, `voice`, `replace`, `style`, and `realize:
+  \"model\"` to have the model write the notes itself); `suggest` offers two or three
+  ways to go on from a point, a few bars each (args `after`, `count`, `parts`, `hint`;
+  with `bars`, it writes into those bars). Calls are logged on that machine, cost the
+  person running the server money, and are kept to a token budget. A feature that
+  proposes a change opens it as a preview unless `apply: true`; one that offers
+  several opens a preview for each (accept one, reject the others), or applies the one
+  given as `choose`.
 ";
 
 /// A score being worked on.
@@ -618,9 +622,14 @@ struct AiRunArgs {
     #[serde(default)]
     bars: Option<String>,
     /// For a feature that proposes a change: make it at once instead of opening a
-    /// preview.
+    /// preview. A feature that offers several (suggest) needs `choose` with it.
     #[serde(default)]
     apply: bool,
+    /// For a feature that offers several changes: the one to apply, from 1. Without
+    /// `apply`, each one opens as a preview to compare; accept one and reject the
+    /// others.
+    #[serde(default)]
+    choose: Option<usize>,
     /// Most tokens the run may use, in and out (default 200000).
     #[serde(default)]
     max_tokens: Option<u64>,
@@ -1096,6 +1105,19 @@ impl Playford {
                 "this session's AI token budget is used up (restart the server, or raise --ai-budget)".into(),
             ));
         }
+        let several = playford_ai::feature::find(&a.feature)
+            .map_err(|e| Failure(e.to_string()))?
+            .info()
+            .alternatives;
+        if several && a.apply && a.choose.is_none() {
+            return Err(Failure(format!(
+                "{} offers several changes: give choose with apply, or leave apply out to open each as a preview",
+                a.feature
+            )));
+        }
+        if a.choose == Some(0) {
+            return Err(Failure("choose counts from 1".into()));
+        }
         let (p, note) = self.load(&a.path)?;
         let range = bars(self.doc(&p).score(), &a.bars)?;
         if self.provider.is_none() {
@@ -1120,9 +1142,28 @@ impl Playford {
         self.ai_left = Some(left.saturating_sub(spent));
         let (outcome, usage) = run?;
         let mut text = report::safe_lines(&outcome.text);
+        let mut note = note;
         if let Some(tx) = &outcome.transaction {
             text += "\n";
-            text += &self.change(&p, note, tx, !a.apply, fail, |_| Vec::new())?;
+            text += &self.change(&p, note.take(), tx, !a.apply, fail, |_| Vec::new())?;
+        }
+        let alts = &outcome.alternatives;
+        if let Some(n) = a.choose.filter(|_| !alts.is_empty()) {
+            let alt = alts.get(n - 1).ok_or_else(|| {
+                Failure(format!("choose is {n}, but there are only {}", alts.len()))
+            })?;
+            text += "\n";
+            text += &self.change(&p, note.take(), &alt.transaction, !a.apply, fail, |_| {
+                Vec::new()
+            })?;
+        } else if !alts.is_empty() {
+            for (i, alt) in alts.iter().enumerate() {
+                text += &format!("\n{}. {}\n", i + 1, report::safe(&alt.title));
+                text += &self.change(&p, note.take(), &alt.transaction, true, fail, |_| {
+                    Vec::new()
+                })?;
+            }
+            text += "\nAccept one of these previews and reject the others.";
         }
         Ok(format!("{}\n{usage}", text.trim_end()))
     }

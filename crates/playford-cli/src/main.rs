@@ -260,7 +260,7 @@ enum Cmd {
     },
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 struct Output {
     /// Save to this file instead of changing the original.
     #[arg(short, long)]

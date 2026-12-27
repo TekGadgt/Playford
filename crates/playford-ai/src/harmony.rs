@@ -482,6 +482,7 @@ impl Feature for AnalyzeHarmony {
                 "additionalProperties": false,
             }),
             changes_score: true,
+            alternatives: false,
         }
     }
 
@@ -530,6 +531,7 @@ impl Feature for AnalyzeHarmony {
         Ok(Outcome {
             text: report(&answer, Some(&engine)),
             transaction: Some(tx),
+            ..Default::default()
         })
     }
 }

@@ -1,12 +1,13 @@
-//! Voicings the model writes itself (DESIGN §7.2, realization "checked by the
-//! deterministic voice-leading rules"): the model answers with PTF music lines for
-//! the staves being written, and Playford turns them into notes, keeping them to
-//! those staves and bars.
+//! Music the model writes itself: voicings (DESIGN §7.2, realization "checked by the
+//! deterministic voice-leading rules") and suggested bars (§7.4). The model answers
+//! with PTF music lines for the staves being written, and Playford turns them into
+//! notes, keeping them to those staves and bars.
 //!
-//! The staves are cleared first, so a staff or voice the model leaves out rests, and
-//! then the model's lines are applied as a chunk. Its lines carry no IDs: they are new
-//! music. Everything else the chunk needs (part lines with their IDs, global lines) is
-//! written by Playford around them, so the model writes only music.
+//! Over bars that exist, the staves are cleared first, so a staff or voice the model
+//! leaves out rests, and then the model's lines are applied as a chunk; new bars are
+//! added by the chunk itself. The lines carry no IDs: they are new music. Everything
+//! else the chunk needs (part lines with their IDs, global lines) is written by
+//! Playford around them, so the model writes only music.
 
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -28,49 +29,66 @@ pub(crate) struct Sheet {
     header: String,
     header_lines: usize,
     pub aliases: Vec<Alias>,
-    /// A chunk that clears every voice of the staves being written.
-    clear: String,
+    /// Over bars that exist, a chunk that clears every voice of the staves being
+    /// written; `None` when the bars are new.
+    clear: Option<String>,
+    /// How many bars the music adds.
+    added: usize,
+    /// The bars written, as numbered once the music is in.
     first: i64,
     last: i64,
 }
 
-impl Sheet {
-    pub(crate) fn new(score: &Score, parts: &[PartId], range: &Range<usize>) -> Sheet {
-        let text = ptf::write(
-            score,
-            &WriteOptions {
-                ids: IdMode::Edit,
-                parts: Some(parts.to_vec()),
-                measures: Some(range.clone()),
-                ..WriteOptions::default()
-            },
-        );
-        let mut header = String::new();
-        let mut aliases = Vec::new();
-        for line in text.lines() {
-            let word = line.split_whitespace().next().unwrap_or("");
-            if !matches!(word, "ptf" | "part" | "global") {
-                continue;
-            }
-            header.push_str(line);
-            header.push('\n');
-            if word == "part" {
-                let mut w = line.split_whitespace();
-                let alias = w.nth(1).unwrap_or("").to_string();
-                let name = line.split('"').nth(1).unwrap_or("").to_string();
-                if let Some(p) = score
-                    .parts()
-                    .find(|p| p.name == name && parts.contains(&p.id))
-                {
-                    aliases.push(Alias {
-                        alias,
-                        part: p.id,
-                        name,
-                        staves: p.staves.len(),
-                    });
-                }
+/// The `ptf` and `part` lines (and with `global`, the global lines) of the parts in
+/// some bars, with IDs, and the parts' aliases.
+fn header_of(
+    score: &Score,
+    parts: &[PartId],
+    range: &Range<usize>,
+    global: bool,
+) -> (String, Vec<Alias>) {
+    let text = ptf::write(
+        score,
+        &WriteOptions {
+            ids: IdMode::Edit,
+            parts: Some(parts.to_vec()),
+            measures: Some(range.clone()),
+            ..WriteOptions::default()
+        },
+    );
+    let mut header = String::new();
+    let mut aliases = Vec::new();
+    for line in text.lines() {
+        let word = line.split_whitespace().next().unwrap_or("");
+        if !(matches!(word, "ptf" | "part") || (global && word == "global")) {
+            continue;
+        }
+        header.push_str(line);
+        header.push('\n');
+        if word == "part" {
+            let mut w = line.split_whitespace();
+            let alias = w.nth(1).unwrap_or("").to_string();
+            let name = line.split('"').nth(1).unwrap_or("").to_string();
+            if let Some(p) = score
+                .parts()
+                .find(|p| p.name == name && parts.contains(&p.id))
+            {
+                aliases.push(Alias {
+                    alias,
+                    part: p.id,
+                    name,
+                    staves: p.staves.len(),
+                });
             }
         }
+    }
+    (header, aliases)
+}
+
+impl Sheet {
+    /// For writing the parts' music over bars that exist.
+    pub(crate) fn new(score: &Score, parts: &[PartId], range: &Range<usize>) -> Sheet {
+        let (header, aliases) = header_of(score, parts, range, true);
         let (first, last) = (
             score.measure_number(range.start),
             score.measure_number(range.end - 1),
@@ -98,7 +116,32 @@ impl Sheet {
             header_lines: header.lines().count(),
             header,
             aliases,
-            clear,
+            clear: Some(clear),
+            added: 0,
+            first,
+            last,
+        }
+    }
+
+    /// For writing `count` new bars after the bar at index `after`, which the music
+    /// adds; the other parts rest in them.
+    pub(crate) fn adding(score: &Score, parts: &[PartId], after: usize, count: usize) -> Sheet {
+        let (mut header, aliases) = header_of(score, parts, &(after..after + 1), false);
+        let first = score.measure_number(after) + 1;
+        let last = first + count as i64 - 1;
+        // Past the end, bars simply follow on; before other bars they are new.
+        let cell = if after + 1 == score.measure_count() {
+            " |"
+        } else {
+            " new |"
+        };
+        let _ = writeln!(header, "global {first}-{last}: |{}", cell.repeat(count));
+        Sheet {
+            header_lines: header.lines().count(),
+            header,
+            aliases,
+            clear: None,
+            added: count,
             first,
             last,
         }
@@ -156,31 +199,49 @@ impl Sheet {
                 .collect::<Vec<_>>()
                 .join("; ")
         };
-        let clear = ptf::chunk(score, &self.clear)
-            .map_err(|e| format!("Playford could not clear the staves: {}", fail(e)))?;
         let mut scratch = Document::scratch(score, 0);
-        scratch
-            .apply(&clear.transaction)
-            .map_err(|e| format!("Playford could not clear the staves: {}", e.message))?;
+        let mut commands = Vec::new();
+        if let Some(clear) = &self.clear {
+            let clear = ptf::chunk(score, clear)
+                .map_err(|e| format!("Playford could not clear the staves: {}", fail(e)))?;
+            scratch
+                .apply(&clear.transaction)
+                .map_err(|e| format!("Playford could not clear the staves: {}", e.message))?;
+            commands = clear.transaction.commands;
+        }
         let text = format!("{}{lines}", self.header);
         let written = ptf::chunk(scratch.score(), &text).map_err(fail)?;
         scratch
             .apply(&written.transaction)
             .map_err(|e| format!("the music does not fit the score: {}", e.message))?;
-        if scratch.score().measure_count() != score.measure_count() {
+        if scratch.score().measure_count() != score.measure_count() + self.added {
             return Err(format!(
                 "the music adds bars; write only bars {} to {}",
                 self.first, self.last
             ));
         }
         // Whatever the lines said, nothing outside these staves and bars may change.
-        if self.outside(scratch.score()) != self.outside(score) {
+        let changed = if self.added == 0 {
+            self.outside(scratch.score()) != self.outside(score)
+        } else {
+            // New bars: without them, the score must be as it was.
+            let mut without = Document::scratch(scratch.score(), 0);
+            without
+                .apply(&Transaction::single(
+                    playford_core::Command::RemoveMeasures {
+                        from: playford_core::MeasureRef::Number { number: self.first },
+                        count: self.added as u32,
+                    },
+                ))
+                .map_err(|e| format!("the music does not fit the score: {}", e.message))?;
+            everything(without.score()) != everything(score)
+        };
+        if changed {
             return Err(format!(
-                "the music changes something outside the parts being voiced or outside bars {} to {}; write only those",
+                "the music changes something outside the parts being written or outside bars {} to {}; write only those",
                 self.first, self.last
             ));
         }
-        let mut commands = clear.transaction.commands;
         commands.extend(written.transaction.commands);
         Ok(Transaction {
             label: "Write the voicing".into(),
@@ -226,6 +287,37 @@ impl Sheet {
             write(written, end..count),
         ]
         .join("\n")
+    }
+
+    /// The parts in words for a prompt: "`pno` is Piano (2 staves, comfortable range
+    /// A0–C8 sounding)", joined with semicolons.
+    pub(crate) fn part_words(&self, score: &Score) -> String {
+        self.aliases
+            .iter()
+            .map(|a| {
+                let range = playford_theory::instrument::of(score, a.part)
+                    .map(|r| {
+                        format!(
+                            ", comfortable range {}–{} sounding",
+                            midi_name(r.comfortable.0),
+                            midi_name(r.comfortable.1)
+                        )
+                    })
+                    .unwrap_or_default();
+                let staves = if a.staves == 1 {
+                    "one staff".to_string()
+                } else {
+                    format!("{} staves", a.staves)
+                };
+                format!("`{}` is {} ({staves}{range})", a.alias, a.name)
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    /// The bars written, as numbered once the music is in.
+    pub(crate) fn bars(&self) -> (i64, i64) {
+        (self.first, self.last)
     }
 
     /// What is wrong with a music line's head, if anything: it must name a part being
@@ -300,6 +392,33 @@ impl Sheet {
         }
         text
     }
+}
+
+/// A MIDI key as a pitch name: 60 is C4.
+fn midi_name(m: i32) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
+    ];
+    format!(
+        "{}{}",
+        NAMES[m.rem_euclid(12) as usize],
+        m.div_euclid(12) - 1
+    )
+}
+
+/// The whole score with every ID, but for the ID counter.
+fn everything(score: &Score) -> String {
+    ptf::write(
+        score,
+        &WriteOptions {
+            ids: IdMode::Full,
+            ..WriteOptions::default()
+        },
+    )
+    .lines()
+    .filter(|l| !l.starts_with("next-id"))
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 #[cfg(test)]

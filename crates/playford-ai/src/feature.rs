@@ -21,6 +21,9 @@ pub struct FeatureInfo {
     pub args_schema: Value,
     /// Whether it proposes a change to the score (otherwise it only answers).
     pub changes_score: bool,
+    /// Whether it offers several changes to choose from (`Outcome::alternatives`)
+    /// rather than one.
+    pub alternatives: bool,
 }
 
 /// What a feature gets to work with.
@@ -39,6 +42,18 @@ pub struct Outcome {
     /// A proposed change, to preview or apply.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transaction: Option<Transaction>,
+    /// Changes to choose from, when the feature offers several (each one previewed;
+    /// the musician accepts one or none).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<Alternative>,
+}
+
+/// One of several changes on offer.
+#[derive(Clone, Debug, Serialize)]
+pub struct Alternative {
+    /// A few words: "Rising sequence".
+    pub title: String,
+    pub transaction: Transaction,
 }
 
 pub trait Feature {
@@ -70,6 +85,7 @@ pub fn registry() -> Vec<Box<dyn Feature>> {
         Box::new(Ask),
         Box::new(crate::harmony::AnalyzeHarmony),
         Box::new(crate::harmonize::Harmonize),
+        Box::new(crate::suggest::Suggest),
     ]
 }
 
@@ -145,6 +161,7 @@ impl Feature for Ask {
                 "additionalProperties": false,
             }),
             changes_score: false,
+            alternatives: false,
         }
     }
 
@@ -167,7 +184,7 @@ impl Feature for Ask {
         r.max_tokens = 8000;
         Ok(Outcome {
             text: cx.session.text(&r)?,
-            transaction: None,
+            ..Default::default()
         })
     }
 }

@@ -21,6 +21,7 @@ pub mod openai;
 pub mod pipeline;
 pub mod provider;
 pub mod settings;
+pub mod suggest;
 mod written;
 
 pub use config::{Kind, ProviderConfig};

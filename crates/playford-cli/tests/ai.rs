@@ -502,3 +502,123 @@ fn a_melody_is_harmonized_into_a_preview_with_voiced_notes() {
     assert!(saved.contains("harmony 1-2"), "{saved}");
     assert!(!saved.contains("pno.2 1-2: | R | R |"), "{saved}");
 }
+
+/// A duo, and a cassette with two suggestions for a third bar.
+fn duo_suggestions(d: &Path) -> PathBuf {
+    std::fs::write(
+        d.join("duo.ptf"),
+        "ptf 1\npart vln \"Violin\"\npart vc \"Cello\" clefs bass\n\
+         global 1-2: | time 4/4 key C major | |\n\
+         vln 1-2: | E5:2 D5:2 | C5:1 |\nvc 1-2: | C3:2 G2:2 | C3:1 |\n",
+    )
+    .unwrap();
+    let answer = json!({"alternatives": [
+        {"title": "Up", "description": "It climbs.", "music": "violin 3: | E5:2 F5:2 |\ncello 3: | C3:2 D3:2 |"},
+        {"title": "Down", "description": "It falls.", "music": "violin 3: | B4:2 A4:2 |\ncello 3: | G2:2 F2:2 |"},
+    ]})
+    .to_string();
+    cassette(d, &[&answer])
+}
+
+#[test]
+fn suggestions_are_shown_kept_and_chosen() {
+    let d = dir();
+    let c = duo_suggestions(&d.0);
+    let replay = c.to_str().unwrap();
+    let base = [
+        "ai",
+        "run",
+        "suggest",
+        "duo.ptf",
+        "-a",
+        "count=1",
+        "-a",
+        "alternatives=2",
+        "--replay",
+        replay,
+    ];
+    let before = std::fs::read_to_string(d.0.join("duo.ptf")).unwrap();
+    let (out, err) = ok(&d.0, &base);
+    assert!(
+        out.contains("1. Up: It climbs.") && out.contains("2. Down"),
+        "{out}"
+    );
+    assert!(out.contains("added bar 3"), "{out}");
+    assert!(out.contains("added F5"), "{out}");
+    assert!(err.contains("Nothing was saved"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(d.0.join("duo.ptf")).unwrap(),
+        before
+    );
+
+    // --apply needs --choose, and says so before anything is spent.
+    let o = run(&d.0, &[&base[..], &["--apply"]].concat());
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--choose N"));
+
+    // Kept, each in its own file, and applied later.
+    ok(&d.0, &[&base[..], &["--proposal", "idea.json"]].concat());
+    assert!(d.0.join("idea-1.json").exists() && d.0.join("idea-2.json").exists());
+    ok(&d.0, &["run", "duo.ptf", "idea-2.json"]);
+    let (saved, _) = ok(&d.0, &["show", "duo.ptf"]);
+    assert!(saved.contains("| C5:1 | B4:2 A4:2 |"), "{saved}");
+
+    // Or chosen and applied at once.
+    std::fs::write(d.0.join("duo.ptf"), &before).unwrap();
+    ok(&d.0, &[&base[..], &["--apply", "--choose", "1"]].concat());
+    let (saved, _) = ok(&d.0, &["show", "duo.ptf"]);
+    assert!(saved.contains("| C5:1 | E5:2 F5:2 |"), "{saved}");
+    std::fs::write(d.0.join("duo.ptf"), &before).unwrap();
+    let o = run(&d.0, &[&base[..], &["--choose", "3"]].concat());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("only 2"));
+}
+
+#[test]
+fn mcp_opens_each_suggestion_as_a_preview() {
+    let d = dir();
+    let c = duo_suggestions(&d.0);
+    let mut child = command(&d.0)
+        .args(["mcp", "--root", ".", "--allow-ai"])
+        .env("PLAYFORD_REPLAY", &c)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |id: u64, method: &str, params: Value| -> Value {
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(input, "{msg}").unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    ask(
+        1,
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "test", "version": "0"}}),
+    );
+    let args = json!({"count": 1, "alternatives": 2});
+    let r = ask(
+        2,
+        "tools/call",
+        json!({"name": "ai_run", "arguments": {"path": "duo.ptf", "feature": "suggest", "args": args, "apply": true}}),
+    );
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let r = ask(
+        3,
+        "tools/call",
+        json!({"name": "ai_run", "arguments": {"path": "duo.ptf", "feature": "suggest", "args": args}}),
+    );
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    assert!(
+        text.contains("preview 1:") && text.contains("preview 2:"),
+        "{text}"
+    );
+    assert!(text.contains("reject the others"), "{text}");
+    drop(input);
+    child.wait().unwrap();
+}

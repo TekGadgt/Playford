@@ -92,9 +92,14 @@ pub enum AiCmd {
         #[arg(long, conflicts_with = "dry_run")]
         apply: bool,
         /// Write the proposed change to this file, as a transaction that
-        /// `playford run` can apply later.
+        /// `playford run` can apply later. A feature that offers several writes each
+        /// to its own file, numbered (FILE-1.json, FILE-2.json), unless --choose.
         #[arg(long, value_name = "FILE")]
         proposal: Option<String>,
+        /// For a feature that offers several changes (suggest): the one to apply or
+        /// keep, counting from 1.
+        #[arg(long, value_name = "N")]
+        choose: Option<usize>,
         #[command(flatten)]
         provider: ProviderFlags,
         #[command(flatten)]
@@ -111,6 +116,22 @@ pub enum AiCmd {
     /// Which keys are found and where, the provider and model used by default, and
     /// where the logs are.
     Status,
+}
+
+/// `FILE` numbered: "out.json" and 2 give "out-2.json".
+fn numbered(file: &str, n: usize) -> String {
+    let p = std::path::Path::new(file);
+    match (p.file_stem(), p.extension()) {
+        (Some(stem), Some(ext)) => p
+            .with_file_name(format!(
+                "{}-{n}.{}",
+                stem.to_string_lossy(),
+                ext.to_string_lossy()
+            ))
+            .to_string_lossy()
+            .into_owned(),
+        _ => format!("{file}-{n}"),
+    }
 }
 
 pub fn run(cmd: AiCmd) -> Result<(), Failure> {
@@ -163,10 +184,28 @@ pub fn run(cmd: AiCmd) -> Result<(), Failure> {
             bars,
             apply,
             proposal,
+            choose,
             provider,
             out,
         } => {
             // Before anything is spent.
+            let several = playford_ai::feature::find(&feature)
+                .map_err(ai)?
+                .info()
+                .alternatives;
+            if several && apply && choose.is_none() {
+                return Err(Failure(format!(
+                    "{feature} offers several changes: say which to apply with --choose N, or keep them all with --proposal and apply one later with `playford run`"
+                )));
+            }
+            if !several && choose.is_some() {
+                return Err(Failure(format!(
+                    "{feature} offers one change, so there is nothing to --choose"
+                )));
+            }
+            if choose == Some(0) {
+                return Err(Failure("--choose counts from 1".into()));
+            }
             if apply {
                 crate::check_output(&path, &out)?;
             }
@@ -193,7 +232,64 @@ pub fn run(cmd: AiCmd) -> Result<(), Failure> {
                 println!("{}", report::safe_lines(&outcome.text));
             }
             eprintln!("{usage}");
-            let Some(tx) = outcome.transaction else {
+            let tx = if outcome.alternatives.is_empty() {
+                outcome.transaction
+            } else {
+                let alts = &outcome.alternatives;
+                if let Some(n) = choose
+                    && n > alts.len()
+                {
+                    return Err(Failure(format!(
+                        "--choose {n}, but there {} only {}",
+                        if alts.len() == 1 { "is" } else { "are" },
+                        alts.len()
+                    )));
+                }
+                let chosen = choose.map(|n| alts[n - 1].transaction.clone());
+                if let (Some(file), None) = (&proposal, &chosen) {
+                    for (i, alt) in alts.iter().enumerate() {
+                        let name = numbered(file, i + 1);
+                        let text =
+                            serde_json::to_string_pretty(&alt.transaction).expect("serializes");
+                        files::write_text(&name, &(text + "\n"))?;
+                        eprintln!("wrote suggestion {} to {name}", i + 1);
+                    }
+                }
+                if !apply && !out.json {
+                    for (i, alt) in alts.iter().enumerate() {
+                        if choose.is_some_and(|n| n != i + 1) {
+                            continue;
+                        }
+                        println!("\n{}. {}", i + 1, report::safe(&alt.title));
+                        let mut d = doc.clone();
+                        d.apply(&alt.transaction).map_err(|e| {
+                            Failure(format!(
+                                "the proposed change does not apply: {}",
+                                report::command_error(&e)
+                            ))
+                        })?;
+                        let show = Output {
+                            dry_run: true,
+                            json: false,
+                            ..out.clone()
+                        };
+                        finish(&path, score, &d, &show)?;
+                    }
+                }
+                if chosen.is_none() || !apply {
+                    if let (Some(file), Some(tx)) = (&proposal, &chosen) {
+                        let text = serde_json::to_string_pretty(tx).expect("serializes");
+                        files::write_text(file, &(text + "\n"))?;
+                        eprintln!("wrote the proposed change to {file}");
+                    }
+                    eprintln!(
+                        "Nothing was saved: run again with --apply --choose N, or keep them with --proposal and apply one with `playford run`."
+                    );
+                    return Ok(());
+                }
+                chosen
+            };
+            let Some(tx) = tx else {
                 return Ok(());
             };
             if let Some(file) = &proposal {
