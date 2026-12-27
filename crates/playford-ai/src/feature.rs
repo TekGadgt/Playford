@@ -46,6 +46,9 @@ pub struct Outcome {
     /// the musician accepts one or none).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<Alternative>,
+    /// Anything else the feature gives back as data, such as compose's plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 /// One of several changes on offer.
@@ -86,6 +89,7 @@ pub fn registry() -> Vec<Box<dyn Feature>> {
         Box::new(crate::harmony::AnalyzeHarmony),
         Box::new(crate::harmonize::Harmonize),
         Box::new(crate::suggest::Suggest),
+        Box::new(crate::compose::Compose),
     ]
 }
 

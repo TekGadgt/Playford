@@ -7,9 +7,10 @@
 //!   [`settings`]: environment variables and the settings file.
 //! - [`pipeline`]: budgeted, logged calls with validate-and-repair; [`log`]: the log.
 //! - [`feature`]: the feature registry, its shared context and `ask`; [`harmony`]:
-//!   harmonic analysis.
+//!   harmonic analysis; [`harmonize`], [`suggest`] and [`compose`]: generation.
 
 pub mod anthropic;
+pub mod compose;
 pub mod config;
 pub mod feature;
 pub mod harmonize;

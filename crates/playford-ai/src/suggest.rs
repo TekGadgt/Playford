@@ -378,8 +378,8 @@ style does.",
         }
         Ok(Outcome {
             text,
-            transaction: None,
             alternatives,
+            ..Default::default()
         })
     }
 }

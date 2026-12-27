@@ -111,12 +111,40 @@ fn plain_words(what: &str, text: &str, ok: impl Fn(char) -> bool) -> Result<(), 
 /// Refuses a change from an AI feature that does more than rewrite chords and notes
 /// in the bars it was given. The features build their own commands, but where they
 /// land comes from the model's answer, and over MCP a change may be applied unseen.
+/// A score with no parts holds no music to lose, so a new piece (compose) may build
+/// it: bars, parts, signatures, tempo, title and check groups.
 fn within(
     score: &Score,
     tx: &playford_core::Transaction,
     range: &Range<usize>,
 ) -> Result<(), String> {
     use playford_core::{Command, MeasureRef};
+    if score.parts().next().is_none() {
+        return match tx.commands.iter().find(|c| {
+            !matches!(
+                c,
+                Command::RemoveMeasures { .. }
+                    | Command::InsertMeasures { .. }
+                    | Command::AddPart { .. }
+                    | Command::SetTimeSignature { .. }
+                    | Command::SetKeySignature { .. }
+                    | Command::SetTempo { .. }
+                    | Command::SetMeasureKind { .. }
+                    | Command::SetMetadata { .. }
+                    | Command::SetCheckGroups { .. }
+                    | Command::ReplaceBars { .. }
+                    | Command::ReplaceClefs { .. }
+                    | Command::ReplaceSlurs { .. }
+                    | Command::ReplaceHarmony { .. }
+            )
+        }) {
+            Some(c) => Err(format!(
+                "the change includes a {} command, which AI features may not make",
+                c.name()
+            )),
+            None => Ok(()),
+        };
+    }
     let index = |m: &MeasureRef| match m {
         MeasureRef::Id { id } => score.measure_index(*id),
         MeasureRef::Number { number } => score.measure_index_for_number(*number),
@@ -529,5 +557,23 @@ mod guard {
         )
         .unwrap_err();
         assert!(err.contains("remove_measures"), "{err}");
+
+        // A score with no parts may be built (compose), but nothing else.
+        let empty = playford_io::ptf::load("ptf 1\nglobal 1-4: | time 4/4 | | | |\n").unwrap();
+        let s = empty.score();
+        let remove = Command::RemoveMeasures {
+            from: MeasureRef::Number { number: 1 },
+            count: 4,
+        };
+        assert!(within(s, &tx(remove), &(0..4)).is_ok());
+        let err = within(
+            s,
+            &tx(Command::RemovePart {
+                part: playford_core::PartRef::Name { name: "x".into() },
+            }),
+            &(0..4),
+        )
+        .unwrap_err();
+        assert!(err.contains("remove_part"), "{err}");
     }
 }

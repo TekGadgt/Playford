@@ -1,0 +1,1269 @@
+//! Part and full-score generation (DESIGN §7.3), at the full-score scope: a new piece
+//! from a musician's request, in two steps.
+//!
+//! 1. **Plan.** The model turns the request into a score plan: the parts and their
+//!    instruments, the meter, key and tempo, and the sections in order, each with its
+//!    length, character and harmonic outline. Playford checks it by building it: the
+//!    parts, signatures and bars become a skeleton score, and the outline becomes
+//!    harmony spans on it. The plan can stop there (`stage: "plan"`), to be read,
+//!    edited and passed back (`plan`).
+//! 2. **Write.** The model writes the music a section at a time, all parts together,
+//!    as PTF music lines (`written`), seeing the plan and the music so far. Each
+//!    section must add up, stay in its bars and parts, and keep to the instruments'
+//!    ranges; a planned chord whose essential tones do not sound goes back once. What
+//!    the voice-leading checks find is reported, not sent back.
+//!
+//! The result is one change: the bars of the empty score removed, then one chunk that
+//! adds the parts, bars and signatures and holds every section's music, then the
+//! planned harmony. New parts and bars are named in it by name and number, since their
+//! IDs are only known when it runs.
+
+use std::cell::Cell;
+use std::fmt::Write as _;
+use std::ops::Range;
+use std::str::FromStr;
+
+use playford_core::{
+    Cadence, Command, Document, HarmonicFunction, KeyName, MeasureRef, PartId, Score, Transaction,
+    instrument,
+};
+use playford_io::ptf::{self, IdMode, WriteOptions};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::feature::{Context, Feature, FeatureInfo, Outcome, PREAMBLE, score_context};
+use crate::harmony::{self, SpanAnswer, answer_format, build_with};
+use crate::provider::{AiError, Effort, Message, Request};
+use crate::written::Sheet;
+
+/// Most bars a piece has.
+pub const MAX_BARS: i64 = 128;
+/// Most bars a section has: each is written in one answer, which must add up.
+pub const MAX_SECTION: i64 = 32;
+/// Most parts a piece has.
+pub const MAX_PARTS: usize = 24;
+/// Bars of the music so far shown with each section.
+const BEFORE: usize = 16;
+
+/// A score plan.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plan {
+    pub title: String,
+    pub summary: String,
+    pub parts: Vec<PlanPart>,
+    /// Which parts the voice-leading checks compare together, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Vec<String>>,
+    pub time: String,
+    pub key: String,
+    pub tempo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo_text: Option<String>,
+    pub sections: Vec<Section>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanPart {
+    pub name: String,
+    pub instrument: String,
+    pub role: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    pub name: String,
+    pub bars: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo_text: Option<String>,
+    pub character: String,
+    pub chords: Vec<PlanChord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanChord {
+    /// Counted from 1 within the section.
+    pub bar: i64,
+    pub beat: String,
+    pub symbol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roman: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<HarmonicFunction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cadence: Option<Cadence>,
+}
+
+fn plan_schema() -> Value {
+    let text = |d: &str| json!({"type": "string", "description": d});
+    let chord = json!({
+        "type": "object",
+        "properties": {
+            "bar": {"type": "integer", "description": "Bar within the section, counting from 1."},
+            "beat": text("Where it starts in the bar, counting beats from 1: \"1\", \"3\", \"2 1/2\"."),
+            "symbol": text("Chord symbol, or \"N.C.\" for no harmony."),
+            "roman": text("Roman numeral in the key: \"V65\", \"ii7\", \"V7/V\"."),
+            "key": text("Only when the numeral is in another key than the section's (a tonicization)."),
+            "function": {"type": "string", "enum": ["tonic", "predominant", "dominant", "other"]},
+            "cadence": {"type": "string", "enum": ["authentic", "half", "plagal", "deceptive"], "description": "Only on the chord a cadence ends on."}
+        },
+        "required": ["bar", "beat", "symbol"],
+        "additionalProperties": false
+    });
+    let chords = json!({
+        "type": "array",
+        "description": "The section's harmonic outline in time order, the first at bar 1, beat 1; each chord lasts until the next starts, the last to the end of the section.",
+        "items": chord
+    });
+    json!({
+        "type": "object",
+        "properties": {
+            "title": text("The piece's title."),
+            "summary": text("Two to four plain sentences: the form, the character, how the parts share the music. It may be read aloud."),
+            "parts": {
+                "type": "array",
+                "description": "The parts in score order, top to bottom.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": text("The part's name, unique: \"Violin I\", \"Piano\"."),
+                        "instrument": text("An instrument ID from Playford's table: \"violin\", \"clarinet-bb\"."),
+                        "role": text("What it does in the piece, in a few words: \"melody\", \"bass line and harmony\"."),
+                    },
+                    "required": ["name", "instrument", "role"],
+                    "additionalProperties": false
+                }
+            },
+            "groups": {
+                "type": "array",
+                "description": "Optional: which parts the voice-leading checks compare together, by name, when the parts are not one texture (a solo and its accompaniment: [[\"Flute\"], [\"Piano\"]]). Leave out for an ensemble of equal voices.",
+                "items": {"type": "array", "items": {"type": "string"}}
+            },
+            "time": text("The opening time signature: \"3/4\", \"6/8\"."),
+            "key": text("The opening key: \"D major\", \"F# minor\"."),
+            "tempo": text("The opening tempo as a beat's note value, \"=\" and beats a minute: \"4=96\", \"4.=60\", \"2=72\"."),
+            "tempo_text": text("Optional words for the tempo mark: \"Allegro\", \"Gently\"."),
+            "sections": {
+                "type": "array",
+                "description": "The sections in order; together they are the whole piece.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": text("\"A\", \"Intro\", \"B (development)\"."),
+                        "bars": {"type": "integer", "description": "How many bars long."},
+                        "key": text("The section's key, when it changes here: \"A major\". Leave out to keep the key before."),
+                        "time": text("A new time signature from here. Leave out to keep it."),
+                        "tempo": text("A new tempo from here, like the opening one. Leave out to keep it."),
+                        "tempo_text": text("Words for a new tempo mark."),
+                        "character": text("One or two sentences for whoever writes the notes: material, texture, dynamics, which part leads, how it ends."),
+                        "chords": chords,
+                    },
+                    "required": ["name", "bars", "character", "chords"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["title", "summary", "parts", "time", "key", "tempo", "sections"],
+        "additionalProperties": false
+    })
+}
+
+fn section_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "description": {"type": "string", "description": "One or two plain sentences on what the section does; it may be read aloud."},
+            "music": {"type": "string", "description": "PTF music lines for the section's bars, one line per staff and voice used, without IDs."}
+        },
+        "required": ["description", "music"],
+        "additionalProperties": false
+    })
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Written {
+    description: String,
+    music: String,
+}
+
+/// A plan, built: the skeleton score and what the sections are on it.
+struct Laid {
+    /// The commands that empty the score, and the score they leave.
+    empty: Vec<Command>,
+    emptied: Score,
+    /// The emptied score with the plan's parts, bars and signatures in.
+    skeleton: Score,
+    /// Each section's bars, as measure indexes.
+    ranges: Vec<Range<usize>>,
+    /// The outline as harmony spans in score bar numbers, and each section's share.
+    outline: harmony::Answer,
+    shares: Vec<Range<usize>>,
+}
+
+/// Text for a PTF string: no quotes or line breaks.
+fn clean(s: &str) -> String {
+    s.chars()
+        .map(|c| if c == '"' { '\'' } else { c })
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn time_ok(t: &str) -> bool {
+    let Some((a, b)) = t.trim().split_once('/') else {
+        return false;
+    };
+    a.parse::<u32>().is_ok_and(|a| a > 0) && b.parse::<u32>().is_ok_and(|b| b.is_power_of_two())
+}
+
+/// A tempo mark's text for a global cell: "tempo 4=96 \"Allegro\"".
+fn tempo_cell(tempo: &str, words: Option<&str>) -> Result<String, String> {
+    let t: String = tempo.split_whitespace().collect();
+    let Some((beat, rate)) = t.split_once('=') else {
+        return Err(format!(
+            "tempo {tempo:?} is not a beat and a rate, such as \"4=96\""
+        ));
+    };
+    if beat.is_empty()
+        || !beat
+            .trim_end_matches('.')
+            .chars()
+            .all(|c| c.is_ascii_digit())
+    {
+        return Err(format!("tempo {tempo:?}: {beat:?} is not a note value"));
+    }
+    if !rate.parse::<u32>().is_ok_and(|r| (1..=1000).contains(&r)) {
+        return Err(format!(
+            "tempo {tempo:?}: {rate:?} is not a rate from 1 to 1000"
+        ));
+    }
+    let mut cell = format!("tempo {beat}={rate}");
+    if let Some(w) = words.map(clean).filter(|w| !w.is_empty()) {
+        let _ = write!(cell, " \"{w}\"");
+    }
+    Ok(cell)
+}
+
+/// Builds a plan on the score (which has no parts), or says what is wrong with it.
+fn lay_out(score: &Score, plan: &Plan) -> Result<Laid, String> {
+    let mut problems = Vec::new();
+    // The parts.
+    if plan.parts.is_empty() || plan.parts.len() > MAX_PARTS {
+        problems.push(format!("a piece has 1 to {MAX_PARTS} parts"));
+    }
+    let mut found = Vec::new();
+    for (i, p) in plan.parts.iter().enumerate() {
+        let name = clean(&p.name);
+        let at = format!("part {} ({name})", i + 1);
+        if name.is_empty() {
+            problems.push(format!("part {}: give it a name", i + 1));
+        } else if plan.parts[..i]
+            .iter()
+            .any(|o| clean(&o.name).eq_ignore_ascii_case(&name))
+        {
+            problems.push(format!("{at}: another part has that name"));
+        }
+        match instrument::find(&p.instrument) {
+            Some(ins) => found.push(ins),
+            None => problems.push(format!(
+                "{at}: {:?} is not an instrument in Playford's table; use one of its IDs",
+                p.instrument
+            )),
+        }
+    }
+    for g in &plan.groups {
+        for n in g {
+            if !plan
+                .parts
+                .iter()
+                .any(|p| clean(&p.name).eq_ignore_ascii_case(&clean(n)))
+            {
+                problems.push(format!("groups: no part is named {n:?}"));
+            }
+        }
+    }
+    // The signatures.
+    if !time_ok(&plan.time) {
+        problems.push(format!(
+            "time {:?} is not a time signature such as \"3/4\"",
+            plan.time
+        ));
+    }
+    if let Err(e) = KeyName::from_str(&plan.key) {
+        problems.push(format!("key: {e}"));
+    }
+    if let Err(e) = tempo_cell(&plan.tempo, None) {
+        problems.push(e);
+    }
+    // The sections.
+    if plan.sections.is_empty() {
+        problems.push("a piece has at least one section".into());
+    }
+    let total: i64 = plan.sections.iter().map(|s| s.bars.max(0)).sum();
+    if total > MAX_BARS {
+        problems.push(format!(
+            "the sections come to {total} bars; a piece has at most {MAX_BARS}"
+        ));
+    }
+    for (i, s) in plan.sections.iter().enumerate() {
+        let at = format!("section {} ({})", i + 1, s.name.trim());
+        if !(1..=MAX_SECTION).contains(&s.bars) {
+            problems.push(format!(
+                "{at}: a section is 1 to {MAX_SECTION} bars; split a longer one"
+            ));
+        }
+        if let Some(t) = &s.time
+            && !time_ok(t)
+        {
+            problems.push(format!(
+                "{at}: time {t:?} is not a time signature such as \"3/4\""
+            ));
+        }
+        if let Some(Err(e)) = s.key.as_deref().map(KeyName::from_str) {
+            problems.push(format!("{at}: key: {e}"));
+        }
+        if let Some(Err(e)) = s.tempo.as_deref().map(|t| tempo_cell(t, None)) {
+            problems.push(format!("{at}: {e}"));
+        }
+        match s.chords.first() {
+            None => problems.push(format!("{at}: give it at least one chord")),
+            Some(c) if c.bar != 1 || c.beat.trim() != "1" => {
+                problems.push(format!("{at}: the first chord starts at bar 1, beat 1"))
+            }
+            _ => {}
+        }
+        for (j, c) in s.chords.iter().enumerate() {
+            if !(1..=s.bars).contains(&c.bar) {
+                problems.push(format!(
+                    "{at}, chord {}: bar {} is not in the section's {} bars",
+                    j + 1,
+                    c.bar,
+                    s.bars
+                ));
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("; "));
+    }
+
+    // The skeleton, as a chunk: parts, groups and a global line, and no music.
+    let mut text = String::from("ptf 1\n");
+    if score.metadata().title.is_none() && !clean(&plan.title).is_empty() {
+        let _ = writeln!(text, "title \"{}\"", clean(&plan.title));
+    }
+    for (i, (p, ins)) in plan.parts.iter().zip(&found).enumerate() {
+        let _ = write!(
+            text,
+            "part p{} \"{}\" instrument \"{}\" clefs",
+            i + 1,
+            clean(&p.name),
+            ins.id
+        );
+        for c in ins.clefs {
+            let _ = write!(text, " {}", ptf::clef_name(*c));
+        }
+        let t = ins.transposition;
+        if t.diatonic != 0 || t.chromatic != 0 {
+            let _ = write!(text, " transpose {}/{}", t.diatonic, t.chromatic);
+        }
+        text.push('\n');
+    }
+    if !plan.groups.is_empty() {
+        let alias = |n: &String| {
+            plan.parts
+                .iter()
+                .position(|p| clean(&p.name).eq_ignore_ascii_case(&clean(n)))
+                .map(|i| format!("p{}", i + 1))
+                .expect("checked above")
+        };
+        let groups: Vec<String> = plan
+            .groups
+            .iter()
+            .filter(|g| !g.is_empty())
+            .map(|g| g.iter().map(alias).collect::<Vec<_>>().join(" "))
+            .collect();
+        let _ = writeln!(text, "groups {}", groups.join(" | "));
+    }
+    let mut cells = Vec::new();
+    let (mut time, mut key) = (
+        plan.time.trim().to_string(),
+        KeyName::from_str(&plan.key).expect("checked"),
+    );
+    let tempo = tempo_cell(&plan.tempo, plan.tempo_text.as_deref())?;
+    for (i, s) in plan.sections.iter().enumerate() {
+        let mut cell = Vec::new();
+        let new_time = s.time.as_deref().map(str::trim).filter(|t| *t != time);
+        let new_key = s
+            .key
+            .as_deref()
+            .map(|k| KeyName::from_str(k).expect("checked"))
+            .filter(|k| *k != key);
+        if i == 0 {
+            cell.push(format!("time {time} key {key} {tempo}"));
+        }
+        if let Some(t) = new_time {
+            time = t.to_string();
+            cell.push(format!("time {time}"));
+        }
+        if let Some(k) = new_key {
+            key = k;
+            cell.push(format!("key {key}"));
+        }
+        if let Some(t) = &s.tempo {
+            cell.push(tempo_cell(t, s.tempo_text.as_deref())?);
+        }
+        cells.push(cell.join(" "));
+        cells.extend((1..s.bars).map(|_| String::new()));
+    }
+    let _ = writeln!(
+        text,
+        "global 1-{total}: |{}",
+        cells
+            .iter()
+            .map(|c| if c.is_empty() {
+                " |".to_string()
+            } else {
+                format!(" {c} |")
+            })
+            .collect::<String>()
+    );
+
+    let mut doc = Document::scratch(score, 0);
+    let mut empty = Vec::new();
+    if score.measure_count() > 0 {
+        empty.push(Command::RemoveMeasures {
+            from: MeasureRef::Id {
+                id: score.measure_id_at(0).expect("has bars"),
+            },
+            count: score.measure_count() as u32,
+        });
+        doc.apply(&Transaction {
+            label: "Empty the score".into(),
+            commands: empty.clone(),
+        })
+        .map_err(|e| format!("Playford could not empty the score: {}", e.message))?;
+    }
+    let emptied = doc.score().clone();
+    let chunk = ptf::chunk(&emptied, &text).map_err(|e| {
+        format!(
+            "the plan could not be built: {}",
+            e.iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })?;
+    doc.apply(&chunk.transaction)
+        .map_err(|e| format!("the plan could not be built: {}", e.message))?;
+    let skeleton = doc.score().clone();
+
+    // The outline, on the skeleton.
+    let mut ranges = Vec::new();
+    let mut shares = Vec::new();
+    let mut spans = Vec::new();
+    let mut key = KeyName::from_str(&plan.key).expect("checked");
+    let mut start = 0usize;
+    for s in &plan.sections {
+        if let Some(k) = s.key.as_deref() {
+            key = KeyName::from_str(k).expect("checked");
+        }
+        let first = spans.len();
+        for c in &s.chords {
+            spans.push(SpanAnswer {
+                bar: skeleton.measure_number(start) + c.bar - 1,
+                beat: c.beat.trim().to_string(),
+                symbol: c.symbol.trim().to_string(),
+                roman: c.roman.clone(),
+                key: c
+                    .key
+                    .clone()
+                    .filter(|k| !k.trim().is_empty())
+                    .unwrap_or_else(|| key.to_string()),
+                function: c.function,
+                cadence: c.cadence,
+                confidence: None,
+                rationale: String::new(),
+                implied: false,
+                dissonance: false,
+            });
+        }
+        shares.push(first..spans.len());
+        ranges.push(start..start + s.bars as usize);
+        start += s.bars as usize;
+    }
+    let outline = harmony::Answer {
+        summary: plan.summary.clone(),
+        spans,
+    };
+    build_with(
+        &skeleton,
+        0..skeleton.measure_count(),
+        &outline,
+        "Planned harmony",
+        |_, _, _, _| Ok(Vec::new()),
+    )
+    .map_err(|e| {
+        // Say where in the plan, not where in the score.
+        let mut said = e;
+        for (i, share) in shares.iter().enumerate() {
+            for (j, k) in share.clone().enumerate() {
+                said = said.replace(
+                    &format!("span {} (", k + 1),
+                    &format!("section {} chord {} (", i + 1, j + 1),
+                );
+            }
+        }
+        format!("the harmonic outline: {said}")
+    })?;
+    Ok(Laid {
+        empty,
+        emptied,
+        skeleton,
+        ranges,
+        outline,
+        shares,
+    })
+}
+
+/// Where planned chords' essential tones do not sound, a line each.
+fn harmony_gaps(score: &Score, range: &Range<usize>, spans: &[SpanAnswer]) -> Vec<String> {
+    let analysis = playford_theory::analyze(
+        score,
+        &playford_theory::Options {
+            bars: Some(range.clone()),
+            ..Default::default()
+        },
+    );
+    let mut gaps = Vec::new();
+    let part = harmony::Answer {
+        summary: String::new(),
+        spans: spans.to_vec(),
+    };
+    let _ = build_with(score, range.clone(), &part, "", |s, chord, from, to| {
+        let sounding: Vec<u8> = analysis
+            .slices
+            .iter()
+            .filter(|sl| sl.start < to && sl.start + sl.duration > from)
+            .flat_map(|sl| sl.notes.iter())
+            .map(|n| playford_theory::PitchName::of(n.pitch).pitch_class())
+            .collect();
+        let missing: Vec<String> = chord
+            .tones()
+            .iter()
+            .filter(|(t, required)| *required && !sounding.contains(&t.pitch_class()))
+            .map(|(t, _)| t.to_string())
+            .collect();
+        if !missing.is_empty() {
+            gaps.push(format!(
+                "bar {} beat {}, {}: {} {} not sound",
+                s.bar,
+                s.beat,
+                s.symbol,
+                missing.join(" and "),
+                if missing.len() == 1 { "does" } else { "do" }
+            ));
+        }
+        Ok(Vec::new())
+    });
+    gaps
+}
+
+/// A section written and checked.
+struct Done {
+    score: Score,
+    found: Vec<String>,
+    gaps: Vec<String>,
+}
+
+/// Why a section could not be used, and whether only for planned chords not sounding.
+struct Failed {
+    why: String,
+    gaps_only: bool,
+}
+
+fn check_section(
+    so_far: &Score,
+    sheet: &Sheet,
+    range: &Range<usize>,
+    spans: &[SpanAnswer],
+    w: &Written,
+    strict: bool,
+) -> Result<Done, Failed> {
+    let fail = |why: String| Failed {
+        why,
+        gaps_only: false,
+    };
+    let tx = sheet.music(so_far, &w.music).map_err(fail)?;
+    let mut doc = Document::scratch(so_far, 0);
+    doc.apply(&tx)
+        .map_err(|e| fail(format!("the music does not fit the score: {}", e.message)))?;
+    let s = doc.score();
+    let analysis = playford_theory::analyze(
+        s,
+        &playford_theory::Options {
+            bars: Some(range.clone()),
+            ..Default::default()
+        },
+    );
+    let mut errors = Vec::new();
+    let mut found = Vec::new();
+    for i in &analysis.issues {
+        let line = format!("bar {} beat {}: {}", i.at.bar, i.at.beat, i.message);
+        match i.severity {
+            playford_theory::Severity::Error => errors.push(line),
+            playford_theory::Severity::Warning => found.push(line),
+            _ => {}
+        }
+    }
+    if !errors.is_empty() {
+        return Err(fail(errors.join(" ")));
+    }
+    let gaps = harmony_gaps(s, range, spans);
+    if strict && !gaps.is_empty() {
+        return Err(Failed {
+            why: format!(
+                "the planned chords do not all sound: {}. Write each chord's essential tones somewhere in its span (a melody note counts), or follow the plan more closely",
+                gaps.join("; ")
+            ),
+            gaps_only: true,
+        });
+    }
+    Ok(Done {
+        score: s.clone(),
+        found,
+        gaps,
+    })
+}
+
+/// The plan in words.
+fn plan_words(plan: &Plan) -> String {
+    let mut out = format!("{}\n{}\n\nParts:\n", plan.title.trim(), plan.summary.trim());
+    for p in &plan.parts {
+        let ins = instrument::find(&p.instrument).map_or(p.instrument.as_str(), |i| i.name);
+        let _ = writeln!(out, "  {} ({ins}): {}", p.name.trim(), p.role.trim());
+    }
+    if !plan.groups.is_empty() {
+        let g: Vec<String> = plan.groups.iter().map(|g| g.join(", ")).collect();
+        let _ = writeln!(out, "Checked together: {}", g.join(" | "));
+    }
+    let total: i64 = plan.sections.iter().map(|s| s.bars).sum();
+    let _ = writeln!(
+        out,
+        "\n{}, {}, tempo {}{}; {total} bars.\n\nSections:",
+        plan.time.trim(),
+        plan.key.trim(),
+        plan.tempo.trim(),
+        plan.tempo_text
+            .as_deref()
+            .map(|t| format!(" ({})", t.trim()))
+            .unwrap_or_default()
+    );
+    let mut first = 1;
+    for (i, s) in plan.sections.iter().enumerate() {
+        let mut changes = Vec::new();
+        if let Some(k) = &s.key {
+            changes.push(k.trim().to_string());
+        }
+        if let Some(t) = &s.time {
+            changes.push(t.trim().to_string());
+        }
+        if let Some(t) = &s.tempo {
+            changes.push(format!("tempo {}", t.trim()));
+        }
+        let _ = writeln!(
+            out,
+            "{}. {}, bars {first} to {}{}: {}",
+            i + 1,
+            s.name.trim(),
+            first + s.bars - 1,
+            if changes.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", changes.join(", "))
+            },
+            s.character.trim()
+        );
+        let chords: Vec<String> = s
+            .chords
+            .iter()
+            .map(|c| {
+                let mut w = format!("{}.{} {}", c.bar, c.beat.trim(), c.symbol.trim());
+                if let Some(r) = c.roman.as_deref().filter(|r| !r.trim().is_empty()) {
+                    let _ = write!(w, " ({})", r.trim());
+                }
+                w
+            })
+            .collect();
+        let _ = writeln!(out, "   {}", chords.join(", "));
+        first += s.bars;
+    }
+    out
+}
+
+/// The plan from the `plan` argument: an object, or its JSON as text.
+fn given_plan(v: &Value) -> Result<Option<Plan>, AiError> {
+    let bad = |e: serde_json::Error| AiError::Invalid(format!("plan is not a score plan: {e}"));
+    match v {
+        Value::Null => Ok(None),
+        Value::String(s) if s.trim().is_empty() => Ok(None),
+        Value::String(s) => serde_json::from_str(s).map(Some).map_err(bad),
+        v => serde_json::from_value(v.clone()).map(Some).map_err(bad),
+    }
+}
+
+fn instrument_list() -> String {
+    instrument::INSTRUMENTS
+        .iter()
+        .map(|i| format!("{} ({})", i.id, i.name))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The measure references in a harmony command, by number: new bars' IDs are only
+/// known when the change runs.
+fn by_number(score: &Score, c: &mut Command) {
+    let number = |m: &mut MeasureRef| {
+        if let MeasureRef::Id { id } = m
+            && let Some(i) = score.measure_index(*id)
+        {
+            *m = MeasureRef::Number {
+                number: score.measure_number(i),
+            };
+        }
+    };
+    if let Command::ReplaceHarmony { from, spans, .. } = c {
+        number(from);
+        for s in spans {
+            number(&mut s.from.measure);
+            number(&mut s.to.measure);
+        }
+    }
+}
+
+/// Writes a new piece from a request.
+pub struct Compose;
+
+impl Feature for Compose {
+    fn info(&self) -> FeatureInfo {
+        FeatureInfo {
+            id: "compose",
+            title: "Compose a piece",
+            description: "Writes a new piece from a request, into a score with no parts (`playford new`): first a plan (parts, meter, key, tempo, and sections with their harmony), then the music, a section at a time. With stage=plan it stops at the plan, to be edited and passed back as plan.",
+            args_schema: json!({
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "What to write: \"a 16-bar jig for fiddle and guitar in D\". Needed unless a plan is given."},
+                    "stage": {"type": "string", "enum": ["plan", "music"], "description": "plan: stop at the plan and give it back as data; music (the default): write the music too."},
+                    "plan": {"type": "object", "description": "A plan from stage=plan, edited or not (an object, or its JSON as text): the music is written from it, with no new plan."}
+                },
+                "additionalProperties": false,
+            }),
+            changes_score: true,
+            alternatives: false,
+        }
+    }
+
+    fn run(&self, cx: &Context) -> Result<Outcome, AiError> {
+        let score = cx.score;
+        if score.parts().next().is_some() {
+            return Err(AiError::Invalid(
+                "compose writes a new piece, into a score with no parts; start one with `playford new`".into(),
+            ));
+        }
+        if cx.bars.is_some() {
+            return Err(AiError::Invalid(
+                "compose writes the whole piece; it takes no bars".into(),
+            ));
+        }
+        let stage = match cx.args["stage"].as_str().map(str::trim) {
+            None | Some("") | Some("music") => false,
+            Some("plan") => true,
+            Some(s) => {
+                return Err(AiError::Invalid(format!(
+                    "stage is \"plan\" or \"music\", not {s:?}"
+                )));
+            }
+        };
+        let prompt = cx.args["prompt"]
+            .as_str()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let given = given_plan(&cx.args["plan"])?;
+        if stage && given.is_some() {
+            return Err(AiError::Invalid(
+                "a plan is given, so there is no plan to make; leave out stage, or the plan".into(),
+            ));
+        }
+
+        // The plan.
+        let plan = match given {
+            Some(p) => {
+                lay_out(score, &p).map_err(|e| AiError::Invalid(format!("the plan given: {e}")))?;
+                p
+            }
+            None => {
+                let prompt = prompt
+                    .ok_or_else(|| AiError::Invalid("say what to write, in prompt".into()))?;
+                let system = format!(
+                    "{PREAMBLE}\n\n\
+You are a composer planning a new piece from a musician's request. Plan it as a score plan: \
+the parts, the opening meter, key and tempo, and the form as sections in order, each with its \
+length in bars, its character, and its harmonic outline. Another step writes the notes from the \
+plan a section at a time, so make the plan clear and complete: the character says what each \
+section's material, texture and dynamics are and which part leads, and the outline gives the \
+harmonic rhythm the music will follow, with the cadences that end phrases and sections.\n\n\
+- Choose instruments that suit the request, each by an ID from Playford's table: {}.\n\
+- A piece is at most {MAX_BARS} bars and a section at most {MAX_SECTION}; split longer sections. \
+Keep phrase lengths natural (4 and 8 bars, unless the style says otherwise). Pickup bars are \
+not possible yet; start on a downbeat.\n\
+- Chords are counted within their section: bar 1 is the section's first bar.\n\n\
+{}",
+                    instrument_list(),
+                    answer_format(),
+                );
+                let mut r = Request::new(
+                    system,
+                    vec![Message::user(format!(
+                        "<musician_request>\n{prompt}\n</musician_request>"
+                    ))],
+                );
+                r.effort = Some(Effort::High);
+                r.max_tokens = 16_000;
+                cx.session
+                    .structured(r, plan_schema(), |p: &Plan| lay_out(score, p).map(|_| ()))?
+            }
+        };
+        let laid = lay_out(score, &plan).map_err(AiError::Unusable)?;
+        if stage {
+            return Ok(Outcome {
+                text: format!(
+                    "{}\nThis is the plan only. Pass it back as plan (edited or not) to write the music.",
+                    plan_words(&plan)
+                ),
+                data: Some(serde_json::to_value(&plan).expect("serializes")),
+                ..Default::default()
+            });
+        }
+
+        // The music, a section at a time.
+        let plan_json = serde_json::to_string_pretty(&plan).expect("serializes");
+        let request = prompt.map_or_else(String::new, |p| {
+            format!("\n\n<musician_request>\n{p}\n</musician_request>")
+        });
+        let parts: Vec<PartId> = laid.skeleton.parts().map(|p| p.id).collect();
+        let mut so_far = laid.skeleton.clone();
+        let mut written: Vec<String> = Vec::new();
+        let mut report = String::new();
+        let count = plan.sections.len();
+        for (k, section) in plan.sections.iter().enumerate() {
+            let range = &laid.ranges[k];
+            let spans = &laid.outline.spans[laid.shares[k].clone()];
+            let sheet = Sheet::new(&so_far, &parts, range);
+            let (a, b) = sheet.bars();
+            let heads = sheet
+                .line_heads()
+                .iter()
+                .map(|h| format!("`{h} | ... |`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let system = format!(
+                "{PREAMBLE}\n\n\
+You are a composer writing a new piece from a plan, one section at a time. Write the section \
+you are asked for, in every part, so that it carries out the plan: its character, its texture, \
+and its harmonic outline, whose chords each sound (every essential tone somewhere in the \
+chord's span, in any part). Make it follow on from the music before it, and give each part \
+music its player would enjoy and can play.\n\n\
+Write `music` as PTF music lines without IDs, one line per staff and voice used, starting \
+{heads}. {}. Every bar adds up to its length; a staff or voice you leave out rests. Write a \
+transposing part's pitches as PTF writes them (the part lines say how it transposes). \
+Playford checks the section and sends back what does not fit: bars that do not add up, notes \
+outside a part's range, planned chords that do not sound. It also reports what the \
+common-practice voice-leading checks find, so follow them where the style does.",
+                sheet.part_words(&so_far),
+            );
+            let window = range.start.saturating_sub(BEFORE)..range.end;
+            let chords: Vec<String> = spans
+                .iter()
+                .map(|s| {
+                    let mut w = format!("bar {} beat {}: {}", s.bar, s.beat, s.symbol);
+                    if let Some(r) = &s.roman {
+                        let _ = write!(w, " ({r} in {})", s.key);
+                    }
+                    if let Some(c) = s.cadence {
+                        let _ = write!(
+                            w,
+                            ", {} cadence",
+                            serde_json::to_value(c)
+                                .expect("serializes")
+                                .as_str()
+                                .unwrap_or("")
+                        );
+                    }
+                    w
+                })
+                .collect();
+            let user = format!(
+                "The plan, as JSON:\n{plan_json}{request}\n\n{}\n\nWrite section {} of {count}, \"{}\": bars {a} to {b}. {}\nIts chords, in the score's bar numbers: {}.",
+                score_context(&so_far, Some(window)),
+                k + 1,
+                section.name.trim(),
+                section.character.trim(),
+                chords.join("; "),
+            );
+            let mut r = Request::new(system, vec![Message::user(user)]);
+            r.effort = Some(Effort::High);
+            r.max_tokens = 32_000;
+            let sent = Cell::new(false);
+            let answer: Written = cx.session.structured(r, section_schema(), |w: &Written| {
+                match check_section(&so_far, &sheet, range, spans, w, !sent.get()) {
+                    Ok(_) => Ok(()),
+                    Err(f) => {
+                        if f.gaps_only {
+                            sent.set(true);
+                        }
+                        Err(f.why)
+                    }
+                }
+            })?;
+            let done = check_section(&so_far, &sheet, range, spans, &answer, false)
+                .map_err(|f| AiError::Unusable(f.why))?;
+            let _ = writeln!(
+                report,
+                "\nSection {} ({}), bars {a} to {b}: {}",
+                k + 1,
+                section.name.trim(),
+                answer.description.trim()
+            );
+            if !done.gaps.is_empty() {
+                report.push_str("   Planned chords that do not sound:\n");
+                for g in &done.gaps {
+                    let _ = writeln!(report, "     {g}");
+                }
+            }
+            if done.found.is_empty() {
+                report.push_str("   The voice-leading checks found nothing.\n");
+            } else {
+                report.push_str("   The voice-leading checks found:\n");
+                for f in &done.found {
+                    let _ = writeln!(report, "     {f}");
+                }
+            }
+            written.push(answer.music);
+            so_far = done.score;
+        }
+
+        // One change: the skeleton's own lines, every section's music, the harmony.
+        let skeleton = ptf::write(
+            &laid.skeleton,
+            &WriteOptions {
+                ids: IdMode::None,
+                ..WriteOptions::default()
+            },
+        );
+        let mut text = String::new();
+        for line in skeleton.lines() {
+            let word = line.split_whitespace().next().unwrap_or("");
+            if matches!(
+                word,
+                "ptf" | "title" | "composer" | "part" | "groups" | "global"
+            ) {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        for m in &written {
+            text.push_str(m.trim_end());
+            text.push('\n');
+        }
+        let unusable = |what: &str, e: String| {
+            AiError::Unusable(format!(
+                "Playford could not put the piece together ({what}): {e}"
+            ))
+        };
+        let chunk = ptf::chunk(&laid.emptied, &text).map_err(|e| {
+            unusable(
+                "music",
+                e.iter()
+                    .map(|e| e.to_string())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )
+        })?;
+        let mut harmony = build_with(
+            &so_far,
+            0..so_far.measure_count(),
+            &laid.outline,
+            "Planned harmony",
+            |_, _, _, _| Ok(Vec::new()),
+        )
+        .map_err(|e| unusable("harmony", e))?;
+        for c in &mut harmony.commands {
+            by_number(&so_far, c);
+        }
+        let mut commands = laid.empty.clone();
+        commands.extend(chunk.transaction.commands);
+        commands.extend(harmony.commands.iter().cloned());
+        let tx = Transaction {
+            label: format!("Compose: {}", plan.title.trim()),
+            commands,
+        };
+        // The change must make what was checked, whatever IDs it is given.
+        let shown = |s: &Score| {
+            ptf::write(
+                s,
+                &WriteOptions {
+                    ids: IdMode::None,
+                    ..WriteOptions::default()
+                },
+            )
+        };
+        let mut real = Document::scratch(score, score.max_id() + 1000);
+        real.apply(&tx)
+            .map_err(|e| unusable("applying", e.message))?;
+        let mut checked = Document::scratch(&so_far, 0);
+        checked
+            .apply(&harmony)
+            .map_err(|e| unusable("harmony", e.message))?;
+        if shown(real.score()) != shown(checked.score()) {
+            return Err(unusable(
+                "checking",
+                "the change does not make the music that was checked".into(),
+            ));
+        }
+        Ok(Outcome {
+            text: format!("{}{report}", plan_words(&plan)),
+            transaction: Some(tx),
+            data: Some(serde_json::to_value(&plan).expect("serializes")),
+            ..Default::default()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log::Log;
+    use crate::mock::Scripted;
+    use crate::pipeline::Session;
+
+    /// As `playford new` makes it: four empty bars and no parts.
+    const NEW: &str = "ptf 1\nglobal 1-4: | time 4/4 | | | |\n";
+
+    fn plan() -> Value {
+        json!({
+            "title": "Little Duo",
+            "summary": "Two short phrases, the second in the dominant.",
+            "parts": [
+                {"name": "Violin", "instrument": "violin", "role": "melody"},
+                {"name": "Cello", "instrument": "cello", "role": "bass"}
+            ],
+            "time": "3/4",
+            "key": "D major",
+            "tempo": "4=96",
+            "tempo_text": "Andante",
+            "sections": [
+                {"name": "A", "bars": 2, "character": "A plain opening.",
+                 "chords": [
+                    {"bar": 1, "beat": "1", "symbol": "D", "roman": "I"},
+                    {"bar": 2, "beat": "1", "symbol": "A7", "roman": "V7", "function": "dominant"}
+                 ]},
+                {"name": "B", "bars": 2, "key": "A major", "character": "It settles in A.",
+                 "chords": [
+                    {"bar": 1, "beat": "1", "symbol": "E", "roman": "V"},
+                    {"bar": 2, "beat": "1", "symbol": "A", "roman": "I", "cadence": "authentic"}
+                 ]}
+            ]
+        })
+    }
+
+    fn section(music: &str) -> String {
+        json!({"description": "It goes.", "music": music}).to_string()
+    }
+
+    const A: &str = "violin 1-2: | F#5:2 A5:4 | E5:4 C#5:4 G5:4 |\ncello 1-2: | D3:2. | A2:2. |";
+    const B: &str = "violin 3-4: | G#5:2 B5:4 | C#6:2 A5:4 |\ncello 3-4: | E3:2. | A2:2. |";
+
+    fn run(
+        score_text: &str,
+        args: Value,
+        replies: &[&str],
+    ) -> (Result<Outcome, AiError>, Vec<Request>) {
+        let doc = ptf::load(score_text).unwrap();
+        let p = Scripted::texts(replies);
+        let log = Log::off();
+        let session = Session::new(&p, &log, "compose", None);
+        let cx = Context {
+            score: doc.score(),
+            bars: None,
+            args,
+            session: &session,
+        };
+        (Compose.run(&cx), p.requests())
+    }
+
+    /// The score after the change, made on a document whose IDs start far from the
+    /// ones the checks saw.
+    fn after(score_text: &str, tx: &Transaction) -> String {
+        let doc = ptf::load(score_text).unwrap();
+        let mut d = Document::scratch(doc.score(), 9000);
+        d.apply(tx).unwrap();
+        ptf::write(d.score(), &Default::default())
+    }
+
+    #[test]
+    fn the_schemas_use_only_what_providers_accept() {
+        for s in [plan_schema(), section_schema()] {
+            assert_eq!(crate::pipeline::schema_problems(&s), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn the_plan_stage_gives_the_plan_back_as_data() {
+        let reply = plan().to_string();
+        let (out, requests) = run(
+            NEW,
+            json!({"prompt": "a little duo", "stage": "plan"}),
+            &[&reply],
+        );
+        let out = out.unwrap();
+        assert_eq!(requests.len(), 1);
+        let sent = serde_json::to_string(&requests[0]).unwrap();
+        assert!(sent.contains("clarinet-bb (Clarinet in B"), "{sent}");
+        assert!(sent.contains("a little duo"));
+        assert!(out.transaction.is_none());
+        let back: Plan = serde_json::from_value(out.data.unwrap()).unwrap();
+        assert_eq!(back, serde_json::from_value(plan()).unwrap());
+        assert!(out.text.contains("Violin (Violin): melody"), "{}", out.text);
+        assert!(
+            out.text
+                .contains("2. B, bars 3 to 4 (A major): It settles in A."),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("1.1 D (I), 2.1 A7 (V7)"), "{}", out.text);
+    }
+
+    #[test]
+    fn a_piece_is_planned_and_written_a_section_at_a_time() {
+        let (p, a, b) = (plan().to_string(), section(A), section(B));
+        let (out, requests) = run(NEW, json!({"prompt": "a little duo"}), &[&p, &a, &b]);
+        let out = out.unwrap();
+        assert_eq!(requests.len(), 3);
+        let second = serde_json::to_string(&requests[1]).unwrap();
+        assert!(
+            second.contains("Write section 1 of 2, \\\"A\\\": bars 1 to 2."),
+            "{second}"
+        );
+        assert!(second.contains("`violin 1-2: | ... |`"), "{second}");
+        assert!(
+            second.contains("bar 2 beat 1: A7 (V7 in D major)"),
+            "{second}"
+        );
+        let third = serde_json::to_string(&requests[2]).unwrap();
+        assert!(
+            third.contains("bar 4 beat 1: A (I in A major), authentic cadence"),
+            "{third}"
+        );
+        // The section before is in what the model sees.
+        assert!(third.contains("F#5:2 A5:4"), "{third}");
+        let text = after(NEW, out.transaction.as_ref().unwrap());
+        assert!(text.contains("title \"Little Duo\""), "{text}");
+        assert!(text.contains("instrument \"violin\""), "{text}");
+        assert!(
+            text.contains("| time 3/4 key D major tempo 4=96 \"Andante\" | | key A major | |"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "violin 1-4:  | F#5:2 A5:4 | E5:4 C#5:4 G5:4 | G#5:2 B5:4 | C#6:2 A5:4 |"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("harmony 1-4:"), "{text}");
+        assert!(text.contains("A7=V7"), "{text}");
+        assert!(
+            out.text.contains("Section 2 (B), bars 3 to 4: It goes."),
+            "{}",
+            out.text
+        );
+        assert!(out.data.is_some());
+    }
+
+    #[test]
+    fn plans_and_sections_that_do_not_fit_go_back() {
+        let mut bad = plan();
+        bad["parts"][1]["instrument"] = json!("theremin");
+        bad["sections"][1]["chords"][0]["beat"] = json!("2");
+        bad["sections"][0]["bars"] = json!(40);
+        let (bad, p) = (bad.to_string(), plan().to_string());
+        // A bar that does not add up, then a planned chord that does not sound (sent
+        // back once), then the same again, which is kept and reported.
+        let short = section("violin 1-2: | F#5:2 | E5:2. |\ncello 1-2: | D3:2. | A2:2. |");
+        let thin = section("violin 1-2: | F#5:2 A5:4 | E5:2. |\ncello 1-2: | D3:2. | A2:2. |");
+        let b = section(B);
+        let (out, requests) = run(
+            "ptf 1\n",
+            json!({"prompt": "a little duo"}),
+            &[&bad, &p, &short, &thin, &thin, &b],
+        );
+        let out = out.unwrap();
+        assert_eq!(requests.len(), 6);
+        let back = serde_json::to_string(&requests[1].messages).unwrap();
+        for says in [
+            "\\\"theremin\\\" is not an instrument",
+            "split a longer one",
+            "section 2 (B): the first chord starts at bar 1, beat 1",
+        ] {
+            assert!(back.contains(says), "{says}: {back}");
+        }
+        let back = serde_json::to_string(&requests[3].messages).unwrap();
+        assert!(back.contains("music line 1"), "{back}");
+        let back = serde_json::to_string(&requests[4].messages).unwrap();
+        assert!(
+            back.contains(
+                "the planned chords do not all sound: bar 2 beat 1, A7: C# and G do not sound"
+            ),
+            "{back}"
+        );
+        assert!(
+            out.text
+                .contains("Planned chords that do not sound:\n     bar 2 beat 1, A7"),
+            "{}",
+            out.text
+        );
+    }
+
+    #[test]
+    fn a_plan_given_is_written_without_planning_again() {
+        let (a, b) = (section(A), section(B));
+        let (out, requests) = run(NEW, json!({"plan": plan().to_string()}), &[&a, &b]);
+        assert!(out.is_ok(), "{:?}", out.err());
+        assert_eq!(requests.len(), 2);
+
+        // Mistakes in a given plan are the musician's to fix: nothing is spent.
+        let mut bad = plan();
+        bad["key"] = json!("H major");
+        let (out, requests) = run(NEW, json!({"plan": bad}), &[]);
+        assert!(out.unwrap_err().to_string().contains("the plan given: key"));
+        assert!(requests.is_empty());
+
+        // Only into a score with no parts, and only the plan when asked.
+        let (out, _) = run(
+            "ptf 1\npart vln \"Violin\"\nvln 1: | R |\n",
+            json!({"prompt": "x"}),
+            &[],
+        );
+        assert!(out.unwrap_err().to_string().contains("no parts"));
+        let (out, _) = run(NEW, json!({"plan": plan(), "stage": "plan"}), &[]);
+        assert!(out.unwrap_err().to_string().contains("no plan to make"));
+    }
+}

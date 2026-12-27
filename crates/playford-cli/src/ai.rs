@@ -84,7 +84,8 @@ pub enum AiCmd {
     Run {
         feature: String,
         path: String,
-        /// A feature argument, as name=value. Repeat for more.
+        /// A feature argument, as name=value. Repeat for more. name=@FILE reads the
+        /// value from a file (as JSON, when it holds a JSON object or list).
         #[arg(short = 'a', long = "arg", value_name = "NAME=VALUE")]
         args: Vec<String>,
         /// The feature's arguments as a JSON object (merged with --arg).
@@ -105,6 +106,10 @@ pub enum AiCmd {
         /// keep, counting from 1.
         #[arg(long, value_name = "N")]
         choose: Option<usize>,
+        /// Write what the feature gives back as data (compose's plan) to this file,
+        /// as JSON.
+        #[arg(long, value_name = "FILE")]
+        data: Option<String>,
         #[command(flatten)]
         provider: ProviderFlags,
         #[command(flatten)]
@@ -191,6 +196,7 @@ pub fn run(cmd: AiCmd) -> Result<(), Failure> {
             apply,
             proposal,
             choose,
+            data,
             provider,
             out,
         } => {
@@ -239,6 +245,11 @@ pub fn run(cmd: AiCmd) -> Result<(), Failure> {
                 println!("{}", report::safe_lines(&outcome.text));
             }
             eprintln!("{usage}");
+            if let (Some(file), Some(value)) = (&data, &outcome.data) {
+                let text = serde_json::to_string_pretty(value).expect("serializes");
+                files::write_text(file, &(text + "\n"))?;
+                eprintln!("wrote the data to {file}");
+            }
             let tx = if outcome.alternatives.is_empty() {
                 outcome.transaction
             } else {
@@ -409,7 +420,18 @@ fn feature_args(pairs: &[String], json_text: Option<&str>) -> Result<Value, Fail
         let (k, v) = p
             .split_once('=')
             .ok_or_else(|| Failure(format!("--arg {p:?}: write name=value")))?;
-        map.insert(k.trim().to_string(), Value::String(v.to_string()));
+        // name=@FILE: the file's text, or its JSON when it is JSON (an edited plan).
+        let value = match v.strip_prefix('@') {
+            Some(file) => {
+                let text = files::read_text(file)?;
+                serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .filter(|v| v.is_object() || v.is_array())
+                    .unwrap_or(Value::String(text))
+            }
+            None => Value::String(v.to_string()),
+        };
+        map.insert(k.trim().to_string(), value);
     }
     Ok(args)
 }

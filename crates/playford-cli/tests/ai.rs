@@ -666,3 +666,96 @@ fn verbose_runs_show_each_call_and_repair_as_they_happen() {
     assert!(err.contains("--- call 2 to"), "{err}");
     assert!(err.contains("--- 1200 tokens in, 30 out ---"), "{err}");
 }
+
+#[test]
+fn a_piece_is_planned_kept_edited_and_written() {
+    let d = dir();
+    ok(&d.0, &["new", "duo.ptf"]);
+    let plan = json!({
+        "title": "Little Duo",
+        "summary": "Two short phrases.",
+        "parts": [
+            {"name": "Violin", "instrument": "violin", "role": "melody"},
+            {"name": "Cello", "instrument": "cello", "role": "bass"}
+        ],
+        "time": "3/4", "key": "D major", "tempo": "4=96",
+        "sections": [
+            {"name": "A", "bars": 2, "character": "Plain.",
+             "chords": [{"bar": 1, "beat": "1", "symbol": "D"}, {"bar": 2, "beat": "1", "symbol": "A7"}]},
+            {"name": "B", "bars": 2, "character": "It ends.",
+             "chords": [{"bar": 1, "beat": "1", "symbol": "G"}, {"bar": 2, "beat": "1", "symbol": "D"}]}
+        ]
+    });
+    // The plan only, kept in a file.
+    let c = cassette(&d.0, &[&plan.to_string()]);
+    let (out, err) = ok(
+        &d.0,
+        &[
+            "ai",
+            "run",
+            "compose",
+            "duo.ptf",
+            "-a",
+            "prompt=a little duo",
+            "-a",
+            "stage=plan",
+            "--data",
+            "plan.json",
+            "--replay",
+            c.to_str().unwrap(),
+        ],
+    );
+    assert!(out.contains("1. A, bars 1 to 2: Plain."), "{out}");
+    assert!(err.contains("wrote the data to plan.json"), "{err}");
+    let (shown, _) = ok(&d.0, &["show", "duo.ptf"]);
+    assert!(!shown.contains("part "), "{shown}");
+
+    // Edited, and written from: no new plan.
+    let kept = std::fs::read_to_string(d.0.join("plan.json")).unwrap();
+    std::fs::write(
+        d.0.join("plan.json"),
+        kept.replace("Little Duo", "Small Duo"),
+    )
+    .unwrap();
+    let a = json!({"description": "Opens.", "music": "violin 1-2: | F#5:2 A5:4 | E5:4 C#5:4 G5:4 |\ncello 1-2: | D3:2. | A2:2. |"});
+    let b = json!({"description": "Ends.", "music": "violin 3-4: | B5:2 D5:4 | F#5:2. |\ncello 3-4: | G2:2. | D3:2. |"});
+    let c = cassette(&d.0, &[&a.to_string(), &b.to_string()]);
+    let (out, _) = ok(
+        &d.0,
+        &[
+            "ai",
+            "run",
+            "compose",
+            "duo.ptf",
+            "-a",
+            "plan=@plan.json",
+            "--apply",
+            "--replay",
+            c.to_str().unwrap(),
+        ],
+    );
+    assert!(out.contains("Section 2 (B), bars 3 to 4: Ends."), "{out}");
+    let (shown, _) = ok(&d.0, &["show", "duo.ptf"]);
+    assert!(shown.contains("title \"Small Duo\""), "{shown}");
+    assert!(
+        shown.contains("| F#5:2 A5:4 | E5:4 C#5:4 G5:4 | B5:2 D5:4 | F#5:2. |"),
+        "{shown}"
+    );
+    assert!(shown.contains("harmony 1-4:"), "{shown}");
+
+    // Now the score has parts: compose is refused before anything is spent.
+    let o = run(
+        &d.0,
+        &[
+            "ai",
+            "run",
+            "compose",
+            "duo.ptf",
+            "-a",
+            "prompt=more",
+            "--replay",
+            c.to_str().unwrap(),
+        ],
+    );
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no parts"));
+}

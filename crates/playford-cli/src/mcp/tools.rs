@@ -93,7 +93,10 @@ const AI_WORKFLOW: &str = "
   any ensemble (args `into`, `texture`, `voice`, `replace`, `style`, and `realize:
   \"model\"` to have the model write the notes itself); `suggest` offers two or three
   ways to go on from a point, a few bars each (args `after`, `count`, `parts`, `hint`;
-  with `bars`, it writes into those bars). Calls are logged on that machine, cost the
+  with `bars`, it writes into those bars); `compose` writes a new piece into a score
+  with no parts from a `prompt`: with `stage: \"plan\"` it gives back its plan (parts,
+  meter, key, tempo, sections with chords) as JSON, which can be edited and passed
+  back as `plan` to write the music. Calls are logged on that machine, cost the
   person running the server money, and are kept to a token budget. A feature that
   proposes a change opens it as a preview unless `apply: true`; one that offers
   several opens a preview for each (accept one, reject the others), or applies the one
@@ -1143,6 +1146,15 @@ impl Playford {
         self.ai_left = Some(left.saturating_sub(spent));
         let (outcome, usage) = run?;
         let mut text = report::safe_lines(&outcome.text);
+        if let Some(data) = &outcome.data
+            && outcome.transaction.is_none()
+        {
+            // Compose's plan, to edit and pass back as an argument.
+            text += &format!(
+                "\n\nAs data:\n{}",
+                serde_json::to_string_pretty(data).expect("serializes")
+            );
+        }
         let mut note = note;
         if let Some(tx) = &outcome.transaction {
             text += "\n";
