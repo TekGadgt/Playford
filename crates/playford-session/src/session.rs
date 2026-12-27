@@ -94,4 +94,71 @@ impl Session {
         notes.extend(voice_checks(self.doc.score(), &plan));
         Ok((changes, notes))
     }
+
+    /// The analysis, as `playford analyze` prints it (chords, not every slice).
+    pub fn analyze(&self, bars: Option<&str>) -> Result<String, Failure> {
+        let score = self.doc.score();
+        let opts = playford_theory::Options {
+            bars: bars.map(|b| bar_range(score, b)).transpose()?,
+            rules: rules(&[], &[])?,
+            ..Default::default()
+        };
+        Ok(report::safe_lines(
+            &playford_theory::analyze(score, &opts).text(false),
+        ))
+    }
+
+    /// A shell line for `voice` or `analyze`, or `None` for other verbs:
+    /// `voice [chorale] [BARS] PART[, PART...]` and `analyze [BARS]`.
+    pub fn work(&mut self, verb: &str, arg: &str) -> Option<Result<String, Failure>> {
+        match verb {
+            "voice" => Some(self.voice_line(arg)),
+            // The analysis ends in a newline; the shell adds its own.
+            "analyze" => Some(
+                match arg.split_whitespace().collect::<Vec<_>>()[..] {
+                    [] => self.analyze(None),
+                    [bars] => self.analyze(Some(bars)),
+                    _ => Err(Failure(
+                        "analyze takes bars or nothing, e.g. `analyze 5-8`".into(),
+                    )),
+                }
+                .map(|t| t.trim_end_matches('\n').to_string()),
+            ),
+            _ => None,
+        }
+    }
+
+    fn voice_line(&mut self, arg: &str) -> Result<String, Failure> {
+        let mut rest = arg.trim();
+        let mut chorale = false;
+        let mut bars = None;
+        loop {
+            let (word, after) = rest.split_once(' ').unwrap_or((rest, ""));
+            if word == "chorale" {
+                chorale = true;
+            } else if word.starts_with(|c: char| c.is_ascii_digit()) {
+                bars = Some(word);
+            } else {
+                break;
+            }
+            rest = after.trim_start();
+        }
+        let parts: Vec<String> = rest
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(String::from)
+            .collect();
+        if parts.is_empty() {
+            return Err(Failure(
+                "voice takes the parts to voice into, e.g. `voice Piano` or `voice 1-4 Violin, Cello`"
+                    .into(),
+            ));
+        }
+        let (changes, notes) = self.voice(&parts, chorale, bars)?;
+        Ok(std::iter::once(changes)
+            .chain(notes)
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
 }

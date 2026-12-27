@@ -1,0 +1,2 @@
+Bar 2, 4 4 time, key C major. Harmony: D minor 7 from beat 1, G 7 from beat 3. Piano staff 1: bar rest. Piano staff 2: bar rest.
+Bar 3. Harmony: E minor from beat 1, A 7 from beat 3. Piano staff 1: bar rest. Piano staff 2: bar rest.

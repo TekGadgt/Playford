@@ -1,0 +1,65 @@
+Bar 1, beat 1, Piano, staff 1: 4 4 time, key C major, whole rest
+whole rest, bar 2
+whole rest, bar 3
+whole rest, bar 2
+whole rest, bar 1, 4 4 time, key C major
+whole rest, staff 2
+whole rest, staff 1
+Piano staff 1, bar 1, beat 1: added chord C4 E4 G4 half
+Piano staff 2, bar 1, beat 1: added C3 half
+Piano staff 1, bar 1, beat 3: added chord C4 E4 A4 half
+Piano staff 2, bar 1, beat 3: added A2 half
+Piano staff 1, bar 2, beat 1: added chord C4 F4 A4 half
+Piano staff 2, bar 2, beat 1: added D3 half
+Piano staff 1, bar 2, beat 3: added chord B3 F4 G4 half
+Piano staff 2, bar 2, beat 3: added G3 half
+Piano staff 1, bar 3, beat 1: added chord B3 E4 G4 half
+Piano staff 2, bar 3, beat 1: added E3 half
+Piano staff 1, bar 3, beat 3: added chord C#4 E4 G4 half
+Piano staff 2, bar 3, beat 3: added A2 half
+Piano staff 1, bar 4, beat 1: added chord A3 D4 F4 whole
+Piano staff 2, bar 4, beat 1: added D3 whole
+Analysis of bars 1–4.
+Key: C major (fit 0.74, which matches the key signature). The signature breaks a near tie with A minor (0.77). Next: D minor (0.64).
+
+Chords (7):
+  bar 1 beat 1     C          I
+  bar 1 beat 3     Am         vi       or C6/A
+  bar 2 beat 1     Dm7        ii7      or F6/D
+  bar 2 beat 3     G7         V7
+  bar 3 beat 1     Em         iii      or G6/E
+  bar 3 beat 3     A7         V7/ii
+  bar 4 beat 1     Dm         ii       or F6/D
+
+Checks: nothing found.
+chord C 4, E 4, A 4, half, bar 1, beat 3, Piano, staff 1
+undo: Voice the harmony
+Piano staff 1, bar 1, beat 1: removed chord C4 E4 G4 half
+Piano staff 2, bar 1, beat 1: removed C3 half
+Piano staff 1, bar 1, beat 3: removed chord C4 E4 A4 half
+Piano staff 2, bar 1, beat 3: removed A2 half
+Piano staff 1, bar 2, beat 1: removed chord C4 F4 A4 half
+Piano staff 2, bar 2, beat 1: removed D3 half
+Piano staff 1, bar 2, beat 3: removed chord B3 F4 G4 half
+Piano staff 2, bar 2, beat 3: removed G3 half
+Piano staff 1, bar 3, beat 1: removed chord B3 E4 G4 half
+Piano staff 2, bar 3, beat 1: removed E3 half
+Piano staff 1, bar 3, beat 3: removed chord C#4 E4 G4 half
+Piano staff 2, bar 3, beat 3: removed A2 half
+Piano staff 1, bar 4, beat 1: removed chord A3 D4 F4 whole
+Piano staff 2, bar 4, beat 1: removed D3 whole
+redo: Voice the harmony
+Piano staff 1, bar 1, beat 1: added chord C4 E4 G4 half
+Piano staff 2, bar 1, beat 1: added C3 half
+Piano staff 1, bar 1, beat 3: added chord C4 E4 A4 half
+Piano staff 2, bar 1, beat 3: added A2 half
+Piano staff 1, bar 2, beat 1: added chord C4 F4 A4 half
+Piano staff 2, bar 2, beat 1: added D3 half
+Piano staff 1, bar 2, beat 3: added chord B3 F4 G4 half
+Piano staff 2, bar 2, beat 3: added G3 half
+Piano staff 1, bar 3, beat 1: added chord B3 E4 G4 half
+Piano staff 2, bar 3, beat 1: added E3 half
+Piano staff 1, bar 3, beat 3: added chord C#4 E4 G4 half
+Piano staff 2, bar 3, beat 3: added A2 half
+Piano staff 1, bar 4, beat 1: added chord A3 D4 F4 whole
+Piano staff 2, bar 4, beat 1: added D3 whole

@@ -1,0 +1,1 @@
+starter.ptf: ok: 1 part(s), 2 staff(s), 4 bar(s), 8 event(s)

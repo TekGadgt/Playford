@@ -27,6 +27,10 @@ Commands:
                        say in words what preview N (default: the latest) would change
   accept [N]           apply preview N (default: the latest); the others are discarded
   reject [N]           discard preview N (default: the latest)
+  voice [chorale] [BARS] PART[, PART]
+                       voice the harmony into the parts, as `playford voice` does,
+                       e.g. `voice Piano`, `voice chorale 1-4 Piano`
+  analyze [BARS]       the key, chords and checks, as `playford analyze` prints them
   undo, redo           step back or forward
   history              list the steps that can be undone and redone
   check                validate the score and count what is in it
@@ -142,6 +146,10 @@ impl Session {
         };
         if verb != "quit" && verb != "exit" {
             self.quit_warned = false;
+        }
+        if let Some(said) = self.work.work(verb, arg) {
+            println!("{}", said?);
+            return Ok(Flow::Continue);
         }
         if let Some(said) = self.work.step(verb, arg) {
             println!("{}", said?);

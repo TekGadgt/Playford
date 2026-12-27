@@ -1,0 +1,4 @@
+broken.ptf:6:29: bar 1: "q4" is not a pitch
+  hint: pitches are a letter, # or b signs and an octave: C4 is middle C, F#5, Bb3
+broken.ptf:7:21: bar 2: "x9" is not a pitch
+  hint: pitches are a letter, # or b signs and an octave: C4 is middle C, F#5, Bb3

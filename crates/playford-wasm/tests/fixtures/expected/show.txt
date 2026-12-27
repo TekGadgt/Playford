@@ -1,0 +1,9 @@
+ptf 1
+title "Try me"
+
+part piano "Piano" clefs treble bass
+
+global 1-4:  | time 4/4 key C major | | | |
+harmony 1-4: | C:2 Am:2 | Dm7:2 G7:2 | Em:2 A7:2 | Dm:1 |
+piano.1 1-4: | R | R | R | R |
+piano.2 1-4: | R | R | R | R |

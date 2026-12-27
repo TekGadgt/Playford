@@ -1,0 +1,22 @@
+[package]
+name = "playford-wasm"
+description = "Playford's engine as WebAssembly, for the demo on playford.app. Engine bindings only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+playford-core.workspace = true
+playford-io.workspace = true
+playford-session.workspace = true
+wasm-bindgen = "0.2.131"
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
