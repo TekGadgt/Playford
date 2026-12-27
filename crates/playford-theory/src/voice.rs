@@ -80,6 +80,10 @@ pub struct FixedNote {
     pub pitch: SpelledPitch,
     /// The line is above the voices written (a melody), so they should stay under it.
     pub above: bool,
+    /// What the line played just before the chord began, when it moved since the
+    /// chord before (a melody's notes between chord changes): motion into the chord
+    /// is from there.
+    pub before: Option<SpelledPitch>,
 }
 
 /// A chord to voice: its symbol, the key it is heard in (for the leading tone), the
@@ -91,6 +95,11 @@ pub struct ChordContext {
     pub fixed: Vec<FixedNote>,
     /// The texture's voices (bass 0 upward) that rest for this chord, in order.
     pub resting: Vec<usize>,
+    /// Notes the fixed lines reach later in the chord, other than what they start
+    /// it on (a melody's seventh on the last beat): they count as the chord's tones,
+    /// a voice holding one of them that is a seventh or leading tone doubles it, and
+    /// a melody climbing more than an octave above the voices spaces them too widely.
+    pub heard: Vec<FixedNote>,
 }
 
 impl ChordContext {
@@ -100,6 +109,7 @@ impl ChordContext {
             key,
             fixed: Vec::new(),
             resting: Vec::new(),
+            heard: Vec::new(),
         }
     }
 
@@ -198,6 +208,9 @@ pub struct Weights {
     pub motion: f64,
     /// Per semitone the bass moves.
     pub bass_motion: f64,
+    /// The bass leaping by a seventh (or a diminished octave), a tritone, or more
+    /// than an octave: fourths, fifths and octaves are the bass's leaps.
+    pub bass_leap: f64,
     /// Per semitone of an upper voice's leap beyond a major third.
     pub leap: f64,
     pub parallel_fifths: f64,
@@ -229,6 +242,8 @@ pub struct Weights {
     pub wide_bass: f64,
     /// Each voice above the melody it accompanies.
     pub above_melody: f64,
+    /// The melody more than an octave above the top voice.
+    pub spacing: f64,
 }
 
 impl Default for Weights {
@@ -236,6 +251,7 @@ impl Default for Weights {
         Weights {
             motion: 1.0,
             bass_motion: 0.3,
+            bass_leap: 10.0,
             leap: 1.0,
             parallel_fifths: 100.0,
             parallel_octaves: 100.0,
@@ -253,6 +269,7 @@ impl Default for Weights {
             unison: 2.0,
             wide_bass: 0.5,
             above_melody: 25.0,
+            spacing: 10.0,
         }
     }
 }
@@ -274,6 +291,9 @@ impl Weights {
         if off(Rule::VoiceCrossing) {
             w.overlap = 0.0;
             w.above_melody = 0.0;
+        }
+        if off(Rule::Spacing) {
+            w.spacing = 0.0;
         }
         if off(Rule::UnresolvedSeventh) {
             w.seventh = 0.0;
@@ -408,8 +428,9 @@ pub fn chord_cost(v: &Voicing, chord: &ChordContext, ranges: &Ranges, w: &Weight
     let mut names: Vec<PitchName> = v.pitches.iter().map(|p| PitchName::of(*p)).collect();
     names.extend(chord.fixed.iter().map(|f| PitchName::of(f.pitch)));
     let mut cost = 0.0;
+    let heard: Vec<PitchName> = chord.heard.iter().map(|f| PitchName::of(f.pitch)).collect();
     for (t, required) in chord.symbol.tones() {
-        if !names.contains(&t) {
+        if !names.contains(&t) && !heard.contains(&t) {
             cost += if required {
                 w.missing_required
             } else {
@@ -437,6 +458,14 @@ pub fn chord_cost(v: &Voicing, chord: &ChordContext, ranges: &Ranges, w: &Weight
             }
         }
     }
+    // A seventh or leading tone the melody reaches later, held by a voice already.
+    for h in &heard {
+        let tendency = chord.role(*h) == Some(6) || leading == Some(*h);
+        let count = names.iter().filter(|n| *n == h).count();
+        if tendency && count == 1 && v.pitches.iter().any(|p| PitchName::of(*p) == *h) {
+            cost += w.doubled_tendency;
+        }
+    }
     let midi = v.midi();
     if midi.is_empty() {
         return cost;
@@ -455,6 +484,19 @@ pub fn chord_cost(v: &Voicing, chord: &ChordContext, ranges: &Ranges, w: &Weight
         let top = m.pitch.midi();
         cost += w.above_melody * midi.iter().filter(|p| **p > top).count() as f64;
         cost += w.unison * midi.iter().filter(|p| **p == top).count() as f64;
+    }
+    // The melody more than an octave above the top voice, at the start or later.
+    if midi.len() >= 2 {
+        let high = midi[midi.len() - 1];
+        let wide = chord
+            .fixed
+            .iter()
+            .chain(&chord.heard)
+            .filter(|f| f.above)
+            .any(|f| f.pitch.midi() - high > 12);
+        if wide {
+            cost += w.spacing;
+        }
     }
     cost
 }
@@ -545,16 +587,19 @@ impl Step {
                 None => exits.push(i),
             }
         }
+        // A fixed line moves into the second chord from what it played last.
+        let into =
+            |f: &FixedNote, g: &FixedNote| (g.before.unwrap_or(f.pitch).midi(), g.pitch.midi());
         let fixed = from
             .fixed
             .iter()
             .filter_map(|f| {
                 let g = to.fixed.iter().find(|g| g.line == f.line)?;
-                Some((f.pitch.midi(), g.pitch.midi()))
+                Some(into(f, g))
             })
             .collect();
         let melody = match (from.melody(), to.melody()) {
-            (Some(f), Some(g)) if f.line == g.line => Some((f.pitch.midi(), g.pitch.midi())),
+            (Some(f), Some(g)) if f.line == g.line => Some(into(&f, &g)),
             _ => None,
         };
         let root_moves = from.symbol.root != to.symbol.root;
@@ -592,7 +637,11 @@ fn step_cost(a: &Voicing, x: &[i32], y: &[i32], doubles: bool, s: &Step, w: &Wei
     let both = !x.is_empty() && !y.is_empty();
     // The bass is whatever sounds lowest.
     if both {
-        cost += w.bass_motion * (y[0] - x[0]).abs() as f64;
+        let d = (y[0] - x[0]).abs();
+        cost += w.bass_motion * d as f64;
+        if matches!(d, 6 | 10 | 11) || d > 12 {
+            cost += w.bass_leap;
+        }
     }
     for &(i, j) in &s.pairs {
         if i == 0 && j == 0 {
@@ -1354,25 +1403,56 @@ pub fn voice(score: &Score, opts: &VoiceOptions) -> Result<Voiced, String> {
             m.get(m.len() / 2).is_some_and(|mid| *mid > middle)
         })
         .collect();
-    for (start, _, chord) in &mut spans {
-        let Some(sl) = slices
+    let top = |sl: &crate::slice::Slice, staff: StaffId| {
+        sl.notes
             .iter()
-            .find(|sl| sl.start <= *start && *start < sl.end)
+            .filter(|n| n.staff == staff)
+            .max_by_key(|n| n.pitch.midi())
+            .map(|n| n.pitch)
+    };
+    // Slices are in time order: each chord's are found by halving.
+    for (start, end, chord) in &mut spans {
+        let k = slices.partition_point(|sl| sl.start <= *start);
+        let Some(sl) = k
+            .checked_sub(1)
+            .map(|i| &slices[i])
+            .filter(|sl| *start < sl.end)
         else {
             continue;
         };
+        // What sounded just before, for the motion into this chord.
+        let prev = if sl.start < *start {
+            Some(sl)
+        } else {
+            k.checked_sub(2)
+                .map(|i| &slices[i])
+                .filter(|p| *start <= p.end)
+        };
         for (line, staff) in around.iter().enumerate() {
-            if let Some(n) = sl
-                .notes
-                .iter()
-                .filter(|n| n.staff == *staff)
-                .max_by_key(|n| n.pitch.midi())
-            {
+            let first = top(sl, *staff);
+            if let Some(pitch) = first {
                 chord.fixed.push(FixedNote {
                     line,
-                    pitch: n.pitch,
+                    pitch,
                     above: above[line],
+                    before: prev.and_then(|p| top(p, *staff)),
                 });
+            }
+            for later in slices[k..]
+                .iter()
+                .take_while(|l| l.start < *end)
+                .filter_map(|l| top(l, *staff))
+            {
+                let new = first.map(PitchName::of) != Some(PitchName::of(later))
+                    && !chord.heard.iter().any(|h| h.pitch == later);
+                if new {
+                    chord.heard.push(FixedNote {
+                        line,
+                        pitch: later,
+                        above: above[line],
+                        before: None,
+                    });
+                }
             }
         }
     }
@@ -1484,6 +1564,7 @@ mod tests {
             line: 0,
             pitch: SpelledPitch::new(playford_core::Step::E, 0, 5),
             above: true,
+            before: None,
         });
         let w = Weights::default();
         let v = voice_chords(&[c.clone()], &ranges, &w)[0].clone().unwrap();
@@ -1575,12 +1656,14 @@ mod tests {
                             line: 0,
                             pitch: melody[k - 1],
                             above: true,
+                            before: None,
                         });
                     } else {
                         c.fixed.push(FixedNote {
                             line: 0,
                             pitch: SpelledPitch::new(E, 0, 5),
                             above: true,
+                            before: None,
                         });
                     }
                     c

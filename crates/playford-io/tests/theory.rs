@@ -654,3 +654,42 @@ fn a_chord_held_through_a_rest_is_tied_in_the_parts_that_play_on() {
             .contains("bar 9 does not exist")
     );
 }
+
+/// A live run's chords for a flute melody (I I6 ii6 V65/V V7 I in F), voiced in the
+/// other four. The melody moves between chord changes, and reaches the sevenths of
+/// both dominants itself: the voices must follow it there.
+const FLUTE_TUNE: &str = r#"ptf 1
+part fl "Flute"
+part ob "Oboe"
+part cl "Clarinet"
+part hn "Horn"
+part bn "Bassoon" clefs bass
+global 1-4: | time 3/4 key F major | | | |
+harmony 1-4: | F:2 F/A:4 | Gm/Bb:2 G7/B:4 | C7:2. | F:2. |
+fl 1-4: | A5:4 C6:4 A5:4 | G5:2 F5:4 | E5:4 G5:4 Bb5:4 | A5:2. |
+"#;
+
+#[test]
+fn the_voices_follow_the_melody_between_chord_changes() {
+    let mut doc = ptf::load(FLUTE_TUNE).unwrap_or_else(|e| panic!("{e:?}"));
+    let s = doc.score().clone();
+    let parts: Vec<PartId> = s.parts().skip(1).map(|p| p.id).collect();
+    let opts = VoiceOptions {
+        bars: None,
+        texture: Texture::for_parts(&s, &parts, false).unwrap(),
+        weights: Weights::default(),
+        around: None,
+        rests: Vec::new(),
+    };
+    let v = voice(&s, &opts).unwrap();
+    doc.apply(&v.transaction).unwrap_or_else(|e| panic!("{e}"));
+    // No direct octave into the flute's leap, no seventh left hanging or doubled,
+    // and no gap of more than an octave under the flute's B flat.
+    let a = analyze(doc.score(), &Options::default());
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    // The bass climbs by step from the I6 to the dominant: A, B flat, B, C.
+    let bass: Vec<i32> = v.voicings.iter().map(|v| v.pitches[0].midi()).collect();
+    for pair in bass[1..5].windows(2) {
+        assert!(pair[1] - pair[0] == 1, "{bass:?}");
+    }
+}
