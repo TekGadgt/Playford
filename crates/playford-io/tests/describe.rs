@@ -309,3 +309,45 @@ fn changes_are_said_in_words() {
         "No changes."
     );
 }
+
+#[test]
+fn bar_pieces_say_where_each_bar_falls() {
+    let doc = ptf::load(
+        "ptf 1\npart fl \"Flute\"\n\
+         global 1-3: | time 4/4 key C major tempo 4=60 | | tempo 4=120 |\n\
+         fl 1-3: | C5:1 | D5:2 E5:2 | R |\n",
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let score = doc.score();
+    let (first, last) = (
+        score.measure_id_at(0).unwrap(),
+        score.measure_id_at(2).unwrap(),
+    );
+    let starts: Vec<f64> = score.bar_starts().iter().map(|b| b.1).collect();
+    assert_eq!(starts, [0.0, 4.0, 8.0]);
+    for verbosity in [Verbosity::Brief, Verbosity::Full] {
+        let opts = DescribeOptions {
+            verbosity,
+            ..DescribeOptions::default()
+        };
+        let pieces = describe_bar_pieces(score, &[], first, last, opts).unwrap();
+        let tags: Vec<(i64, Fraction, f64)> =
+            pieces.iter().map(|p| (p.bar, p.start, p.seconds)).collect();
+        assert_eq!(
+            tags,
+            [
+                (1, Fraction::ZERO, 0.0),
+                (2, Fraction::new(1, 1), 4.0),
+                (3, Fraction::new(2, 1), 8.0)
+            ],
+            "{verbosity:?}"
+        );
+        assert!(pieces[1].text.contains("D 5"), "{:?}", pieces[1].text);
+    }
+    // A pickup is as long as it is written; with no tempo mark, quarter = 120.
+    let doc = load();
+    let starts = doc.score().bar_starts();
+    assert_eq!(starts[0], (Fraction::ZERO, 0.0));
+    assert_eq!(starts[1], (Fraction::new(1, 4), 0.5));
+    assert_eq!(starts[2], (Fraction::new(1, 1), 2.0));
+}

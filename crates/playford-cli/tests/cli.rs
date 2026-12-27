@@ -565,6 +565,24 @@ fn describe_says_the_score_bars_and_events_in_words() {
 }
 
 #[test]
+fn described_bars_as_json_say_where_each_bar_falls() {
+    let d = dir();
+    new_song(&d);
+    let json = ok(&["describe", "song.ptf", "--bars", "1-2", "--json"], &d);
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let bars = json["bars"].as_array().unwrap();
+    assert_eq!(bars.len(), 2, "{json}");
+    // 3/4 at quarter = 120: the second bar starts 1.5 seconds in.
+    assert_eq!(bars[1]["bar"], 2);
+    assert_eq!(bars[1]["seconds"], 1.5);
+    assert!(
+        bars[1]["text"].as_str().unwrap().starts_with("Bar 2"),
+        "{json}"
+    );
+    assert!(json["text"].as_str().unwrap().starts_with("Bar"), "{json}");
+}
+
+#[test]
 fn shell_moves_through_the_score_and_follows_edits() {
     let d = dir();
     new_song(&d);

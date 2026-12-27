@@ -53,9 +53,10 @@ pub use command::{
     TimeRef, TimeScope, Transaction, TupletRef, TupletSpec, command_schema, transaction_schema,
 };
 pub use describe::{
-    DescribeOptions, EventDescription, MAX_LISTED_EVENTS, NoteDescription, PitchSpelling, Target,
-    TupletDescription, Verbosity, accidentals_words, clef_words, describe, describe_bar_chunks,
-    describe_event, key_words, pitch_words, tempo_words, time_words,
+    BarPiece, DescribeOptions, EventDescription, MAX_LISTED_EVENTS, NoteDescription, PitchSpelling,
+    Target, TupletDescription, Verbosity, accidentals_words, clef_words, describe,
+    describe_bar_chunks, describe_bar_pieces, describe_event, key_words, pitch_words, tempo_words,
+    time_words,
 };
 pub use describe_diff::describe_diff;
 pub use diff::{

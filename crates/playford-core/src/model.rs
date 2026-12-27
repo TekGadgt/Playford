@@ -368,6 +368,26 @@ impl Score {
             })
     }
 
+    /// Where each bar starts: in whole notes from the start of the score, and in
+    /// seconds of playback at its tempo marks (quarter = 120 before the first). One
+    /// pass over the bars.
+    pub fn bar_starts(&self) -> Vec<(Fraction, f64)> {
+        let mut tempo = Tempo::DEFAULT;
+        let (mut whole, mut secs) = (Fraction::ZERO, 0.0);
+        let mut out = Vec::with_capacity(self.measures.len());
+        for (mid, (_, len)) in self.measures.iter().zip(self.measure_shapes()) {
+            if let Some(t) = self.measure_data.get(mid).and_then(|m| m.tempo.as_ref()) {
+                tempo = t.clone();
+            }
+            out.push((whole, secs));
+            whole += len;
+            let per_minute = tempo.whole_notes_per_minute();
+            secs += 60.0 * (len.numer() as f64 / len.denom() as f64)
+                / (per_minute.numer() as f64 / per_minute.denom() as f64);
+        }
+        out
+    }
+
     /// The length every voice of this measure must have.
     /// The time signature in force and the length of every measure, in one pass.
     /// Prefer this to calling [`Score::measure_length`] for many measures, which walks

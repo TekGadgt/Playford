@@ -5,7 +5,8 @@ use std::ops::Range;
 
 use playford_core::{
     Caret, DescribeOptions, EventDescription, EventId, Move, NoteId, PartId, Score, StaffId,
-    Target, Verbosity, describe, describe_bar_chunks, describe_event, navigate,
+    Target, Verbosity, describe, describe_bar_chunks, describe_bar_pieces, describe_event,
+    navigate,
 };
 
 use crate::files::Failure;
@@ -78,7 +79,7 @@ pub fn describe_cmd(score: &Score, ask: Ask, opts: DescribeOptions) -> Result<St
 }
 
 /// Bars described a bar to a line (in full), so a screen reader can go line by line;
-/// as JSON, the text and the bars' pieces.
+/// as JSON, the text and each bar's piece with its number, start and time.
 fn bar_text(
     score: &Score,
     head: Option<String>,
@@ -98,8 +99,11 @@ fn bar_text(
         .map_err(|e| Failure(report::command_error(&e)))?;
     let lines: Vec<&str> = head.iter().chain(&bars).map(String::as_str).collect();
     Ok(if json {
+        // Each bar on its own, tagged with where it falls, so a reader can follow playback.
+        let pieces = describe_bar_pieces(score, staves, *first, *last, opts)
+            .map_err(|e| Failure(report::command_error(&e)))?;
         let text = lines.join(" ");
-        serde_json::to_string_pretty(&serde_json::json!({ "text": text, "bars": bars }))
+        serde_json::to_string_pretty(&serde_json::json!({ "text": text, "bars": pieces }))
             .expect("text serializes")
     } else {
         lines.join("\n")

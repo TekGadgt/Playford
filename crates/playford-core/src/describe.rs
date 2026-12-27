@@ -659,6 +659,66 @@ fn describe_bars(
     Ok(describe_bar_chunks(score, staves, first, last, opts)?.join(" "))
 }
 
+/// One bar of a description of bars, tagged with where it is in the music, so a
+/// reader can follow playback, or a view scroll with it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BarPiece {
+    /// The bar, as numbered in the score.
+    pub bar: i64,
+    pub measure: MeasureId,
+    /// Where it starts, in whole notes from the start of the score ("3/2").
+    pub start: Fraction,
+    /// Where it starts in seconds of playback, at the score's tempo marks.
+    pub seconds: f64,
+    pub text: String,
+}
+
+/// A description of bars a bar at a time, each tagged with its bar and start time,
+/// for reading along with playback. Full verbosity says each bar as
+/// [`describe_bar_chunks`] does; brief says each bar briefly (only the time or key
+/// where they change, no numerals), rather than one summary of the range.
+pub fn describe_bar_pieces(
+    score: &Score,
+    staves: &[StaffId],
+    first: MeasureId,
+    last: MeasureId,
+    opts: DescribeOptions,
+) -> Result<Vec<BarPiece>, CommandError> {
+    let index = |m: MeasureId| {
+        score
+            .measure_index(m)
+            .ok_or_else(|| CommandError::not_found(format!("measure {m}")))
+    };
+    let (i0, i1) = (index(first)?, index(last)?);
+    let texts = if opts.verbosity == Verbosity::Full || i1 <= i0 {
+        // Bar by bar already (and a range given backwards refused as it is there).
+        describe_bar_chunks(score, staves, first, last, opts)?
+    } else {
+        let mut out = Vec::with_capacity(i1 + 1 - i0);
+        for i in i0..=i1 {
+            let m = score.measure_id_at(i).expect("in range");
+            out.extend(describe_bar_chunks(score, staves, m, m, opts)?);
+        }
+        out
+    };
+    let starts = score.bar_starts();
+    Ok(texts
+        .into_iter()
+        .enumerate()
+        .map(|(k, text)| {
+            let i = i0 + k;
+            let (start, seconds) = starts[i];
+            BarPiece {
+                bar: score.measure_number(i),
+                measure: score.measure_id_at(i).expect("in range"),
+                start,
+                seconds: (seconds * 1000.0).round() / 1000.0,
+                text,
+            }
+        })
+        .collect())
+}
+
 /// A description of bars in pieces: with full verbosity (or one bar) a piece for each
 /// bar, in order, for a reader to say one at a time and stop between; otherwise one
 /// summary. The pieces joined with spaces are [`describe`]'s text for
