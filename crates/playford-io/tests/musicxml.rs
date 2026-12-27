@@ -221,3 +221,27 @@ fn slurs_are_numbered_and_sit_on_their_notes() {
     );
     check_bar_totals(&xml);
 }
+
+#[test]
+fn known_instruments_get_their_sound_and_midi_program() {
+    let doc = ptf::load(
+        "ptf 1\npart f \"Fiddle\" instrument \"violin\"\npart g \"Guitar\" instrument \"guitar\" clefs treble8vb\npart k \"Kazoo\" instrument \"kazoo\"\nf 1: | R |\ng 1: | R |\nk 1: | R |\n",
+    )
+    .unwrap();
+    let xml = musicxml::export(doc.score()).unwrap();
+    assert!(
+        xml.contains("<instrument-name>violin</instrument-name>\n        <instrument-sound>strings.violin</instrument-sound>\n      </score-instrument>\n      <midi-instrument id=\"P1-I1\">\n        <midi-channel>1</midi-channel>\n        <midi-program>41</midi-program>"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<midi-channel>2</midi-channel>\n        <midi-program>25</midi-program>"),
+        "{xml}"
+    );
+    // An instrument the table does not know keeps its name, and nothing else.
+    assert!(
+        xml.contains(
+            "<instrument-name>kazoo</instrument-name>\n      </score-instrument>\n    </score-part>"
+        ),
+        "{xml}"
+    );
+}

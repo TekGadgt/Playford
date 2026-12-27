@@ -395,6 +395,19 @@ impl Reader {
                     .and_then(|si| text(si, "instrument-name"))
                     .map(clean)
                     .filter(|t| !t.is_empty());
+                // A name the table does not know: its standard sound may say what it is.
+                let sound = child(sp, "score-instrument")
+                    .and_then(|si| text(si, "instrument-sound"))
+                    .map(|t| t.trim().to_string());
+                let instrument = match (&instrument, sound) {
+                    (Some(n), _) if playford_core::instrument::find(n).is_some() => instrument,
+                    (_, Some(sound)) => playford_core::instrument::INSTRUMENTS
+                        .iter()
+                        .find(|i| i.sound == sound)
+                        .map(|i| i.id.to_string())
+                        .or(instrument),
+                    _ => instrument,
+                };
                 listed.insert(id, (name, instrument));
             }
         }

@@ -22,7 +22,7 @@ pub const TICKS_PER_QUARTER: u16 = 480;
 const VELOCITY: u8 = 80;
 
 /// The MIDI channels parts are given, in order: every channel but 10 (index 9).
-const CHANNELS: [u8; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
+pub(crate) const CHANNELS: [u8; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
 
 /// Writes the score as a Standard MIDI File.
 pub fn export(score: &Score) -> Vec<u8> {

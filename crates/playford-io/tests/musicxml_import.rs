@@ -831,3 +831,38 @@ fn chords_playford_cannot_hold_are_reported() {
     assert_eq!(spans[0].1.harmony.symbol, "F");
     assert_eq!(spans[0].1.start.offset, Fraction::new(3, 4));
 }
+
+#[test]
+fn an_unknown_instrument_name_is_read_by_its_sound() {
+    let m = measure(&(ATTRS.to_string() + &n("C5", 16, "")));
+    let text = xml(&[("Fiddle", &m), ("Lute", &m), ("Bratsche", &m)])
+        .replace(
+            "<part-name>Fiddle</part-name>",
+            "<part-name>Fiddle</part-name><score-instrument id=\"P0-I1\"><instrument-name>Fiddle</instrument-name><instrument-sound>strings.fiddle</instrument-sound></score-instrument>",
+        )
+        .replace(
+            "<part-name>Lute</part-name>",
+            "<part-name>Lute</part-name><score-instrument id=\"P1-I1\"><instrument-name>Lute</instrument-name><instrument-sound>pluck.lute</instrument-sound></score-instrument>",
+        )
+        .replace(
+            "<part-name>Bratsche</part-name>",
+            "<part-name>Bratsche</part-name><score-instrument id=\"P2-I1\"><instrument-name>Bratsche</instrument-name><instrument-sound>strings.viola</instrument-sound></score-instrument>",
+        );
+    let i = import(&text);
+    let instruments: Vec<Option<String>> = i
+        .document
+        .score()
+        .parts()
+        .map(|p| p.instrument.clone())
+        .collect();
+    // Fiddle is in the table by name; a lute is not, by name or sound; Bratsche is a
+    // viola by its sound.
+    assert_eq!(
+        instruments,
+        [
+            Some("Fiddle".into()),
+            Some("Lute".into()),
+            Some("viola".into())
+        ]
+    );
+}

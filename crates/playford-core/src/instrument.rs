@@ -47,6 +47,9 @@ pub struct Instrument {
     pub comfortable: (u8, u8),
     /// General MIDI program, 0 to 127 (0 is Acoustic Grand Piano).
     pub program: u8,
+    /// Its sound in MusicXML's standard list (`strings.violin`), by which notation
+    /// programs recognize it.
+    pub sound: &'static str,
 }
 
 impl Instrument {
@@ -82,7 +85,7 @@ use Family::*;
 
 macro_rules! instrument {
     ($id:literal, $name:literal, [$($alias:literal),*], $family:expr, $clefs:expr,
-     $tr:expr, $range:expr, $comfortable:expr, $program:literal) => {
+     $tr:expr, $range:expr, $comfortable:expr, $program:literal, $sound:literal) => {
         Instrument {
             id: $id,
             name: $name,
@@ -93,6 +96,7 @@ macro_rules! instrument {
             range: $range,
             comfortable: $comfortable,
             program: $program,
+            sound: $sound,
         }
     };
 }
@@ -110,7 +114,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         OCTAVE_UP,
         (74, 108),
         (79, 105),
-        72
+        72,
+        "wind.flutes.flute.piccolo"
     ),
     instrument!(
         "flute",
@@ -121,7 +126,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (60, 96),
         (67, 91),
-        73
+        73,
+        "wind.flutes.flute"
     ),
     instrument!(
         "alto-flute",
@@ -132,7 +138,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(3, 5),
         (55, 91),
         (57, 86),
-        73
+        73,
+        "wind.flutes.flute.alto"
     ),
     instrument!(
         "recorder",
@@ -143,7 +150,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         OCTAVE_UP,
         (72, 98),
         (74, 93),
-        74
+        74,
+        "wind.flutes.recorder.soprano"
     ),
     instrument!(
         "oboe",
@@ -154,7 +162,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (58, 93),
         (62, 86),
-        68
+        68,
+        "wind.reed.oboe"
     ),
     instrument!(
         "english-horn",
@@ -165,7 +174,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(4, 7),
         (52, 84),
         (55, 79),
-        69
+        69,
+        "wind.reed.english-horn"
     ),
     instrument!(
         "clarinet-eb",
@@ -176,7 +186,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(-2, -3),
         (55, 96),
         (58, 91),
-        71
+        71,
+        "wind.reed.clarinet.eflat"
     ),
     instrument!(
         "clarinet-bb",
@@ -192,7 +203,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(1, 2),
         (50, 94),
         (52, 89),
-        71
+        71,
+        "wind.reed.clarinet.bflat"
     ),
     instrument!(
         "clarinet-a",
@@ -203,7 +215,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(2, 3),
         (49, 93),
         (51, 88),
-        71
+        71,
+        "wind.reed.clarinet.a"
     ),
     instrument!(
         "bass-clarinet",
@@ -214,7 +227,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(8, 14),
         (37, 77),
         (39, 72),
-        71
+        71,
+        "wind.reed.clarinet.bass"
     ),
     instrument!(
         "bassoon",
@@ -225,7 +239,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (34, 76),
         (36, 70),
-        70
+        70,
+        "wind.reed.bassoon"
     ),
     instrument!(
         "contrabassoon",
@@ -236,7 +251,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         OCTAVE_DOWN,
         (22, 53),
         (24, 48),
-        70
+        70,
+        "wind.reed.contrabassoon"
     ),
     instrument!(
         "soprano-sax",
@@ -247,7 +263,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(1, 2),
         (56, 87),
         (58, 84),
-        64
+        64,
+        "wind.reed.saxophone.soprano"
     ),
     instrument!(
         "alto-sax",
@@ -258,7 +275,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(5, 9),
         (49, 80),
         (51, 77),
-        65
+        65,
+        "wind.reed.saxophone.alto"
     ),
     instrument!(
         "tenor-sax",
@@ -269,7 +287,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(8, 14),
         (44, 75),
         (46, 72),
-        66
+        66,
+        "wind.reed.saxophone.tenor"
     ),
     instrument!(
         "baritone-sax",
@@ -280,7 +299,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(12, 21),
         (37, 68),
         (39, 65),
-        67
+        67,
+        "wind.reed.saxophone.baritone"
     ),
     // Brass.
     instrument!(
@@ -292,7 +312,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(4, 7),
         (35, 77),
         (41, 74),
-        60
+        60,
+        "brass.french-horn"
     ),
     instrument!(
         "trumpet-bb",
@@ -308,7 +329,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(1, 2),
         (52, 84),
         (55, 79),
-        56
+        56,
+        "brass.trumpet.bflat"
     ),
     instrument!(
         "trumpet-c",
@@ -319,7 +341,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (54, 86),
         (57, 81),
-        56
+        56,
+        "brass.trumpet.c"
     ),
     instrument!(
         "cornet",
@@ -330,7 +353,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(1, 2),
         (52, 84),
         (55, 79),
-        56
+        56,
+        "brass.cornet"
     ),
     instrument!(
         "flugelhorn",
@@ -341,7 +365,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(1, 2),
         (52, 82),
         (55, 77),
-        56
+        56,
+        "brass.flugelhorn"
     ),
     instrument!(
         "trombone",
@@ -352,7 +377,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (40, 77),
         (43, 70),
-        57
+        57,
+        "brass.trombone"
     ),
     instrument!(
         "bass-trombone",
@@ -363,7 +389,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (34, 70),
         (36, 65),
-        57
+        57,
+        "brass.trombone.bass"
     ),
     instrument!(
         "euphonium",
@@ -374,7 +401,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (34, 70),
         (38, 67),
-        58
+        58,
+        "brass.euphonium"
     ),
     instrument!(
         "tuba",
@@ -385,7 +413,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (26, 53),
         (29, 50),
-        58
+        58,
+        "brass.tuba"
     ),
     // Pitched percussion.
     instrument!(
@@ -397,7 +426,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (38, 60),
         (40, 57),
-        47
+        47,
+        "drum.timpani"
     ),
     instrument!(
         "glockenspiel",
@@ -408,7 +438,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         tr(-14, -24),
         (79, 108),
         (79, 108),
-        9
+        9,
+        "pitched-percussion.glockenspiel"
     ),
     instrument!(
         "xylophone",
@@ -419,7 +450,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         OCTAVE_UP,
         (65, 108),
         (65, 108),
-        13
+        13,
+        "pitched-percussion.xylophone"
     ),
     instrument!(
         "vibraphone",
@@ -430,7 +462,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (53, 89),
         (53, 89),
-        11
+        11,
+        "pitched-percussion.vibraphone"
     ),
     instrument!(
         "marimba",
@@ -441,7 +474,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (36, 96),
         (36, 96),
-        12
+        12,
+        "pitched-percussion.marimba"
     ),
     instrument!(
         "tubular-bells",
@@ -452,7 +486,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (60, 77),
         (60, 77),
-        14
+        14,
+        "pitched-percussion.tubular-bells"
     ),
     // Keyboards.
     instrument!(
@@ -464,7 +499,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         OCTAVE_UP,
         (60, 108),
         (60, 108),
-        8
+        8,
+        "keyboard.celesta"
     ),
     instrument!(
         "piano",
@@ -475,7 +511,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (21, 108),
         (28, 100),
-        0
+        0,
+        "keyboard.piano"
     ),
     instrument!(
         "harpsichord",
@@ -486,7 +523,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (29, 89),
         (29, 89),
-        6
+        6,
+        "keyboard.harpsichord"
     ),
     instrument!(
         "organ",
@@ -497,7 +535,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (36, 96),
         (36, 91),
-        19
+        19,
+        "keyboard.organ"
     ),
     // Plucked strings.
     instrument!(
@@ -509,7 +548,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (23, 104),
         (24, 100),
-        46
+        46,
+        "pluck.harp"
     ),
     instrument!(
         "guitar",
@@ -520,7 +560,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (40, 83),
         (40, 79),
-        24
+        24,
+        "pluck.guitar"
     ),
     instrument!(
         "electric-guitar",
@@ -531,7 +572,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (40, 86),
         (40, 81),
-        27
+        27,
+        "pluck.guitar.electric"
     ),
     instrument!(
         "bass-guitar",
@@ -542,7 +584,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         OCTAVE_DOWN,
         (28, 55),
         (28, 52),
-        33
+        33,
+        "pluck.bass.electric"
     ),
     instrument!(
         "ukulele",
@@ -553,7 +596,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (60, 81),
         (60, 77),
-        24
+        24,
+        "pluck.ukulele"
     ),
     instrument!(
         "mandolin",
@@ -564,7 +608,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (55, 88),
         (55, 84),
-        25
+        25,
+        "pluck.mandolin"
     ),
     // Voices.
     instrument!(
@@ -576,7 +621,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (60, 84),
         (64, 79),
-        52
+        52,
+        "voice.soprano"
     ),
     instrument!(
         "mezzo-soprano",
@@ -587,7 +633,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (57, 81),
         (60, 77),
-        52
+        52,
+        "voice.mezzo-soprano"
     ),
     instrument!(
         "alto",
@@ -598,7 +645,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (53, 77),
         (57, 74),
-        52
+        52,
+        "voice.alto"
     ),
     instrument!(
         "tenor",
@@ -609,7 +657,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (48, 72),
         (52, 67),
-        52
+        52,
+        "voice.tenor"
     ),
     instrument!(
         "baritone",
@@ -620,7 +669,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (43, 67),
         (47, 64),
-        52
+        52,
+        "voice.baritone"
     ),
     instrument!(
         "bass-voice",
@@ -631,7 +681,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (40, 64),
         (43, 60),
-        52
+        52,
+        "voice.bass"
     ),
     // Strings.
     instrument!(
@@ -643,7 +694,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (55, 103),
         (55, 91),
-        40
+        40,
+        "strings.violin"
     ),
     instrument!(
         "viola",
@@ -654,7 +706,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (48, 88),
         (48, 79),
-        41
+        41,
+        "strings.viola"
     ),
     instrument!(
         "cello",
@@ -665,7 +718,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         CONCERT,
         (36, 81),
         (36, 72),
-        42
+        42,
+        "strings.cello"
     ),
     instrument!(
         "double-bass",
@@ -676,7 +730,8 @@ pub static INSTRUMENTS: &[Instrument] = &[
         OCTAVE_DOWN,
         (28, 62),
         (28, 55),
-        43
+        43,
+        "strings.contrabass"
     ),
 ];
 

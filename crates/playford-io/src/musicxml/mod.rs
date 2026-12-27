@@ -1,6 +1,9 @@
 //! MusicXML (DESIGN §5, §10).
 //!
 //! Export writes MusicXML 4.0 `score-partwise`. It covers everything the model holds.
+//! A part whose instrument the table knows also gets that instrument's standard sound
+//! (`strings.violin`) and a `midi-instrument` with its General MIDI program and the
+//! channel the MIDI export gives it, so other programs recognize and play it.
 //! Two things are added that the model leaves to engraving, so other programs show
 //! the score well: accidentals, worked out from the key and the bar, and simple
 //! beaming by beat.
@@ -23,7 +26,9 @@
 //! Import reads `score-partwise` (any version; `.mxl` and timewise files are refused
 //! for now). A score exported by Playford comes back unchanged, apart from the list
 //! above. Other files are read as follows:
-//! - **Kept:** parts and their names (made unique), instruments, staves, clefs and
+//! - **Kept:** parts and their names (made unique), instruments (an instrument name the
+//!   table does not know is replaced by the table's instrument for its standard sound,
+//!   when it has one), staves, clefs and
 //!   clef changes, transposition (notes and keys come in at concert pitch), time
 //!   and key signatures, pickups (bars marked `implicit`), irregular and free bars,
 //!   notes, chords, rests, voices, tuplets, ties and slurs, title and composer, and

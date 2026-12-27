@@ -263,9 +263,23 @@ impl Writer<'_> {
             self.open(&format!("score-part id=\"{pid}\""));
             self.leaf("part-name", &part.name);
             if let Some(instrument) = &part.instrument {
+                // The table's sound and General MIDI program, by which other programs
+                // recognize the instrument and play it; only for an instrument the table
+                // knows by this text, so a file read back gets the same text.
+                let known = playford_core::instrument::find(instrument);
                 self.open(&format!("score-instrument id=\"{pid}-I1\""));
                 self.leaf("instrument-name", instrument);
+                if let Some(k) = known {
+                    self.leaf("instrument-sound", k.sound);
+                }
                 self.close("score-instrument");
+                if let Some(k) = known {
+                    let channel = crate::midi::CHANNELS[i % crate::midi::CHANNELS.len()];
+                    self.open(&format!("midi-instrument id=\"{pid}-I1\""));
+                    self.leaf("midi-channel", (channel + 1).to_string());
+                    self.leaf("midi-program", (k.program + 1).to_string());
+                    self.close("midi-instrument");
+                }
             }
             self.close("score-part");
         }
