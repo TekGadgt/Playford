@@ -124,18 +124,52 @@ pub fn prune(dir: &Path, days: u64) {
 /// names (a hard link), and makes a file it finds readable by others private.
 pub fn open_private_append(path: &Path) -> std::io::Result<fs::File> {
     let refuse = |why: &str| std::io::Error::other(format!("{why}; not writing through it"));
-    let before = fs::symlink_metadata(path).ok();
-    if before.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
-        return Err(refuse("it is a link"));
-    }
     let mut o = OpenOptions::new();
-    o.create(true).append(true);
+    o.append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    let f = o.open(path)?;
+    // A new file is created exclusively, which never follows a link; an existing one
+    // is looked at first and must be the very file then opened.
+    let (f, before) = match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => return Err(refuse("it is a link")),
+        Ok(m) => (o.open(path)?, Some(m)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match o.clone().create_new(true).open(path) {
+                Ok(f) => (f, None),
+                // Made in between: look again rather than follow it blindly.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return open_private_append_existing(path, &o, &refuse);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(e) => return Err(e),
+    };
+    check_opened(f, before.as_ref(), &refuse)
+}
+
+fn open_private_append_existing(
+    path: &Path,
+    o: &OpenOptions,
+    refuse: &dyn Fn(&str) -> std::io::Error,
+) -> std::io::Result<fs::File> {
+    let m = fs::symlink_metadata(path)?;
+    if m.file_type().is_symlink() {
+        return Err(refuse("it is a link"));
+    }
+    check_opened(o.open(path)?, Some(&m), refuse)
+}
+
+/// The checks on a record file once open: a regular file, the one looked at, with no
+/// other names, made private if others could read it.
+fn check_opened(
+    f: fs::File,
+    before: Option<&fs::Metadata>,
+    refuse: &dyn Fn(&str) -> std::io::Error,
+) -> std::io::Result<fs::File> {
     let meta = f.metadata()?;
     if !meta.is_file() {
         return Err(refuse("it is not a regular file"));
@@ -143,8 +177,7 @@ pub fn open_private_append(path: &Path) -> std::io::Result<fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        // The file opened must be the one looked at: nothing swapped in between.
-        if let Some(b) = &before
+        if let Some(b) = before
             && (b.ino() != meta.ino() || b.dev() != meta.dev())
         {
             return Err(refuse("it changed as it was opened"));
@@ -156,6 +189,8 @@ pub fn open_private_append(path: &Path) -> std::io::Result<fs::File> {
             f.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
     }
+    #[cfg(not(unix))]
+    let _ = before;
     Ok(f)
 }
 
