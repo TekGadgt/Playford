@@ -12,7 +12,7 @@ use crate::chord::Quality;
 use crate::name::PitchName;
 
 /// A chord symbol, read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ChordSymbol {
     pub root: PitchName,
     pub quality: Quality,

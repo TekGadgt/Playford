@@ -50,7 +50,7 @@ impl Voicing {
 
 /// A note already in the music that a chord sounds against: the top note of a fixed
 /// line (a melody, say) at the chord's start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FixedNote {
     /// Which fixed line, so motion can be followed from chord to chord.
     pub line: usize,
@@ -61,7 +61,7 @@ pub struct FixedNote {
 
 /// A chord to voice: its symbol, the key it is heard in (for the leading tone), and
 /// the fixed notes it sounds against.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ChordContext {
     pub symbol: ChordSymbol,
     pub key: Option<Key>,
@@ -413,7 +413,60 @@ pub fn motion_cost(
     to: &ChordContext,
     w: &Weights,
 ) -> f64 {
-    let (x, y) = (a.midi(), b.midi());
+    step_cost(a, &a.midi(), &b.midi(), &Step::between(from, to), w)
+}
+
+/// What [`motion_cost`] needs to know about a pair of chords, apart from their
+/// voicings: worked out once for a pair, not once for every pair of voicings.
+struct Step {
+    /// The fixed lines sounding at both chords: their MIDI keys at each.
+    fixed: Vec<(i32, i32)>,
+    /// The melody's MIDI keys at each chord, when one line is the melody at both.
+    melody: Option<(i32, i32)>,
+    root_moves: bool,
+    /// Notes that are the first chord's seventh.
+    sevenths: Vec<PitchName>,
+    /// The leading tone, when the first chord is a dominant whose root moves.
+    leading_tone: Option<PitchName>,
+}
+
+impl Step {
+    fn between(from: &ChordContext, to: &ChordContext) -> Step {
+        let fixed = from
+            .fixed
+            .iter()
+            .filter_map(|f| {
+                let g = to.fixed.iter().find(|g| g.line == f.line)?;
+                Some((f.pitch.midi(), g.pitch.midi()))
+            })
+            .collect();
+        let melody = match (from.melody(), to.melody()) {
+            (Some(f), Some(g)) if f.line == g.line => Some((f.pitch.midi(), g.pitch.midi())),
+            _ => None,
+        };
+        let root_moves = from.symbol.root != to.symbol.root;
+        let sevenths = from
+            .symbol
+            .tones()
+            .iter()
+            .map(|(t, _)| *t)
+            .filter(|t| from.role(*t) == Some(6))
+            .collect();
+        let leading_tone = (root_moves && from.is_dominant())
+            .then(|| from.leading_tone())
+            .flatten();
+        Step {
+            fixed,
+            melody,
+            root_moves,
+            sevenths,
+            leading_tone,
+        }
+    }
+}
+
+/// [`motion_cost`], from `a` (with MIDI keys `x`) to a voicing with MIDI keys `y`.
+fn step_cost(a: &Voicing, x: &[i32], y: &[i32], s: &Step, w: &Weights) -> f64 {
     let n = x.len().min(y.len());
     if n == 0 {
         return 0.0;
@@ -429,19 +482,15 @@ pub fn motion_cost(
         }
     }
     // Against each fixed line sounding at both chords.
-    for f in &from.fixed {
-        let Some(g) = to.fixed.iter().find(|g| g.line == f.line) else {
-            continue;
-        };
-        let (p, q) = (f.pitch.midi(), g.pitch.midi());
+    for &(p, q) in &s.fixed {
         for v in 0..n {
             cost += parallels(x[v].min(p), x[v].max(p), y[v].min(q), y[v].max(q), w);
         }
     }
     // The outer voices: the bass, and the melody when there is one, else the top voice.
-    let (top_from, top_to, top_is_ours) = match (from.melody(), to.melody()) {
-        (Some(f), Some(g)) if f.line == g.line => (f.pitch.midi(), g.pitch.midi(), false),
-        _ => (x[n - 1], y[n - 1], true),
+    let (top_from, top_to, top_is_ours) = match s.melody {
+        Some((f, g)) => (f, g, false),
+        None => (x[n - 1], y[n - 1], true),
     };
     if n >= 2 || !top_is_ours {
         let (bass, sop) = (y[0] - x[0], top_to - top_from);
@@ -456,18 +505,16 @@ pub fn motion_cost(
             cost += w.overlap;
         }
     }
-    let root_moves = from.symbol.root != to.symbol.root;
-    for v in 0..n {
-        let name = PitchName::of(a.pitches[v]);
-        if root_moves && from.role(name) == Some(6) && !matches!(x[v] - y[v], 1 | 2) {
-            cost += w.seventh;
+    if s.root_moves && !s.sevenths.is_empty() {
+        for v in 0..n {
+            if s.sevenths.contains(&PitchName::of(a.pitches[v])) && !matches!(x[v] - y[v], 1 | 2) {
+                cost += w.seventh;
+            }
         }
     }
     // The leading tone is ours to resolve only when our top voice is the top.
     if top_is_ours
-        && from.is_dominant()
-        && root_moves
-        && from.leading_tone() == Some(PitchName::of(a.pitches[n - 1]))
+        && s.leading_tone == Some(PitchName::of(a.pitches[n - 1]))
         && y[n - 1] - x[n - 1] != 1
     {
         cost += w.leading_tone;
@@ -481,19 +528,27 @@ const KEEP: usize = 120;
 /// The cheapest voicing of each chord of a progression, taken as a whole. `None` for
 /// a chord with no voicing in the ranges.
 pub fn voice_chords(chords: &[ChordContext], ranges: &Ranges, w: &Weights) -> Vec<Option<Voicing>> {
-    let lists: Vec<Vec<(Voicing, f64)>> = chords
+    // A chord heard again in the same key over the same fixed notes has the same
+    // voicings and costs: each list is worked out once.
+    let mut seen: std::collections::HashMap<&ChordContext, std::rc::Rc<Vec<(Voicing, f64)>>> =
+        std::collections::HashMap::new();
+    let lists: Vec<std::rc::Rc<Vec<(Voicing, f64)>>> = chords
         .iter()
         .map(|c| {
-            let mut l: Vec<(Voicing, f64)> = candidates(c, ranges)
-                .into_iter()
-                .map(|v| {
-                    let cost = chord_cost(&v, c, ranges, w);
-                    (v, cost)
+            seen.entry(c)
+                .or_insert_with(|| {
+                    let mut l: Vec<(Voicing, f64)> = candidates(c, ranges)
+                        .into_iter()
+                        .map(|v| {
+                            let cost = chord_cost(&v, c, ranges, w);
+                            (v, cost)
+                        })
+                        .collect();
+                    l.sort_by(|a, b| a.1.total_cmp(&b.1));
+                    l.truncate(KEEP);
+                    std::rc::Rc::new(l)
                 })
-                .collect();
-            l.sort_by(|a, b| a.1.total_cmp(&b.1));
-            l.truncate(KEEP);
-            l
+                .clone()
         })
         .collect();
     // Viterbi over the chords that have voicings; one with none breaks the chain.
@@ -507,21 +562,20 @@ pub fn voice_chords(chords: &[ChordContext], ranges: &Ranges, w: &Weights) -> Ve
         let start = i;
         let mut best: Vec<f64> = lists[i].iter().map(|(_, c)| *c).collect();
         let mut back: Vec<Vec<usize>> = vec![vec![0; best.len()]];
+        let mut prev_midi: Vec<Vec<i32>> = lists[i].iter().map(|(v, _)| v.midi()).collect();
         i += 1;
         while i < chords.len() && !lists[i].is_empty() {
             let (prev, cur) = (&lists[i - 1], &lists[i]);
+            let step = Step::between(&chords[i - 1], &chords[i]);
+            let cur_midi: Vec<Vec<i32>> = cur.iter().map(|(v, _)| v.midi()).collect();
             let mut next = Vec::with_capacity(cur.len());
             let mut ptr = Vec::with_capacity(cur.len());
-            for (b, cb) in cur {
+            for ((_, cb), y) in cur.iter().zip(&cur_midi) {
                 let (j, cost) = prev
                     .iter()
+                    .zip(&prev_midi)
                     .enumerate()
-                    .map(|(j, (a, _))| {
-                        (
-                            j,
-                            best[j] + motion_cost(a, &chords[i - 1], b, &chords[i], w),
-                        )
-                    })
+                    .map(|(j, ((a, _), x))| (j, best[j] + step_cost(a, x, y, &step, w)))
                     .min_by(|p, q| p.1.total_cmp(&q.1))
                     .expect("never empty");
                 next.push(cost + cb);
@@ -529,6 +583,7 @@ pub fn voice_chords(chords: &[ChordContext], ranges: &Ranges, w: &Weights) -> Ve
             }
             best = next;
             back.push(ptr);
+            prev_midi = cur_midi;
             i += 1;
         }
         let mut k = (0..best.len())

@@ -6,7 +6,10 @@ use std::collections::HashSet;
 use imbl::Vector;
 
 use crate::command::*;
-use crate::edit::{self, fill_with_rests, place, place_block, prune_ties, resize_measure};
+use crate::edit::{
+    self, BarShape, fill_with_rests, place, place_block, prune_ties, rebuild_voice_in,
+    resize_measure,
+};
 use crate::error::{CommandError, ErrorCode};
 use crate::fraction::Fraction;
 use crate::ids::*;
@@ -404,12 +407,20 @@ fn insert_measures(
         score.measures.insert(index + k, mid);
         created.push(AnyId::Measure(mid));
     }
+    // Every new bar is a regular bar in the same meter: one shape for them all,
+    // since working it out walks back through the measures.
+    let shape = BarShape::with_time(score, index, time, time.bar_length());
     let staves: Vec<StaffId> = score.staves().map(|s| s.id).collect();
     for k in 0..count as usize {
-        let mid = score.measures[index + k];
-        let bar = score.measure_length(index + k);
-        for sid in &staves {
-            fill_with_rests(score, ids, *sid, mid, bar)?;
+        let measure = score.measures[index + k];
+        for staff in &staves {
+            score.clear_staff_measure(*staff, measure);
+            let loc = EventLoc {
+                staff: *staff,
+                measure,
+                voice: 1,
+            };
+            rebuild_voice_in(score, ids, loc, Vec::new(), shape)?;
         }
     }
     Ok(created)

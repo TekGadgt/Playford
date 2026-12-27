@@ -243,7 +243,12 @@ pub(crate) fn cells(
         starts.push(t);
         t += *l;
     }
-    let time = |p: TimePoint| score.measure_index(p.measure).map(|i| starts[i] + p.offset);
+    // Bar indices by ID, once: looking each span's bar up in turn is linear in the
+    // score, and this runs for every line of bars written.
+    let index: std::collections::HashMap<_, usize> = (0..score.measure_count())
+        .filter_map(|i| Some((score.measure_id_at(i)?, i)))
+        .collect();
+    let time = |p: TimePoint| index.get(&p.measure).map(|i| starts[*i] + p.offset);
     let (lo, hi) = (starts[start], starts[end - 1] + shapes[end - 1].1);
     let spans: Vec<(AnnotationId, &HarmonySpan, Fraction, Fraction)> = score
         .harmony_spans()
