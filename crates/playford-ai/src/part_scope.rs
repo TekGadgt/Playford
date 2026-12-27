@@ -1,7 +1,9 @@
-//! Part and full-score generation (DESIGN §7.3), the part scope: one part written
-//! against the parts already there, such as a countermelody, a bass line or a descant.
-//! The part is one the score has, rewritten in the bars chosen (or the whole score), or
-//! a new one, added where its instrument goes in score order.
+//! Part and full-score generation (DESIGN §7.3), in a score that has parts: the part
+//! scope, one part written against the parts already there (a countermelody, a bass
+//! line, a descant), either one the score has, rewritten in the bars chosen (or the
+//! whole score), or a new one, added where its instrument goes in score order; and the
+//! measure-range scope, the bars chosen written in the parts the score has (all, or
+//! those named).
 //!
 //! The model writes the part's music as PTF music lines (`written`), some bars at a
 //! time for a long stretch, seeing the score around them and the part's bars written so
@@ -141,15 +143,22 @@ pub(crate) fn run(cx: &Context) -> Result<Outcome, AiError> {
             ));
         }
     }
-    let Some(name) = text_arg(cx, "part") else {
+    let name = text_arg(cx, "part");
+    let named = text_arg(cx, "parts");
+    if name.is_some() && named.is_some() {
         return invalid(
-            "this score has parts already: say which part to write, in part (a new name adds a part)".into(),
+            "give part (one part, perhaps new) or parts (the parts to write in the bars chosen), not both".into(),
         );
-    };
+    }
+    if name.is_none() && cx.bars.is_none() {
+        return invalid(
+            "this score has parts already: say which part to write, in part (a new name adds a part), or choose bars to write in its parts".into(),
+        );
+    }
     let Some(prompt) = text_arg(cx, "prompt") else {
         return invalid("say what to write, in prompt".into());
     };
-    if name.chars().any(|c| c == '"' || c.is_control()) {
+    if name.is_some_and(|n| n.chars().any(|c| c == '"' || c.is_control())) {
         return invalid("a part's name has no quotes or control characters".into());
     }
     let total = score.measure_count();
@@ -158,31 +167,74 @@ pub(crate) fn run(cx: &Context) -> Result<Outcome, AiError> {
     }
     let range = cx.bars.clone().unwrap_or(0..total);
 
-    // The part: one the score has, or a new one added on a scratch copy.
+    // The parts: those the score has, or a new one added on a scratch copy.
     let mut doc = Document::scratch(score, 0);
-    let existing = score.parts().find(|p| p.name.eq_ignore_ascii_case(name));
-    let (part, new) = match existing {
-        Some(p) => {
+    let replace = arg_bool(&cx.args, "replace")?.unwrap_or(false);
+    let (targets, new) = match name {
+        None => {
             for arg in ["instrument", "before"] {
                 if text_arg(cx, arg).is_some() {
+                    return invalid(format!("{arg} is for a new part, named in part"));
+                }
+            }
+            let parts: Vec<&playford_core::Part> = match named {
+                None => score.parts().collect(),
+                Some(names) => names
+                    .split(',')
+                    .map(|n| {
+                        score
+                            .parts()
+                            .find(|p| p.name.eq_ignore_ascii_case(n.trim()))
+                            .ok_or_else(|| {
+                                AiError::Invalid(format!("no part is named {:?}", n.trim()))
+                            })
+                    })
+                    .collect::<Result<_, _>>()?,
+            };
+            let full: Vec<&str> = parts
+                .iter()
+                .filter(|p| {
+                    let staves: Vec<StaffId> = p.staves.iter().copied().collect();
+                    has_notes(score, &staves, &range)
+                })
+                .map(|p| p.name.as_str())
+                .collect();
+            if !replace && !full.is_empty() {
+                return invalid(format!(
+                    "{} {} notes in those bars; pass replace=true to rewrite them, or choose other bars or parts",
+                    full.join(", "),
+                    if full.len() == 1 { "has" } else { "have" }
+                ));
+            }
+            let mut ids: Vec<PartId> = Vec::new();
+            for p in parts {
+                if !ids.contains(&p.id) {
+                    ids.push(p.id);
+                }
+            }
+            (ids, None)
+        }
+        Some(name) => match score.parts().find(|p| p.name.eq_ignore_ascii_case(name)) {
+            Some(p) => {
+                for arg in ["instrument", "before"] {
+                    if text_arg(cx, arg).is_some() {
+                        return invalid(format!(
+                            "{} is in the score already, so {arg} is not used; it is for a new part",
+                            p.name
+                        ));
+                    }
+                }
+                let staves: Vec<StaffId> = p.staves.iter().copied().collect();
+                if !replace && has_notes(score, &staves, &range) {
                     return invalid(format!(
-                        "{} is in the score already, so {arg} is not used; it is for a new part",
+                        "{} has notes in those bars; pass replace=true to rewrite them, or choose other bars",
                         p.name
                     ));
                 }
+                (vec![p.id], None)
             }
-            let staves: Vec<StaffId> = p.staves.iter().copied().collect();
-            if !arg_bool(&cx.args, "replace")?.unwrap_or(false) && has_notes(score, &staves, &range)
-            {
-                return invalid(format!(
-                    "{} has notes in those bars; pass replace=true to rewrite them, or choose other bars",
-                    p.name
-                ));
-            }
-            (p.id, None)
-        }
-        None => {
-            let ins = match text_arg(cx, "instrument") {
+            None => {
+                let ins = match text_arg(cx, "instrument") {
                 Some(i) => instrument::find(i).ok_or_else(|| {
                     AiError::Invalid(format!(
                         "{i:?} is not an instrument in Playford's table (`playford instruments`)"
@@ -194,42 +246,49 @@ pub(crate) fn run(cx: &Context) -> Result<Outcome, AiError> {
                     ))
                 })?,
             };
-            let before = match text_arg(cx, "before") {
-                Some(b) => Some(
-                    score
-                        .parts()
-                        .find(|p| p.name.eq_ignore_ascii_case(b))
-                        .map(|p| p.id)
-                        .ok_or_else(|| AiError::Invalid(format!("no part is named {b:?}")))?,
-                ),
-                None => place(score, ins),
-            };
-            doc.apply(&Transaction::single(Command::AddPart {
-                name: name.to_string(),
-                instrument: Some(ins.id.to_string()),
-                staves: None,
-                transposition: None,
-                before: before.map(|id| PartRef::Id { id }),
-            }))
-            .map_err(|e| AiError::Invalid(format!("the part could not be added: {}", e.message)))?;
-            let id = doc
-                .score()
-                .parts()
-                .find(|p| p.name == name)
-                .map(|p| p.id)
-                .expect("just added");
-            (id, Some(before))
-        }
+                let before = match text_arg(cx, "before") {
+                    Some(b) => Some(
+                        score
+                            .parts()
+                            .find(|p| p.name.eq_ignore_ascii_case(b))
+                            .map(|p| p.id)
+                            .ok_or_else(|| AiError::Invalid(format!("no part is named {b:?}")))?,
+                    ),
+                    None => place(score, ins),
+                };
+                doc.apply(&Transaction::single(Command::AddPart {
+                    name: name.to_string(),
+                    instrument: Some(ins.id.to_string()),
+                    staves: None,
+                    transposition: None,
+                    before: before.map(|id| PartRef::Id { id }),
+                }))
+                .map_err(|e| {
+                    AiError::Invalid(format!("the part could not be added: {}", e.message))
+                })?;
+                let id = doc
+                    .score()
+                    .parts()
+                    .find(|p| p.name == name)
+                    .map(|p| p.id)
+                    .expect("just added");
+                (vec![id], Some(before))
+            }
+        },
     };
     let mut so_far = doc.score().clone();
-    let shown_name = so_far
-        .part(part)
+    let shown_name = targets
+        .iter()
+        .filter_map(|t| so_far.part(*t))
         .map(|p| p.name.clone())
-        .unwrap_or_default();
-    let staves: Vec<StaffId> = so_far
-        .part(part)
-        .map(|p| p.staves.iter().copied().collect())
-        .unwrap_or_default();
+        .collect::<Vec<_>>()
+        .join(", ");
+    let staves: Vec<StaffId> = targets
+        .iter()
+        .filter_map(|t| so_far.part(*t))
+        .flat_map(|p| p.staves.iter().copied())
+        .collect();
+    let one = targets.len() == 1;
 
     // The music, some bars at a time.
     let pieces = pieces(&range);
@@ -237,7 +296,7 @@ pub(crate) fn run(cx: &Context) -> Result<Outcome, AiError> {
     let mut written: Vec<String> = Vec::new();
     let mut report = String::new();
     for (k, piece) in pieces.iter().enumerate() {
-        let sheet = Sheet::new(&so_far, &[part], piece);
+        let sheet = Sheet::new(&so_far, &targets, piece);
         let (a, b) = sheet.bars();
         let heads = sheet
             .line_heads()
@@ -247,23 +306,25 @@ pub(crate) fn run(cx: &Context) -> Result<Outcome, AiError> {
             .join(", ");
         let system = format!(
             "{PREAMBLE}\n\n\
-You are a composer writing one part into a score, against the music already there: {}. \
-Fit it to that music: its harmony (the harmony lines, if any, and Playford's analysis show \
-the chords), its phrases, rhythm and character. Give the part a line of its own that its \
-player would enjoy and can play, and let it rest where the music is better without it.\n\n\
-Write `music` as PTF music lines without IDs for this part only, one line per staff and \
-voice used, starting {heads}. {}. Every bar adds up to its length; a staff or voice you \
-leave out rests, and whatever the part holds in these bars now is replaced. Write a \
-transposing part's pitches as PTF writes them (the part line says how it transposes). \
-Playford checks the part and sends back what does not fit: bars that do not add up, notes \
-outside its range, and once, what the common-practice voice-leading rules find against the \
-other parts (parallel fifths and octaves, crossing, unresolved tendency tones and the like); \
-a style that breaks a rule on purpose may keep it, saying so in the description.",
-            if new.is_some() {
-                "a new part"
-            } else {
-                "a part rewritten in some bars"
+You are a composer writing {} into a score, against the music already there. Fit it to \
+that music: its harmony (the harmony lines, if any, and Playford's analysis show the \
+chords), its phrases, rhythm and character, and to the bars before and after, so it follows \
+on and leads on. Give each part a line its player would enjoy and can play, and let a part \
+rest where the music is better without it.\n\n\
+Write `music` as PTF music lines without IDs for {} only, one line per staff and voice \
+used, starting {heads}. {}. Every bar adds up to its length; a staff or voice you leave out \
+rests, and whatever these staves hold in these bars now is replaced. Write a transposing \
+part's pitches as PTF writes them (the part lines say how they transpose). Playford checks \
+the music and sends back what does not fit: bars that do not add up, notes outside a part's \
+range, and once, what the common-practice voice-leading rules find (parallel fifths and \
+octaves, crossing, unresolved tendency tones and the like); a style that breaks a rule on \
+purpose may keep it, saying so in the description.",
+            match (&new, one) {
+                (Some(_), _) => "one new part",
+                (None, true) => "one part, rewritten in some bars",
+                (None, false) => "some bars of the parts named below",
             },
+            if one { "this part" } else { "these parts" },
             sheet.part_words(&so_far),
         );
         let window = piece.start.saturating_sub(BEFORE)..(piece.end + AFTER).min(total);
@@ -274,7 +335,7 @@ a style that breaks a rule on purpose may keep it, saying so in the description.
         if count > 1 {
             let _ = write!(
                 user,
-                " This is stretch {} of {count} of the part (bars {} to {} in all); the part's bars before it are written already.",
+                " This is stretch {} of {count} (bars {} to {} in all); the bars before it are written already.",
                 k + 1,
                 score.measure_number(range.start),
                 score.measure_number(range.end - 1)
@@ -317,9 +378,9 @@ a style that breaks a rule on purpose may keep it, saying so in the description.
         .map(|m| format!("{}\n", m.trim_end()))
         .collect();
     let unusable =
-        |e: String| AiError::Unusable(format!("Playford could not put the part together: {e}"));
+        |e: String| AiError::Unusable(format!("Playford could not put the music together: {e}"));
     let tx = match new {
-        None => Sheet::new(score, &[part], &range)
+        None => Sheet::new(score, &targets, &range)
             .music(score, &music)
             .map_err(unusable)?,
         Some(before) => {
@@ -338,7 +399,7 @@ a style that breaks a rule on purpose may keep it, saying so in the description.
                 )
             };
             let mut text = String::from("ptf 1\n");
-            for line in line_of(&so_far, part, IdMode::None).lines() {
+            for line in line_of(&so_far, targets[0], IdMode::None).lines() {
                 if line.starts_with("part ") {
                     text.push_str(line);
                     text.push('\n');
@@ -396,7 +457,11 @@ a style that breaks a rule on purpose may keep it, saying so in the description.
     Ok(Outcome {
         text: format!(
             "{} {shown_name} in bars {} to {}:\n{report}",
-            if new.is_some() { "Added" } else { "Rewrote" },
+            match (&new, replace) {
+                (Some(_), _) => "Added",
+                (None, true) => "Rewrote",
+                (None, false) => "Wrote",
+            },
             score.measure_number(range.start),
             score.measure_number(range.end - 1)
         ),
@@ -544,6 +609,62 @@ vc 1-4: | C3:1 | F2:1 | G2:1 | C3:1 |
     }
 
     #[test]
+    fn chosen_bars_are_written_in_the_parts() {
+        // Bars with notes: refused before anything is spent, unless replace.
+        let (out, requests, _) = run(Some(1..3), json!({"prompt": "x"}), &[]);
+        let e = out.unwrap_err().to_string();
+        assert!(e.contains("Violin, Cello have notes"), "{e}");
+        assert!(requests.is_empty());
+
+        let both =
+            written("violin 2-3: | F5:2 A5:2 | G5:2 F5:2 |\ncello 2-3: | F2:2 A2:2 | G2:1 |");
+        let (out, requests, score) = run(
+            Some(1..3),
+            json!({"prompt": "more movement", "replace": true}),
+            &[&both, &both],
+        );
+        let out = out.unwrap();
+        let sent = serde_json::to_string(&requests[0]).unwrap();
+        assert!(
+            sent.contains("`violin 2-3: | ... |`, `cello 2-3: | ... |`"),
+            "{sent}"
+        );
+        assert!(
+            sent.contains("some bars of the parts named below"),
+            "{sent}"
+        );
+        let text = after(&score, out.transaction.as_ref().unwrap());
+        assert!(
+            text.contains("| E5:1 | F5:2 A5:2 | G5:2 F5:2 | E5:1 |"),
+            "{text}"
+        );
+        assert!(
+            text.contains("| C3:1 | F2:2 A2:2 | G2:1 | C3:1 |"),
+            "{text}"
+        );
+        assert!(
+            out.text
+                .starts_with("Rewrote Violin, Cello in bars 2 to 3:"),
+            "{}",
+            out.text
+        );
+
+        // Only the parts named; a line for another goes back.
+        let other = written("cello 2-3: | F2:2 A2:2 | G2:1 |");
+        let violin = written("violin 2-3: | F5:2 A5:2 | G5:2 F5:2 |");
+        let (out, requests, score) = run(
+            Some(1..3),
+            json!({"prompt": "x", "parts": "violin", "replace": true}),
+            &[&other, &violin, &violin],
+        );
+        let out = out.unwrap();
+        let back = serde_json::to_string(&requests[1].messages).unwrap();
+        assert!(back.contains("music line 1"), "{back}");
+        let text = after(&score, out.transaction.as_ref().unwrap());
+        assert!(text.contains("| C3:1 | F2:1 | G2:1 | C3:1 |"), "{text}");
+    }
+
+    #[test]
     fn voice_leading_against_the_others_goes_back_once() {
         // Parallel fifths with the cello.
         let fifths = written("viola 1-4: | G3:1 | C4:1 | D4:1 | G3:1 |");
@@ -588,6 +709,11 @@ vc 1-4: | C3:1 | F2:1 | G2:1 | C3:1 |
                 json!({"prompt": "x", "part": "Viola", "before": "Oboe"}),
                 "no part is named \"Oboe\"",
             ),
+            (
+                json!({"prompt": "x", "part": "Viola", "parts": "Cello"}),
+                "not both",
+            ),
+            (json!({"prompt": "x", "parts": "Cello"}), "or choose bars"),
             (
                 json!({"prompt": "x", "part": "Viola", "stage": "plan"}),
                 "stage is for",

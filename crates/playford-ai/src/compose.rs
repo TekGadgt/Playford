@@ -757,7 +757,7 @@ impl Feature for Compose {
         FeatureInfo {
             id: "compose",
             title: "Compose a piece",
-            description: "Writes music from a request. Into a score with no parts (`playford new`), a whole piece: first a plan (parts, meter, key, tempo, and sections with their harmony), then the music, a section at a time; with stage=plan it stops at the plan, to be edited and passed back as plan. Into a score with parts, one part (part), new or rewritten, against the others, over the bars chosen or the whole score.",
+            description: "Writes music from a request. Into a score with no parts (`playford new`), a whole piece: first a plan (parts, meter, key, tempo, and sections with their harmony), then the music, a section at a time; with stage=plan it stops at the plan, to be edited and passed back as plan. Into a score with parts, one part (part), new or rewritten, against the others, over the bars chosen or the whole score; or, with bars chosen and no part, those bars in the parts the score has (all, or parts).",
             args_schema: json!({
                 "type": "object",
                 "properties": {
@@ -767,7 +767,8 @@ impl Feature for Compose {
                     "part": {"type": "string", "description": "In a score with parts: the part to write, by name. A part the score has is rewritten in the bars; a new name adds a part."},
                     "instrument": {"type": "string", "description": "A new part's instrument, from the table (\"cello\"). By default found from the part's name."},
                     "before": {"type": "string", "description": "Put a new part above this one. By default it goes where its instrument does in score order."},
-                    "replace": {"type": "boolean", "description": "Allow rewriting a part that has notes in the bars."}
+                    "parts": {"type": "string", "description": "With bars chosen and no part: the parts to write in them, by name, separated by commas (\"Flute, Piano\"). By default every part."},
+                    "replace": {"type": "boolean", "description": "Allow rewriting parts that have notes in the bars."}
                 },
                 "additionalProperties": false,
             }),
@@ -781,7 +782,7 @@ impl Feature for Compose {
         if score.parts().next().is_some() {
             return crate::part_scope::run(cx);
         }
-        for arg in ["part", "instrument", "before", "replace"] {
+        for arg in ["part", "parts", "instrument", "before", "replace"] {
             if !cx.args[arg].is_null() {
                 return Err(AiError::Invalid(format!(
                     "{arg} is for writing one part into a score that has parts; this one has none, so compose writes a whole piece"
