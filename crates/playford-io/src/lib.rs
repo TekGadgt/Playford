@@ -1,4 +1,5 @@
-//! Text format (PTF), MusicXML, MIDI and native file I/O. See docs/DESIGN.md §5.
+//! Text format (PTF), MusicXML, MIDI and native file I/O. See [the design](https://github.com/TekGadgt/playford/blob/main/docs/DESIGN.md),
+//! §5.
 
 pub mod midi;
 pub mod musicxml;

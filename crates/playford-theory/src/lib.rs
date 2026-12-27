@@ -1,4 +1,4 @@
-//! Music theory engine (DESIGN §6). Deterministic, with no AI: it works out the facts
+//! Music theory engine ([the design](https://github.com/TekGadgt/playford/blob/main/docs/DESIGN.md), §6). Deterministic, with no AI: it works out the facts
 //! (what sounds when, which chords those notes can be, which keys fit, what breaks the
 //! part-writing rules) so that models and people can do the interpreting.
 //!

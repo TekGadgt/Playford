@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+# The tests use fixtures and helpers from elsewhere in the repository.
+exclude = ["tests/"]
 categories = ["multimedia::audio", "data-structures", "accessibility"]
 keywords = ["music", "notation", "score", "scorewriter", "undo"]
 

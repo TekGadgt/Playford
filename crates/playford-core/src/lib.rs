@@ -2,7 +2,7 @@
 //! undo and previews. It has no UI and depends on no other Playford crate.
 //!
 //! The only way to change a score is to run [`Command`]s through a [`Document`]. See
-//! `docs/DESIGN.md` for the design.
+//! [the design](https://github.com/TekGadgt/playford/blob/main/docs/DESIGN.md).
 
 mod annotation;
 mod build;

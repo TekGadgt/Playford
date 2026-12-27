@@ -1,4 +1,4 @@
-//! AI provider adapters and feature pipelines (milestone 2). See docs/DESIGN.md §7.
+//! AI provider adapters and feature pipelines (milestone 2). See [the design](https://github.com/TekGadgt/playford/blob/main/docs/DESIGN.md), §7.
 //!
 //! - [`provider`]: the provider-neutral request and response, and the [`Provider`] trait.
 //! - [`anthropic`], [`openai`]: adapters. [`mock`]: scripted, recording and replaying
