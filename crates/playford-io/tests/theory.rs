@@ -796,3 +796,28 @@ fn a_pattern_must_name_a_part_being_voiced() {
             .contains("no part is named")
     );
 }
+
+/// Horn and bassoon in octaves, in a quintet and in a larger score.
+fn octaves_found(extra_parts: usize) -> bool {
+    let mut text = String::from(
+        "ptf 1\npart fl \"Flute\"\npart ob \"Oboe\"\npart cl \"Clarinet\"\npart hn \"Horn\"\npart bn \"Bassoon\" clefs bass\n",
+    );
+    for i in 0..extra_parts {
+        text += &format!("part x{i} \"Violin {}\"\n", i + 1);
+    }
+    text += "global 1: | time 4/4 key C major |\n\
+             hn 1: | C4:2 D4:2 |\n\
+             bn 1: | C3:2 D3:2 |\n";
+    let (_, a) = run(&text, &Options::default());
+    a.issues.iter().any(|i| i.rule == Rule::ParallelOctaves)
+}
+
+#[test]
+fn chamber_music_is_one_texture_and_larger_scores_go_by_family() {
+    // A wind quintet's horn is brass, the rest woodwinds: it is still checked
+    // against them.
+    assert!(octaves_found(0));
+    assert!(octaves_found(3), "an octet is chamber music");
+    // Past an octet, doublings across families are orchestration.
+    assert!(!octaves_found(4));
+}

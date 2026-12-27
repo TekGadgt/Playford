@@ -168,6 +168,9 @@ pub struct Context<'a> {
 }
 
 /// Runs the rules over some slices, which must be in time order.
+/// Most parts checked as one texture (an octet); more are checked by family.
+pub const CHAMBER: usize = 8;
+
 pub fn check(score: &Score, slices: &[Slice], cx: &Context, rules: &Rules) -> Vec<Issue> {
     let mut c = Checker {
         score,
@@ -277,7 +280,15 @@ impl Checker<'_> {
         self.families.get(&part).copied().flatten()
     }
 
+    /// The group a part's lines are checked in. Chamber music, up to an octet, is
+    /// one texture: every part is checked against every other, and its outer lines
+    /// are the highest and lowest sounding (a soloist over a piano is the top line,
+    /// the piano's right hand an inner one). A larger score is checked by sections
+    /// of one instrument family, since doublings across families are orchestration.
     fn group(&self, part: PartId) -> Option<Family> {
+        if self.score.parts().count() <= CHAMBER {
+            return None;
+        }
         self.instrument(part).map(|i| i.family)
     }
 

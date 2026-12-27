@@ -661,11 +661,21 @@ fn step_cost(a: &Voicing, x: &[i32], y: &[i32], doubles: bool, s: &Step, w: &Wei
             cost += parallels(x[i].min(p), x[i].max(p), y[j].min(q), y[j].max(q), w);
         }
     }
-    // The outer voices: the bass, and the melody when there is one, else the top voice.
+    // The outer voices: the bass, and the melody when there is one, else the top
+    // voice. Each is the line that is outer at the second chord, followed from its own
+    // last note; a line coming in has no motion into it.
     let top_is_ours = s.melody.is_none();
-    if both && (!top_is_ours || (x.len() >= 2 && y.len() >= 2)) {
-        let (top_from, top_to) = s.melody.unwrap_or((x[x.len() - 1], y[y.len() - 1]));
-        let (bass, sop) = (y[0] - x[0], top_to - top_from);
+    let from_of = |j: usize| s.pairs.iter().find(|p| p.1 == j).map(|p| x[p.0]);
+    let bass_from = if y.is_empty() { None } else { from_of(0) };
+    let top = if top_is_ours {
+        (y.len() >= 2)
+            .then(|| from_of(y.len() - 1).map(|f| (f, y[y.len() - 1])))
+            .flatten()
+    } else {
+        s.melody
+    };
+    if let (Some(b0), Some((top_from, top_to))) = (bass_from, top) {
+        let (bass, sop) = (y[0] - b0, top_to - top_from);
         let outer = (top_to - y[0]).rem_euclid(12);
         if bass.signum() == sop.signum() && bass != 0 && sop.abs() > 2 && (outer == 0 || outer == 7)
         {
