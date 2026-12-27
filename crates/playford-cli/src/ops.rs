@@ -27,6 +27,10 @@ pub fn new_score(
     title: Option<&str>,
     composer: Option<&str>,
 ) -> Result<Document, Failure> {
+    // Time, key and clefs go into the PTF text as words, so each must be one: a
+    // newline or `|` in one would add lines or cells of its own.
+    plain_words("time signature", time, |c| c.is_ascii_digit() || c == '/')?;
+    plain_words("key", key, |c| c.is_alphanumeric() || "#♯♭".contains(c))?;
     let mut text = String::from("ptf 1\n");
     if let Some(t) = title {
         text += &format!("title {}\n", quote(t));
@@ -53,6 +57,9 @@ pub fn new_score(
         text += &format!("part p{} {}", i + 1, quote(name));
         if let Some(inst) = known {
             text += &format!(" instrument {}", quote(inst.id));
+        }
+        if let Some(c) = &clefs {
+            plain_words("clef", c, |c| c.is_ascii_alphanumeric())?;
         }
         let clefs = clefs.unwrap_or_else(|| {
             known.map_or("treble".to_string(), |i| {
@@ -87,6 +94,18 @@ pub fn new_score(
                 .join("\n"),
         )
     })
+}
+
+/// Refuses text that is not words of the given characters, separated by spaces.
+fn plain_words(what: &str, text: &str, ok: impl Fn(char) -> bool) -> Result<(), Failure> {
+    let words: Vec<&str> = text.split(' ').filter(|w| !w.is_empty()).collect();
+    if words.is_empty() || words.iter().any(|w| !w.chars().all(&ok)) {
+        return Err(Failure(format!(
+            "{:?} is not a {what}",
+            crate::report::safe(text)
+        )));
+    }
+    Ok(())
 }
 
 /// The instrument table as text: ID, name, sounding range, comfortable range, and

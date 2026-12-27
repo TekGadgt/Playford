@@ -649,3 +649,32 @@ fn a_reader_that_stops_early_gets_no_panic() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("panicked"), "{err}");
 }
+
+#[test]
+fn new_score_options_cannot_add_lines_of_their_own() {
+    let d = dir();
+    for args in [
+        vec!["--time", "4/4 key C major |\nglobal 2: | time 3/4"],
+        vec!["--key", "C major |\ntitle \"x\""],
+        vec!["--part", "Violin:treble\npart q \"Q\""],
+    ] {
+        let mut all = vec!["new", "s.ptf"];
+        all.extend(args.iter().copied());
+        let out = playford(&all, &d);
+        assert!(!out.status.success(), "{args:?} was accepted");
+        assert!(!d.join("s.ptf").exists());
+    }
+    ok(
+        &[
+            "new",
+            "s.ptf",
+            "--time",
+            "6/8",
+            "--key",
+            "F# minor",
+            "--part",
+            "Piano:treble,bass",
+        ],
+        &d,
+    );
+}
