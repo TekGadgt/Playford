@@ -97,3 +97,8 @@ pub use values::{
     BaseValue, Clef, KeySignature, MAX_DOTS, MAX_PER_MINUTE, MeasureKind, Mode, NoteValue, Tempo,
     TimeSignature, Transposition,
 };
+
+/// The README's examples, compiled and run as doctests.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;

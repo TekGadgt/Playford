@@ -1,5 +1,5 @@
 //! `replace_bars`: replace what one voice of one staff holds in consecutive measures.
-//! This is how a PTF chunk is applied (docs/PTF.md, "How documents are used").
+//! This is how a PTF chunk is applied (crates/playford-cli/docs/PTF.md, "How documents are used").
 //!
 //! Everything is checked before anything changes. Then the old events are removed,
 //! the new ones placed (keeping the IDs the caller named), rests regrouped and ties

@@ -1,9 +1,9 @@
-//! PTF, the Playford Text Format (`docs/PTF.md`): a compact text form of the score
+//! PTF, the Playford Text Format (`crates/playford-cli/docs/PTF.md`): a compact text form of the score
 //! that models read and write, and, with every ID written, Playford's native file format.
 //!
 //! - [`parse`] turns text into an [`ast::Ast`] (syntax only).
 //! - [`load`] parses and builds a [`Document`], checking bar lengths, ties and IDs.
-//! - [`write`] turns a score back into text; [`save`] writes a whole document losslessly.
+//! - [`write()`] turns a score back into text; [`save`] writes a whole document losslessly.
 //! - [`chunk`] checks some bars of some staves against a score and turns them into a
 //!   transaction; [`preview_chunk`] opens that as a preview.
 

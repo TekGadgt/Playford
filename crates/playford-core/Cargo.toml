@@ -3,8 +3,13 @@ name = "playford-core"
 description = "Playford's core: score model, stable IDs, commands, validation, transactions, undo and previews."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+categories = ["multimedia::audio", "data-structures", "accessibility"]
+keywords = ["music", "notation", "score", "scorewriter", "undo"]
 
 [dependencies]
 imbl.workspace = true

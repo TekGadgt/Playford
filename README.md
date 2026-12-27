@@ -14,7 +14,7 @@ Status: early development. Milestone 1 (the core) is complete; milestone 2 (theo
 | `playford-session` | A score being worked on, and what Playford says about it (shared by the CLI and the browser) |
 | `playford-wasm` | The engine as WebAssembly, for the demo on playford.app (not published) |
 | `playford-ai` | AI provider adapters and feature pipelines (M2) |
-| `playford-cli` | Command-line tool and MCP server |
+| `playford` (in `crates/playford-cli`) | Command-line tool and MCP server |
 
 Each crate may depend only on crates above it in this table.
 
@@ -57,26 +57,26 @@ playford shell prog.ptf                   # edit it interactively, with undo; ty
 
 ## Using the command-line tool
 
-Scores are PTF files ([docs/PTF.md](docs/PTF.md)); commands are JSON, the same commands AI models use (`playford schema` prints them).
+Scores are PTF files ([crates/playford-cli/docs/PTF.md](crates/playford-cli/docs/PTF.md)); commands are JSON, the same commands AI models use (`playford schema` prints them).
 
 ```sh
-cargo run -p playford-cli -- new song.ptf --part Flute --part "Piano:treble,bass" --bars 8 --time 3/4 --key "G major"
-cargo run -p playford-cli -- show song.ptf --bars 1-4 --part Flute
-cargo run -p playford-cli -- run song.ptf commands.json      # a transaction, a command, or a list
-cargo run -p playford-cli -- apply song.ptf chunk.ptf --dry-run
-cargo run -p playford-cli -- check song.ptf
-cargo run -p playford-cli -- describe song.ptf --bars 1-4    # in words, for screen readers
-cargo run -p playford-cli -- analyze song.ptf                # key, chords, voice-leading and range checks
-cargo run -p playford-cli -- export song.ptf                 # MusicXML 4.0, as song.musicxml (or -o FILE)
-cargo run -p playford-cli -- export song.ptf -o song.mid     # MIDI
-cargo run -p playford-cli -- import score.musicxml           # MusicXML to PTF, listing anything lost
-cargo run -p playford-cli -- analyze song.ptf --write        # save the chords as harmony spans
-cargo run -p playford-cli -- voice song.ptf --part Piano     # voice the harmony as piano chords (or --style chorale)
-cargo run -p playford-cli -- voice q.ptf --part Oboe --part Horn --part Bassoon --rest "Bassoon: 5-8"
+cargo run -p playford -- new song.ptf --part Flute --part "Piano:treble,bass" --bars 8 --time 3/4 --key "G major"
+cargo run -p playford -- show song.ptf --bars 1-4 --part Flute
+cargo run -p playford -- run song.ptf commands.json      # a transaction, a command, or a list
+cargo run -p playford -- apply song.ptf chunk.ptf --dry-run
+cargo run -p playford -- check song.ptf
+cargo run -p playford -- describe song.ptf --bars 1-4    # in words, for screen readers
+cargo run -p playford -- analyze song.ptf                # key, chords, voice-leading and range checks
+cargo run -p playford -- export song.ptf                 # MusicXML 4.0, as song.musicxml (or -o FILE)
+cargo run -p playford -- export song.ptf -o song.mid     # MIDI
+cargo run -p playford -- import score.musicxml           # MusicXML to PTF, listing anything lost
+cargo run -p playford -- analyze song.ptf --write        # save the chords as harmony spans
+cargo run -p playford -- voice song.ptf --part Piano     # voice the harmony as piano chords (or --style chorale)
+cargo run -p playford -- voice q.ptf --part Oboe --part Horn --part Bassoon --rest "Bassoon: 5-8"
                                                              # voice into several parts, one sitting out for bars 5-8
-cargo run -p playford-cli -- voice song.ptf --part Piano --pattern "alberti 8"   # or repeated 4, broken 16, broken down 8
-cargo run -p playford-cli -- instruments                     # ranges and transpositions
-cargo run -p playford-cli -- shell song.ptf                  # interactive: undo, previews, save; `help` inside
+cargo run -p playford -- voice song.ptf --part Piano --pattern "alberti 8"   # or repeated 4, broken 16, broken down 8
+cargo run -p playford -- instruments                     # ranges and transpositions
+cargo run -p playford -- shell song.ptf                  # interactive: undo, previews, save; `help` inside
 ```
 
 Commands that change a score print what changed and save in place, or to `-o FILE`; `--dry-run` only prints, `--json` prints the semantic diff as JSON, and `--words` says it in sentences.

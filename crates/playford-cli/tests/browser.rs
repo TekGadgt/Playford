@@ -4,7 +4,7 @@
 //! against, so the two cannot drift apart.
 //!
 //! After a deliberate change to what the CLI prints, write the files again with
-//! `PLAYFORD_BLESS=1 cargo test -p playford-cli --test browser`, and review the diff.
+//! `PLAYFORD_BLESS=1 cargo test -p playford --test browser`, and review the diff.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

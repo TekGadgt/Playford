@@ -3,8 +3,13 @@ name = "playford-session"
 description = "A score being worked on, and what Playford says about it: errors, changes, descriptions, moving, voicing and undo. Shared by the CLI and the browser."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+categories = ["multimedia::audio", "accessibility"]
+keywords = ["music", "notation", "score", "screen-reader", "undo"]
 
 [dependencies]
 playford-core.workspace = true

@@ -1,4 +1,4 @@
-//! Applying a PTF chunk to an existing score (docs/PTF.md, "How documents are used").
+//! Applying a PTF chunk to an existing score (crates/playford-cli/docs/PTF.md, "How documents are used").
 //!
 //! A chunk holds some bars of some staves and voices. It is checked against the score
 //! (bar numbers, measure IDs, global cells and echoes must agree with it) and turned

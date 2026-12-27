@@ -1,4 +1,4 @@
-//! The structural side of applying a chunk (docs/PTF.md, "How documents are used"):
+//! The structural side of applying a chunk (crates/playford-cli/docs/PTF.md, "How documents are used"):
 //! bars and parts the score lacks, and time signatures, keys and bar kinds that differ
 //! from the score, become ordinary commands that run before the chunk's music.
 //!

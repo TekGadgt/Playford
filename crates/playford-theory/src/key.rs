@@ -3,8 +3,8 @@
 //! A passage's pitch classes are weighted by how long they sound and compared with
 //! the Krumhansl–Kessler profiles of all 24 major and minor keys. A key's fit is
 //! the correlation, from -1 to 1, less a penalty for time spent on notes outside the
-//! key's scale that the signature writes plain (see [`FOREIGN`]), so it can fall
-//! below -1. The written key signature also breaks near ties: a key it names gets
+//! key's scale that the signature writes plain (4 times the share of the time spent
+//! on them), so it can fall below -1. The written key signature also breaks near ties: a key it names gets
 //! a small bonus in the ranking, never in the reported fit. A signature that names
 //! its mode ("C major") names only that key, not its relative.
 //!

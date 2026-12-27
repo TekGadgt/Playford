@@ -3,3 +3,8 @@
 pub mod midi;
 pub mod musicxml;
 pub mod ptf;
+
+/// The README's examples, compiled and run as doctests.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;

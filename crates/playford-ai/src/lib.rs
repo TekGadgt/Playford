@@ -33,3 +33,8 @@ pub use pipeline::{Event, Session};
 pub use provider::{
     AiError, Delta, Effort, Message, Part, Provider, Request, Response, Role, Stop, ToolSpec, Usage,
 };
+
+/// The README's examples, compiled and run as doctests.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;

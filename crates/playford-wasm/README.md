@@ -2,7 +2,7 @@
 
 Playford's engine compiled to WebAssembly, for the "Try it" demo on playford.app. Engine bindings only, with no interface code. Not published. (The name `playford-web` is kept for a possible web version of the GUI.)
 
-It depends only on `playford-core`, `playford-io` and `playford-session`, never on `playford-ai` or `playford-cli`. Everything it says comes from `playford-session`, which the CLI also uses, so the output matches the CLI word for word. Tests check this against the real CLI's output.
+It depends only on `playford-core`, `playford-io` and `playford-session`, never on `playford-ai` or the CLI (`playford`). Everything it says comes from `playford-session`, which the CLI also uses, so the output matches the CLI word for word. Tests check this against the real CLI's output.
 
 ## Building
 

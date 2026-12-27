@@ -25,7 +25,7 @@ use super::protocol::{Server, ToolInfo, ToolResult};
 use crate::files::{self, Failure};
 use crate::{look, ops, report};
 
-const PTF_GUIDE: &str = include_str!("../../../../docs/PTF.md");
+const PTF_GUIDE: &str = include_str!("../../docs/PTF.md");
 
 const INSTRUCTIONS: &str = "\
 Playford is a music notation editor. Scores are PTF files (a plain-text music format) \

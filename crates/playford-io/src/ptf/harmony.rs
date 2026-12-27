@@ -1,4 +1,4 @@
-//! Harmony lines (DESIGN §3.9, `docs/PTF.md`): reading them into spans, and writing
+//! Harmony lines (DESIGN §3.9, `crates/playford-cli/docs/PTF.md`): reading them into spans, and writing
 //! spans back out.
 
 use playford_core::{

@@ -1,5 +1,5 @@
 //! The API says what the CLI says: each answer is checked against the CLI's output
-//! in `fixtures/expected`, which `playford-cli`'s `browser` test writes and checks
+//! in `fixtures/expected`, which the CLI's (`playford`'s) `browser` test writes and checks
 //! against the real binary.
 
 use std::path::{Path, PathBuf};

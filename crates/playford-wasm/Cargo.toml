@@ -3,8 +3,14 @@ name = "playford-wasm"
 description = "Playford's engine as WebAssembly, for the demo on playford.app. Engine bindings only."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+categories = ["wasm", "multimedia::audio"]
+keywords = ["music", "notation", "wasm"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]

@@ -102,3 +102,8 @@ pub fn part_ids(score: &Score, names: &[String]) -> Result<Option<Vec<PartId>>, 
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
 }
+
+/// The README's examples, compiled and run as doctests.
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;

@@ -1,10 +1,15 @@
 [package]
-name = "playford-cli"
+name = "playford"
 description = "Command-line tool and MCP server for Playford."
 version.workspace = true
 edition.workspace = true
+rust-version = "1.94.1"
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+categories = ["command-line-utilities", "multimedia::audio", "accessibility"]
+keywords = ["music", "notation", "musicxml", "mcp", "scorewriter"]
 
 [dependencies]
 clap.workspace = true

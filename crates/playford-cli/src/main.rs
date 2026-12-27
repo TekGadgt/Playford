@@ -1,4 +1,4 @@
-//! The Playford command-line tool. Scores are PTF files (docs/PTF.md); commands are
+//! The Playford command-line tool. Scores are PTF files (crates/playford-cli/docs/PTF.md); commands are
 //! JSON (the same commands models use). Commands that change a score save it in place,
 //! or to `--output`.
 
