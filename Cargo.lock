@@ -1817,6 +1817,7 @@ dependencies = [
  "playford-ai",
  "playford-core",
  "playford-io",
+ "playford-session",
  "playford-theory",
  "schemars",
  "serde",
@@ -1847,6 +1848,16 @@ dependencies = [
  "playford-theory",
  "proptest",
  "roxmltree",
+ "serde_json",
+]
+
+[[package]]
+name = "playford-session"
+version = "0.1.0"
+dependencies = [
+ "playford-core",
+ "playford-io",
+ "playford-theory",
  "serde_json",
 ]
 

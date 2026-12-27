@@ -4,21 +4,20 @@
 
 mod ai;
 mod files;
-mod look;
 mod mcp;
 mod ops;
-mod report;
 mod shell;
 
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use playford_core::{
-    Document, PartId, Score, command_schema, diff, diff_schema, instrument, transaction_schema,
+    Document, Score, command_schema, diff, diff_schema, instrument, transaction_schema,
 };
 use playford_io::ptf::{self, IdMode, WriteOptions};
 
 use files::Failure;
+use playford_session::{bar_range, look, part_ids, report};
 
 #[derive(Parser)]
 #[command(
@@ -370,51 +369,6 @@ fn main() -> ExitCode {
     }
 }
 
-pub(crate) fn bar_range(score: &Score, spec: &str) -> Result<std::ops::Range<usize>, Failure> {
-    let bad = || {
-        Failure(format!(
-            "--bars {spec:?}: write a bar number or a range such as 5-12"
-        ))
-    };
-    let (a, b) = match spec.split_once('-') {
-        Some((a, b)) => (
-            a.trim().parse().map_err(|_| bad())?,
-            b.trim().parse().map_err(|_| bad())?,
-        ),
-        None => {
-            let n: i64 = spec.trim().parse().map_err(|_| bad())?;
-            (n, n)
-        }
-    };
-    let index = |n: i64| {
-        score
-            .measure_index_for_number(n)
-            .ok_or_else(|| Failure(format!("bar {n} does not exist")))
-    };
-    let (a, b) = (index(a)?, index(b)?);
-    if b < a {
-        return Err(bad());
-    }
-    Ok(a..b + 1)
-}
-
-pub(crate) fn part_ids(score: &Score, names: &[String]) -> Result<Option<Vec<PartId>>, Failure> {
-    if names.is_empty() {
-        return Ok(None);
-    }
-    names
-        .iter()
-        .map(|n| {
-            score
-                .parts()
-                .find(|p| p.name.eq_ignore_ascii_case(n.trim()))
-                .map(|p| p.id)
-                .ok_or_else(|| Failure(format!("no part is named {n:?}")))
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
-}
-
 /// Prints what changed, then saves unless this is a dry run.
 /// Refuses `--output` naming another score that exists, unless `--force`: a score is
 /// someone's work. (Writing back to the score being changed is what the command is
@@ -595,16 +549,7 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
         }
         Cmd::Check { path } => {
             let doc = files::load(&path)?;
-            let s = doc.score();
-            let staves = s.staves().count();
-            println!(
-                "{}: ok: {} part(s), {} staff(s), {} bar(s), {} event(s)",
-                report::safe(&path),
-                s.part_count(),
-                staves,
-                s.measure_count(),
-                s.event_count()
-            );
+            println!("{}", playford_session::check_text(&path, doc.score()));
             Ok(())
         }
         Cmd::Describe {

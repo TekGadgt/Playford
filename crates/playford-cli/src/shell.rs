@@ -4,12 +4,13 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
-use playford_core::{Document, PreviewId, Score, Transaction, diff, validate};
+use playford_core::{PreviewId, Score, Transaction, validate};
 use playford_io::ptf::{self, IdMode, WriteOptions};
 
 use crate::files::{self, Failure};
 use crate::look;
 use crate::report;
+use playford_session::Session as Work;
 
 const HELP: &str = "\
 Commands:
@@ -39,11 +40,10 @@ Commands:
 
 pub struct Session {
     path: String,
-    doc: Document,
+    work: Work,
     saved_version: u64,
     ids: IdMode,
     quit_warned: bool,
-    focus: look::Focus,
 }
 
 /// Where the session reads lines from: blocks after `run` and `apply` come from the same
@@ -87,15 +87,14 @@ impl Session {
         Ok(Session {
             path: path.to_string(),
             saved_version: doc.version(),
-            doc,
+            work: Work::new(doc),
             ids: IdMode::None,
             quit_warned: false,
-            focus: look::Focus::new(),
         })
     }
 
     fn dirty(&self) -> bool {
-        self.doc.version() != self.saved_version
+        self.work.doc().version() != self.saved_version
     }
 
     /// Runs the session over standard input. Returns whether every command succeeded.
@@ -144,7 +143,7 @@ impl Session {
         if verb != "quit" && verb != "exit" {
             self.quit_warned = false;
         }
-        if let Some(said) = self.focus.step(self.doc.score(), verb, arg) {
+        if let Some(said) = self.work.step(verb, arg) {
             println!("{}", said?);
             return Ok(Flow::Continue);
         }
@@ -176,7 +175,8 @@ impl Session {
                     self.apply(&tx)?;
                 } else {
                     let id = self
-                        .doc
+                        .work
+                        .doc_mut()
                         .preview(&tx)
                         .map_err(|e| Failure(report::command_error(&e)))?;
                     self.print_preview(id);
@@ -188,7 +188,7 @@ impl Session {
                 } else {
                     (files::read_text(arg)?, arg.to_string())
                 };
-                let ch = ptf::chunk(self.doc.score(), &text).map_err(|errs| {
+                let ch = ptf::chunk(self.work.doc().score(), &text).map_err(|errs| {
                     Failure(
                         errs.iter()
                             .map(|e| report::ptf_error(&source, e))
@@ -197,18 +197,19 @@ impl Session {
                     )
                 })?;
                 let id = self
-                    .doc
+                    .work
+                    .doc_mut()
                     .preview(&ch.transaction)
                     .map_err(|e| Failure(report::ptf_error(&source, &ch.locate(&e))))?;
                 self.print_preview(id);
             }
             "previews" => {
-                let list: Vec<_> = self.doc.previews().collect();
+                let list: Vec<_> = self.work.doc().previews().collect();
                 if list.is_empty() {
                     println!("no previews open");
                 }
                 for p in list {
-                    let stale = if self.doc.is_current(p.id) {
+                    let stale = if self.work.doc().is_current(p.id) {
                         ""
                     } else {
                         " (out of date)"
@@ -229,42 +230,42 @@ impl Session {
                     }
                 }
                 let id = self.pick_preview(which)?;
-                let p = self.doc.get_preview(id).expect("picked");
-                let d = self.doc.diff_preview(id).expect("picked");
-                let text = playford_core::describe_diff(self.doc.score(), &p.score, &d, opts);
+                let p = self.work.doc().get_preview(id).expect("picked");
+                let d = self.work.doc().diff_preview(id).expect("picked");
+                let text =
+                    playford_core::describe_diff(self.work.doc().score(), &p.score, &d, opts);
                 println!("{}", report::safe(&text));
             }
             "accept" | "reject" => {
                 let id = self.pick_preview(arg)?;
                 if verb == "accept" {
-                    let before = self.doc.score().clone();
+                    let before = self.work.doc().score().clone();
                     let applied = self
-                        .doc
+                        .work
+                        .doc_mut()
                         .accept_preview(id)
                         .map_err(|e| Failure(report::command_error(&e)))?;
                     println!("accepted: {}", report::safe(&applied.label));
                     self.print_diff(&before);
                 } else {
-                    self.doc
+                    self.work
+                        .doc_mut()
                         .reject_preview(id)
                         .map_err(|e| Failure(report::command_error(&e)))?;
                     println!("rejected preview {}", id.0);
                 }
             }
             "undo" | "redo" => {
-                let before = self.doc.score().clone();
-                let label = if verb == "undo" {
-                    self.doc.undo()
+                let said = if verb == "undo" {
+                    self.work.undo()
                 } else {
-                    self.doc.redo()
-                }
-                .map_err(|e| Failure(report::command_error(&e)))?;
-                println!("{verb}: {}", report::safe(&label));
-                self.print_diff(&before);
+                    self.work.redo()
+                }?;
+                println!("{said}");
             }
             "history" => {
-                let done: Vec<&str> = self.doc.undo_labels().collect();
-                let undone: Vec<&str> = self.doc.redo_labels().collect();
+                let done: Vec<&str> = self.work.doc().undo_labels().collect();
+                let undone: Vec<&str> = self.work.doc().redo_labels().collect();
                 if done.is_empty() && undone.is_empty() {
                     println!("no history yet");
                 }
@@ -276,7 +277,7 @@ impl Session {
                 }
             }
             "check" => {
-                let s = self.doc.score();
+                let s = self.work.doc().score();
                 let problems = validate(s);
                 if !problems.is_empty() {
                     return Err(Failure(
@@ -304,13 +305,13 @@ impl Session {
                 if !arg.is_empty() {
                     self.path = arg.to_string();
                 }
-                files::save(&self.doc, &self.path)?;
-                self.saved_version = self.doc.version();
+                files::save(self.work.doc(), &self.path)?;
+                self.saved_version = self.work.doc().version();
                 println!("saved {}", report::safe(&self.path));
             }
             "export" => {
                 let out = (!arg.is_empty()).then_some(arg);
-                let out = files::export(&self.doc, &self.path, out, None)?;
+                let out = files::export(self.work.doc(), &self.path, out, None)?;
                 println!("wrote {}", report::safe(&out));
             }
             "quit" | "exit" | "q" => {
@@ -344,7 +345,7 @@ impl Session {
     }
 
     fn show(&self, arg: &str) -> Result<(), Failure> {
-        let score = self.doc.score();
+        let score = self.work.doc().score();
         let mut words = arg.split_whitespace().peekable();
         let bars = match words.peek() {
             Some(w) if w.chars().next().is_some_and(|c| c.is_ascii_digit()) => {
@@ -372,24 +373,19 @@ impl Session {
     }
 
     fn apply(&mut self, tx: &Transaction) -> Result<(), Failure> {
-        let before = self.doc.score().clone();
-        self.doc
-            .apply(tx)
-            .map_err(|e| Failure(report::command_error(&e)))?;
-        self.print_diff(&before);
+        println!("{}", self.work.apply(tx)?);
         Ok(())
     }
 
     fn print_diff(&self, before: &Score) {
-        let d = diff(before, self.doc.score());
-        println!("{}", report::diff_text(before, self.doc.score(), &d));
+        println!("{}", self.work.changes(before));
     }
 
     fn print_preview(&self, id: PreviewId) {
-        let p = self.doc.get_preview(id).expect("just opened");
-        let d = self.doc.diff_preview(id).expect("just opened");
+        let p = self.work.doc().get_preview(id).expect("just opened");
+        let d = self.work.doc().diff_preview(id).expect("just opened");
         println!("preview {}: {}", id.0, report::safe(&p.label));
-        for l in report::diff_lines(self.doc.score(), &p.score, &d) {
+        for l in report::diff_lines(self.work.doc().score(), &p.score, &d) {
             println!("  {l}");
         }
         if d.is_empty() {
@@ -404,7 +400,8 @@ impl Session {
     fn pick_preview(&self, arg: &str) -> Result<PreviewId, Failure> {
         if arg.is_empty() {
             return self
-                .doc
+                .work
+                .doc()
                 .previews()
                 .map(|p| p.id)
                 .max()
@@ -414,7 +411,7 @@ impl Session {
             .parse()
             .map_err(|_| Failure(format!("{arg:?} is not a preview number")))?;
         let id = PreviewId(n);
-        if self.doc.get_preview(id).is_none() {
+        if self.work.doc().get_preview(id).is_none() {
             return Err(Failure(format!("there is no preview {n}")));
         }
         Ok(id)

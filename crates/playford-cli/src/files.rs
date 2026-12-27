@@ -7,19 +7,10 @@ use std::path::Path;
 use playford_core::{Command, Document, Transaction};
 use playford_io::ptf;
 
-use crate::report;
-
 /// The largest MusicXML file read (the importer's own limit).
 pub const MAX_IMPORT: usize = 64 << 20;
 
-/// What went wrong, already formatted for the terminal.
-pub struct Failure(pub String);
-
-impl From<io::Error> for Failure {
-    fn from(e: io::Error) -> Self {
-        Failure(e.to_string())
-    }
-}
+pub use playford_session::Failure;
 
 /// Reads a file, or standard input for `-`.
 pub fn read_text(path: &str) -> Result<String, Failure> {
@@ -59,14 +50,7 @@ pub fn read_limited(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 
 pub fn load(path: &str) -> Result<Document, Failure> {
     let text = read_text(path)?;
-    ptf::load(&text).map_err(|errs| {
-        Failure(
-            errs.iter()
-                .map(|e| report::ptf_error(path, e))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-    })
+    ptf::load(&text).map_err(|errs| playford_session::ptf_errors(path, &errs))
 }
 
 /// Saves the whole document as PTF with every ID. Writes a new temporary file next to
@@ -139,10 +123,8 @@ pub fn export(
 /// The score as a file of this format; `path` is for messages.
 pub fn render(doc: &Document, path: &str, format: Format) -> Result<Vec<u8>, Failure> {
     Ok(match format {
-        Format::Musicxml => playford_io::musicxml::export(doc.score())
-            .map_err(|e| Failure(format!("{path}: cannot export: {e}")))?
-            .into_bytes(),
-        Format::Midi => playford_io::midi::export(doc.score()),
+        Format::Musicxml => playford_session::musicxml(doc.score(), path)?.into_bytes(),
+        Format::Midi => playford_session::midi(doc.score()),
     })
 }
 

@@ -9,7 +9,7 @@ use playford_core::{
     navigate,
 };
 
-use crate::files::Failure;
+use crate::Failure;
 use crate::report;
 
 /// What `playford describe` is asked to describe.
@@ -155,6 +155,12 @@ Reading and moving (each move says where it lands):
   go ID                an event or note by ID, e.g. `go e40`
   describe [full] [concert] [score|BARS] [PART]
                        this bar (or BARS, or the score) in words, e.g. `describe 5-8`";
+
+impl Default for Focus {
+    fn default() -> Self {
+        Focus::new()
+    }
+}
 
 impl Focus {
     pub fn new() -> Focus {
