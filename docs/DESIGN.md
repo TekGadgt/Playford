@@ -433,6 +433,8 @@ M5's features can come in between these steps when an engraving or playback step
 - `compose`, `suggest` and `harmonize` learn to write all of these.
 - **In the app:** each of these gets its keys and its section of the sidebar (M4 phase G) as it comes; the shortcuts guide lists the new keys by itself. A guided tutorial for new users may come here or later.
 
+**After M5: Teacher mode** (idea, noted 2026-12-28). An AI teacher for people learning to write music: it watches what the learner writes, explains what it hears in words (using the theory engine's analysis and the voice-leading checks, so its claims rest on facts Playford can check), answers questions, sets small exercises (harmonize this melody, finish this phrase) and gives feedback on them, and suggests rather than writes, unless asked. It would build on the AI features (§7) and the guided tutorial, and must work as well by screen reader as everything else. To be designed when M5 is done.
+
 ---
 
 ## 11. Open questions
