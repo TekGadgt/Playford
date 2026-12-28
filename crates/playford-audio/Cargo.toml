@@ -1,0 +1,30 @@
+[package]
+name = "playford-audio"
+description = "Playback for Playford: a score as a schedule of timed MIDI messages, played through a SoundFont synth or sent to a MIDI device."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+exclude = ["tests/"]
+categories = ["multimedia::audio"]
+keywords = ["music", "playback", "soundfont", "midi"]
+
+[features]
+default = ["synth"]
+# Sound through the system's audio output, from a SoundFont (`Player`). Without
+# it the crate is only the schedule and the sequencer, with no system libraries.
+synth = ["dep:cpal", "dep:rustysynth"]
+
+[dependencies]
+playford-core.workspace = true
+cpal = { version = "0.18", optional = true }
+rustysynth = { version = "1.3", optional = true }
+
+[dev-dependencies]
+playford-io.workspace = true
+
+[lints]
+workspace = true
