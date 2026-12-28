@@ -26,6 +26,7 @@ mod rebar;
 mod replace;
 mod resolve;
 mod slur;
+mod sound;
 mod time;
 mod validate;
 mod values;
@@ -93,6 +94,7 @@ pub use model::{
 };
 pub use navigate::{Caret, Move, navigate};
 pub use pitch::{ParsePitchError, SpelledPitch, Step};
+pub use sound::{Sounding, Timeline};
 pub use validate::{Violation, validate};
 pub use values::{
     BaseValue, Clef, KeySignature, MAX_DOTS, MAX_PER_MINUTE, MeasureKind, Mode, NoteValue, Tempo,

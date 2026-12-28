@@ -7,14 +7,13 @@
 //!   (General MIDI percussion); past 15 parts, channels are shared. Its program is the
 //!   instrument's General MIDI program from the instrument table, or piano.
 //! - Notes sound at concert pitch, which is how Playford stores them, so transposing
-//!   parts need no adjustment. Tied notes become one note. Every note has the same
+//!   parts need no adjustment. Tied notes become one note ([`Score::sounding`], which
+//!   playback reads too). Every note has the same
 //!   velocity, since the model has no dynamics yet.
 //! - Times are in ticks of [`TICKS_PER_QUARTER`] per quarter note; tuplet notes that
 //!   fall between ticks are rounded to the nearest one.
 
-use std::collections::{HashMap, HashSet};
-
-use playford_core::{EventId, Fraction, Mode, NoteId, Part, Score, Tempo, instrument};
+use playford_core::{Fraction, Mode, Part, Score, Sounding, Tempo, instrument};
 
 pub const TICKS_PER_QUARTER: u16 = 480;
 
@@ -27,14 +26,10 @@ pub(crate) const CHANNELS: [u8; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13
 /// Writes the score as a Standard MIDI File.
 pub fn export(score: &Score) -> Vec<u8> {
     let starts = measure_starts(score);
+    let sounding = score.sounding();
     let mut tracks = vec![conductor(score, &starts)];
     for (i, part) in score.parts().enumerate() {
-        tracks.push(part_track(
-            score,
-            part,
-            CHANNELS[i % CHANNELS.len()],
-            &starts,
-        ));
+        tracks.push(part_track(part, CHANNELS[i % CHANNELS.len()], &sounding));
     }
     let mut out = Vec::new();
     out.extend_from_slice(b"MThd");
@@ -156,67 +151,14 @@ fn conductor(score: &Score, starts: &[Fraction]) -> Vec<u8> {
     t.finish()
 }
 
-fn part_track(score: &Score, part: &Part, channel: u8, starts: &[Fraction]) -> Vec<u8> {
+fn part_track(part: &Part, channel: u8, sounding: &[Sounding]) -> Vec<u8> {
     let mut t = Track::default();
     t.meta(0, 0x03, &text_bytes(&part.name));
     let program = instrument::for_part(part).map_or(0, |i| i.program);
     t.push(0, 0, vec![0xC0 | channel, program & 0x7F]);
-
-    // Every event's start and end in the part, and the notes tied into.
-    let mut times: HashMap<EventId, (Fraction, Fraction)> = HashMap::new();
-    let mut order: Vec<EventId> = Vec::new();
-    for staff in part.staves.iter() {
-        for (i, mid) in score.measures().map(|m| m.id).enumerate() {
-            let Some(sm) = score.staff_measure(*staff, mid) else {
-                continue;
-            };
-            for events in sm.voices.values() {
-                let mut pos = starts[i];
-                for id in events {
-                    let Some(ev) = score.event(*id) else {
-                        continue;
-                    };
-                    let len = score.event_duration(ev);
-                    times.insert(*id, (pos, pos + len));
-                    order.push(*id);
-                    pos += len;
-                }
-            }
-        }
-    }
-    let tied_into: HashSet<NoteId> = order
-        .iter()
-        .filter_map(|id| score.event(*id))
-        .flat_map(|ev| ev.notes().filter_map(|n| n.tie_to).collect::<Vec<_>>())
-        .collect();
-
-    for id in &order {
-        let ev = score.event(*id).expect("listed");
-        let (start, own_end) = times[id];
-        for note in ev.notes() {
-            if tied_into.contains(&note.id) {
-                continue;
-            }
-            let mut end = own_end;
-            // Follow the tie chain to the last note.
-            let mut next = note.tie_to;
-            let mut seen = HashSet::new();
-            while let Some(n) = next {
-                if !seen.insert(n) {
-                    break;
-                }
-                let Some(e) = score.note_event(n) else {
-                    break;
-                };
-                if let Some(&(_, e_end)) = times.get(&e) {
-                    end = e_end;
-                }
-                next = score.note(n).and_then(|x| x.tie_to);
-            }
-            let key = note.pitch.midi().clamp(0, 127) as u8;
-            t.push(ticks(start), 1, vec![0x90 | channel, key, VELOCITY]);
-            t.push(ticks(end), 0, vec![0x80 | channel, key, 0]);
-        }
+    for n in sounding.iter().filter(|n| n.part == part.id) {
+        t.push(ticks(n.start), 1, vec![0x90 | channel, n.key, VELOCITY]);
+        t.push(ticks(n.end), 0, vec![0x80 | channel, n.key, 0]);
     }
     t.finish()
 }
