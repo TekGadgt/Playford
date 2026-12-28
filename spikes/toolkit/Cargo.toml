@@ -1,0 +1,14 @@
+# The M4 phase A toolkit spike (DESIGN §10). Throwaway prototypes, kept out of the
+# main workspace: each toolkit draws the same scene and reads the same caret.
+[workspace]
+resolver = "3"
+members = ["scene", "egui", "iced", "slint"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+scene = { path = "scene" }
+playford-core = { path = "../../crates/playford-core" }
+playford-io = { path = "../../crates/playford-io" }
