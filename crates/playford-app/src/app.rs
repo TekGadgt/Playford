@@ -460,7 +460,10 @@ impl eframe::App for App {
             if let Some(status) = self.editor.entry_status() {
                 ui.label(egui::RichText::new(status).strong());
             }
-            let r = ui.label(&self.editor.said);
+            // One line on screen, however long the answer: a list or a reading
+            // would grow the panel past the window. The live region below still
+            // carries all of it, and the output above keeps it.
+            let r = ui.add(egui::Label::new(one_line(&self.editor.said)).truncate());
             let mut said = self.editor.said.clone();
             if self.editor.said_count % 2 == 1 {
                 said.push('\u{a0}');
@@ -478,6 +481,17 @@ impl eframe::App for App {
             let ask = self.editor.act(a);
             self.handle(ask, &ctx);
         }
+    }
+}
+
+/// The first line of `text`, and how many lines follow it in the output.
+fn one_line(text: &str) -> String {
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or("");
+    match lines.count() {
+        0 => first.to_string(),
+        1 => format!("{first} (1 more line in the output)"),
+        n => format!("{first} ({n} more lines in the output)"),
     }
 }
 
@@ -648,6 +662,27 @@ mod tests {
             "{}",
             said(&h)
         );
+    }
+
+    #[test]
+    fn a_long_answer_keeps_the_command_line_on_screen() {
+        let mut h = harness();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::K);
+        h.run_ok();
+        // The whole list is said, and the command line is still to be seen.
+        assert!(said(&h).lines().count() > 20, "{}", said(&h));
+        let line = h.get_by_role(accesskit::Role::TextInput);
+        let bounds = line.accesskit_node().raw_bounds().expect("laid out");
+        // The panel stays at the foot of the window: grown too tall, it once
+        // put the command line under the score, out of sight.
+        assert!(bounds.y0 > 400.0 && bounds.y1 <= 600.0, "{bounds:?}");
+        assert!(one_line("a\nb\nc").ends_with("(2 more lines in the output)"));
+        if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+            let image = h.render().expect("renders");
+            image
+                .save(std::path::Path::new(&dir).join("keys.png"))
+                .unwrap();
+        }
     }
 
     #[test]
