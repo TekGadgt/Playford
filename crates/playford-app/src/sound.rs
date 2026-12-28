@@ -1,7 +1,7 @@
 //! Playback in the window: finding and loading a SoundFont, playing a span of the
 //! score, and telling the window where playback is so the caret can follow.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
 use playford_audio::{CHANNELS, Mix, Msg, Player, Schedule, Sounds, Span, VELOCITY};
@@ -12,12 +12,59 @@ pub fn soundfont_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|d| d.join("playford"))
 }
 
-/// The SoundFont to play with: `PLAYFORD_SOUNDFONT`, else the first `.sf2` in the
-/// app's data folder (`~/Library/Application Support/playford` on macOS), else one
-/// shipped beside the program (in a macOS bundle, its Resources).
+/// Where the SoundFont chosen with Play → Choose SoundFont is kept: a JSON object
+/// with the path as `soundfont`. Tests never touch it.
+fn settings_file() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    Some(dirs::config_dir()?.join("playford").join("sound.json"))
+}
+
+/// The SoundFont chosen in the app, if it is still there.
+fn chosen_soundfont() -> Option<PathBuf> {
+    let bytes = std::fs::read(settings_file()?).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let path = PathBuf::from(v.get("soundfont")?.as_str()?);
+    path.is_file().then_some(path)
+}
+
+fn remember_soundfont(path: &Path) {
+    let Some(file) = settings_file() else { return };
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let v = serde_json::json!({ "soundfont": path });
+    // Forgetting the choice is not worth an error.
+    let _ = std::fs::write(
+        file,
+        serde_json::to_vec_pretty(&v).expect("a path serializes"),
+    );
+}
+
+fn is_soundfont(p: &Path) -> bool {
+    p.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("sf2") || x.eq_ignore_ascii_case("sf3"))
+}
+
+/// A SoundFont's file name, to say.
+pub fn soundfont_name(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// The SoundFont to play with: `PLAYFORD_SOUNDFONT`, else the one chosen in the app,
+/// else the first `.sf2` or `.sf3` in the app's data folder
+/// (`~/Library/Application Support/playford` on macOS), else one shipped beside the
+/// program (in a macOS bundle, its Resources).
 pub fn find_soundfont() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("PLAYFORD_SOUNDFONT") {
         return Some(PathBuf::from(p));
+    }
+    if let Some(p) = chosen_soundfont() {
+        return Some(p);
     }
     let exe_dir = std::env::current_exe()
         .ok()
@@ -31,7 +78,7 @@ pub fn find_soundfont() -> Option<PathBuf> {
         let mut fonts: Vec<PathBuf> = std::fs::read_dir(dir)
             .ok()?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("sf2")))
+            .filter(|p| is_soundfont(p))
             .collect();
         fonts.sort();
         fonts.into_iter().next()
@@ -61,6 +108,14 @@ pub struct Sound {
     /// The SoundFont being read on another thread.
     loading: Option<Receiver<Result<Sounds, String>>>,
     sounds: Option<Result<Sounds, String>>,
+    /// The SoundFont's file, once one is found.
+    path: Option<PathBuf>,
+    /// A SoundFont chosen in the app, being read on another thread; the one in use
+    /// stays until it has loaded.
+    choosing: Option<(PathBuf, Receiver<Result<Sounds, String>>)>,
+    /// A SoundFont has been chosen since the synth was opened: it is opened again
+    /// with it when nothing is playing.
+    new_sounds: bool,
     /// Opened on first play, and kept.
     player: Option<Player>,
     follow: Vec<(f64, EventId)>,
@@ -82,6 +137,9 @@ impl Sound {
         let mut s = Sound {
             loading: None,
             sounds: None,
+            path: None,
+            choosing: None,
+            new_sounds: false,
             player: None,
             follow: Vec::new(),
             at: None,
@@ -97,11 +155,8 @@ impl Sound {
         }
         match find_soundfont() {
             Some(path) => {
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(Sounds::load(&path));
-                });
-                s.loading = Some(rx);
+                s.loading = Some(load(path.clone()));
+                s.path = Some(path);
             }
             None => s.sounds = Some(Err(no_soundfont())),
         }
@@ -110,10 +165,55 @@ impl Sound {
 
     /// Plays with this SoundFont, for the test that plays through the real output.
     #[cfg(test)]
-    pub fn with(path: &std::path::Path) -> Sound {
+    pub fn with(path: &Path) -> Sound {
         let mut s = Sound::new();
         s.sounds = Some(Sounds::load(path));
+        s.path = Some(path.to_path_buf());
         s
+    }
+
+    /// The SoundFont's file, if there is one.
+    pub fn soundfont(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Starts reading a SoundFont chosen in the app. The one in use plays until it
+    /// has loaded; [`Sound::chosen`] says how it went.
+    pub fn choose(&mut self, path: PathBuf) {
+        self.choosing = Some((path.clone(), load(path)));
+    }
+
+    /// Whether a chosen SoundFont is still loading.
+    pub fn choosing(&self) -> bool {
+        self.choosing.is_some()
+    }
+
+    /// Once a chosen SoundFont has loaded: its name, after which it is the one
+    /// played with (from the next play, if music is playing) and is remembered; or
+    /// why it could not be read, and the one in use stays.
+    pub fn chosen(&mut self) -> Option<Result<String, String>> {
+        let (path, rx) = self.choosing.as_ref()?;
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("the SoundFont did not load".into())
+            }
+        };
+        let path = path.clone();
+        self.choosing = None;
+        let name = soundfont_name(&path);
+        Some(match result {
+            Ok(sounds) => {
+                self.loading = None;
+                self.sounds = Some(Ok(sounds));
+                self.new_sounds = true;
+                remember_soundfont(&path);
+                self.path = Some(path);
+                Ok(name)
+            }
+            Err(e) => Err(format!("could not read the SoundFont {name}: {e}")),
+        })
     }
 
     /// The MIDI output ports, asked of the system at most once a second (a menu
@@ -155,6 +255,12 @@ impl Sound {
     /// The player for the chosen output, opened the first time it is needed and
     /// kept. Waits for the SoundFont if it is still loading.
     fn player(&mut self) -> Result<&Player, String> {
+        if self.new_sounds && !self.playing {
+            self.new_sounds = false;
+            if self.output == Output::Synth {
+                self.player = None;
+            }
+        }
         if self.player.is_none() {
             self.player = Some(match &self.output {
                 Output::Synth => {
@@ -256,9 +362,72 @@ impl Sound {
     }
 }
 
+/// Reads a SoundFont on another thread.
+fn load(path: PathBuf) -> Receiver<Result<Sounds, String>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(Sounds::load(&path));
+    });
+    rx
+}
+
 fn no_soundfont() -> String {
     let dir = soundfont_dir()
         .map(|d| d.display().to_string())
         .unwrap_or_else(|| "the app's data folder".into());
-    format!("no SoundFont to play with: put a .sf2 file in {dir}, or set PLAYFORD_SOUNDFONT to one")
+    format!(
+        "no SoundFont to play with: choose one with Choose SoundFont in the Play menu, put a .sf2 or .sf3 file in {dir}, or set PLAYFORD_SOUNDFONT to one"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Waits for a chosen SoundFont to load.
+    fn wait(sound: &mut Sound) -> Result<String, String> {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(r) = sound.chosen() {
+                return r;
+            }
+            assert!(start.elapsed().as_secs() < 30, "it loads");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_chosen_soundfont_is_played_with_and_a_bad_one_leaves_it() {
+        let sine =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../playford-audio/tests/data/sine.sf3");
+        let mut sound = Sound::new();
+        assert_eq!(sound.soundfont(), None);
+        sound.choose(sine.clone());
+        assert!(sound.choosing());
+        assert_eq!(wait(&mut sound), Ok("sine.sf3".into()));
+        assert!(!sound.choosing());
+        assert_eq!(sound.soundfont(), Some(sine.as_path()));
+        assert!(matches!(sound.sounds, Some(Ok(_))));
+
+        let bad = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        sound.choose(bad);
+        let e = wait(&mut sound).unwrap_err();
+        assert!(
+            e.starts_with("could not read the SoundFont Cargo.toml: "),
+            "{e}"
+        );
+        assert_eq!(
+            sound.soundfont(),
+            Some(sine.as_path()),
+            "the one in use stays"
+        );
+        assert!(matches!(sound.sounds, Some(Ok(_))));
+    }
+
+    #[test]
+    fn sf2_and_sf3_files_are_soundfonts() {
+        assert!(is_soundfont(Path::new("a/MuseScore_General.sf3")));
+        assert!(is_soundfont(Path::new("GeneralUser.SF2")));
+        assert!(!is_soundfont(Path::new("score.ptf")));
+    }
 }

@@ -271,6 +271,40 @@ impl App {
         }
     }
 
+    /// Asks for a SoundFont and starts loading it; the window says when it is ready.
+    fn choose_soundfont(&mut self) {
+        let mut dialog = FileDialog::new()
+            .set_title("Choose a SoundFont")
+            .add_filter("SoundFont", &["sf2", "sf3"]);
+        if let Some(dir) = crate::sound::soundfont_dir().filter(|d| d.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.editor.say(format!(
+                "loading the SoundFont {}",
+                crate::sound::soundfont_name(&path)
+            ));
+            self.sound.choose(path);
+        }
+    }
+
+    /// Says when a chosen SoundFont has loaded, or why it could not.
+    fn soundfont_chosen(&mut self) {
+        match self.sound.chosen() {
+            None => {}
+            Some(Ok(name)) => {
+                let later = if self.sound.playing() {
+                    ", from the next play"
+                } else {
+                    ""
+                };
+                self.editor
+                    .say(format!("playing with the SoundFont {name}{later}"));
+            }
+            Some(Err(e)) => self.editor.fail(playford_session::Failure(e)),
+        }
+    }
+
     fn stem(&self) -> String {
         Path::new(&self.editor.name)
             .file_stem()
@@ -406,6 +440,15 @@ impl App {
                         self.editor.say(said);
                     }
                 });
+                if ui.button("Choose SoundFont…").clicked() {
+                    self.choose_soundfont();
+                }
+                let font = self
+                    .sound
+                    .soundfont()
+                    .map_or_else(|| "none".into(), crate::sound::soundfont_name);
+                ui.weak(format!("SoundFont: {font}"));
+                ui.separator();
                 ui.menu_button("MIDI Input", |ui| {
                     let now = self.midi_in.as_ref().map(|(p, _)| p.clone());
                     let mut choice = None;
@@ -662,6 +705,10 @@ impl eframe::App for App {
         // Playback: the caret follows the music; Escape stops it, and does
         // nothing else.
         self.midi_keys();
+        self.soundfont_chosen();
+        if self.sound.choosing() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         match self.sound.tick() {
             Tick::Nothing => {}
             Tick::Moved(e) => self.editor.follow_playback(e),
