@@ -48,6 +48,15 @@ pub enum Tick {
     Ended,
 }
 
+/// Where playback goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// The built-in synth, with the SoundFont.
+    Synth,
+    /// A MIDI output port, by name.
+    Midi(String),
+}
+
 pub struct Sound {
     /// The SoundFont being read on another thread.
     loading: Option<Receiver<Result<Sounds, String>>>,
@@ -59,6 +68,9 @@ pub struct Sound {
     at: Option<usize>,
     playing: bool,
     pub mix: Mix,
+    output: Output,
+    /// The MIDI outputs, and when they were last asked for.
+    ports: Option<(std::time::Instant, Vec<String>)>,
 }
 
 impl Sound {
@@ -73,6 +85,8 @@ impl Sound {
             at: None,
             playing: false,
             mix: Mix::default(),
+            output: Output::Synth,
+            ports: None,
         };
         if cfg!(test) {
             s.sounds = Some(Err(no_soundfont()));
@@ -99,25 +113,60 @@ impl Sound {
         s
     }
 
+    /// The MIDI output ports, asked of the system at most once a second (a menu
+    /// shows them every frame it is open). Tests see none.
+    pub fn midi_ports(&mut self) -> &[String] {
+        let stale = self
+            .ports
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed().as_secs_f64() > 1.0);
+        if stale {
+            let ports = if cfg!(test) {
+                Vec::new()
+            } else {
+                playford_audio::midi_outputs()
+            };
+            self.ports = Some((std::time::Instant::now(), ports));
+        }
+        &self.ports.as_ref().expect("just set").1
+    }
+
+    pub fn output(&self) -> &Output {
+        &self.output
+    }
+
+    /// Sends playback somewhere else, from the next play.
+    pub fn set_output(&mut self, output: Output) {
+        if output != self.output {
+            self.stop();
+            self.player = None;
+            self.output = output;
+        }
+    }
+
     pub fn playing(&self) -> bool {
         self.playing
     }
 
     /// Plays `span` of `score`, waiting for the SoundFont if it is still loading.
     pub fn play(&mut self, score: &Score, span: &Span) -> Result<(), String> {
-        if let Some(rx) = self.loading.take() {
-            self.sounds = Some(
-                rx.recv()
-                    .unwrap_or_else(|_| Err("the SoundFont did not load".into())),
-            );
-        }
-        let sounds = match &self.sounds {
-            Some(Ok(s)) => s,
-            Some(Err(e)) => return Err(e.clone()),
-            None => return Err(no_soundfont()),
-        };
         if self.player.is_none() {
-            self.player = Some(Player::new(sounds)?);
+            self.player = Some(match &self.output {
+                Output::Synth => {
+                    if let Some(rx) = self.loading.take() {
+                        self.sounds = Some(
+                            rx.recv()
+                                .unwrap_or_else(|_| Err("the SoundFont did not load".into())),
+                        );
+                    }
+                    match &self.sounds {
+                        Some(Ok(s)) => Player::new(s)?,
+                        Some(Err(e)) => return Err(e.clone()),
+                        None => return Err(no_soundfont()),
+                    }
+                }
+                Output::Midi(port) => Player::midi(port)?,
+            });
         }
         let schedule = Schedule::new(score, span, &self.mix);
         self.follow = schedule.follow.clone();

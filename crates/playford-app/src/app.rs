@@ -14,7 +14,7 @@ use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, Messag
 use crate::editor::{Ask, Editor, HelpPage};
 use crate::help::{self, Help};
 use crate::keys::{self, Action};
-use crate::sound::{Sound, Tick};
+use crate::sound::{Output, Sound, Tick};
 
 /// Pixels to a staff space at actual size.
 const ZOOM: f32 = 10.0;
@@ -285,6 +285,34 @@ impl App {
                 if menu_item(ui, label, Action::Play) {
                     chosen = Some(Action::Play);
                 }
+                ui.menu_button("Output", |ui| {
+                    let mut choice = None;
+                    let now = self.sound.output().clone();
+                    if ui
+                        .radio(now == Output::Synth, "Built-in synth (SoundFont)")
+                        .clicked()
+                    {
+                        choice = Some(Output::Synth);
+                    }
+                    let ports = self.sound.midi_ports().to_vec();
+                    if ports.is_empty() {
+                        ui.label("No MIDI outputs");
+                    }
+                    for port in ports {
+                        let this = Output::Midi(port.clone());
+                        if ui.radio(now == this, format!("MIDI: {port}")).clicked() {
+                            choice = Some(this);
+                        }
+                    }
+                    if let Some(c) = choice {
+                        let said = match &c {
+                            Output::Synth => "playing through the built-in synth".to_string(),
+                            Output::Midi(p) => format!("playing to MIDI output {p}"),
+                        };
+                        self.sound.set_output(c);
+                        self.editor.say(said);
+                    }
+                });
                 ui.separator();
                 let parts: Vec<(PartId, String)> = self
                     .editor
