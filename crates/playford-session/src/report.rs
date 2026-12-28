@@ -183,14 +183,14 @@ fn measure_changes(b: &MeasureInfo, a: &MeasureInfo) -> Vec<String> {
     let mut out = Vec::new();
     if b.time != a.time {
         out.push(format!(
-            "time {} → {}",
+            "time {} becomes {}",
             b.time.map_or("unchanged".into(), time),
             a.time.map_or("none".into(), time)
         ));
     }
     if b.key != a.key {
         out.push(format!(
-            "key {} → {}",
+            "key {} becomes {}",
             b.key.map_or("unchanged".into(), key),
             a.key.map_or("none".into(), key)
         ));
@@ -199,10 +199,14 @@ fn measure_changes(b: &MeasureInfo, a: &MeasureInfo) -> Vec<String> {
         let words = |t: &Option<playford_core::Tempo>| {
             t.as_ref().map_or("none".into(), playford_core::tempo_words)
         };
-        out.push(format!("tempo {} → {}", words(&b.tempo), words(&a.tempo)));
+        out.push(format!(
+            "tempo {} becomes {}",
+            words(&b.tempo),
+            words(&a.tempo)
+        ));
     }
     if b.kind != a.kind {
-        out.push(format!("{} → {}", kind(b.kind), kind(a.kind)));
+        out.push(format!("{} becomes {}", kind(b.kind), kind(a.kind)));
     }
     out
 }
@@ -229,7 +233,7 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
                 before,
                 after,
             } => format!(
-                "{field}: {} → {}",
+                "{field}: {} becomes {}",
                 before
                     .as_deref()
                     .map_or("none".into(), |s| format!("{s:?}")),
@@ -248,7 +252,7 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
                     let names =
                         |c: &[Clef]| c.iter().map(|c| clef(*c)).collect::<Vec<_>>().join(", ");
                     format!(
-                        "part {:?}: clefs {} → {}",
+                        "part {:?}: clefs {} becomes {}",
                         safe(&a.name),
                         names(&b.clefs),
                         names(&a.clefs)
@@ -289,14 +293,14 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
             } => {
                 if a.moved_from(b) {
                     format!(
-                        "{}: {} → {}: {}",
+                        "{}: {} becomes {}: {}",
                         place(before, b),
                         event(b),
                         place(after, a),
                         event(a)
                     )
                 } else {
-                    format!("{}: {} → {}", place(after, a), event(b), event(a))
+                    format!("{}: {} becomes {}", place(after, a), event(b), event(a))
                 }
             }
             Change::ClefAdded { at, clef: c } => {
@@ -315,7 +319,11 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
                 before: b,
                 after: a,
                 ..
-            } => format!("slur {} → {}", slur_place(before, b), slur_place(after, a)),
+            } => format!(
+                "slur {} becomes {}",
+                slur_place(before, b),
+                slur_place(after, a)
+            ),
             Change::HarmonyAdded { after: h, .. } => format!(
                 "{} to {}: added harmony {}",
                 h.from,
@@ -345,7 +353,7 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
                 .filter_map(|(what, differs)| differs.then_some(what))
                 .collect();
                 let mut line = format!(
-                    "harmony {} ({} to {}) → {} ({} to {})",
+                    "harmony {} ({} to {}) becomes {} ({} to {})",
                     safe(&harmony(x)),
                     b.from,
                     b.to,
@@ -363,7 +371,7 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
                 before: b,
                 after: a,
             } => format!(
-                "{}: {} clef → {} clef",
+                "{}: {} clef becomes {} clef",
                 clef_place(after, at),
                 clef(*b),
                 clef(*a)

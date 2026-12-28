@@ -3713,6 +3713,7 @@ dependencies = [
  "playford-core",
  "playford-io",
  "playford-theory",
+ "proptest",
  "serde_json",
 ]
 

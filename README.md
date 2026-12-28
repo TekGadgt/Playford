@@ -54,7 +54,7 @@ playford voice prog.ptf --part Piano      # write the chords out as notes in the
 playford analyze prog.ptf                 # the key, the chord labels, the voice-leading checks
 playford describe prog.ptf --full         # every note in sentences, a bar to a line
 playford export prog.ptf -o prog.musicxml # open in MuseScore, Dorico and so on, to see and hear it
-playford shell prog.ptf                   # edit it interactively, with undo; type `help`
+playford shell prog.ptf                   # edit it interactively, with undo; type `help`, or `type 5 c d e` to write notes
 ```
 
 `--part` takes the part's name ("Piano"), not its short ID. Commands that change a score also take `--dry-run` (show the change, save nothing) and `-o other.ptf` (save elsewhere), so you can try things freely. None of this calls an AI model or costs anything; for that, see [AI features](#ai-features).

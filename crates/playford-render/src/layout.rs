@@ -14,7 +14,7 @@ use playford_core::{
     Score, StaffId, Step, TimeSignature, Transposition,
 };
 
-use crate::display::{Anchor, Display, Item, Owner, Rect, Shape, curve_bounds};
+use crate::display::{Anchor, Bar, Display, Item, Owner, Rect, Shape, curve_bounds};
 use crate::font::{Defaults, Font};
 use crate::glyphs as g;
 
@@ -236,6 +236,7 @@ impl<'a> Layout<'a> {
                 items: Vec::new(),
                 width: 10.0,
                 height: TOP_MARGIN + BOTTOM_MARGIN,
+                ..Display::default()
             };
         }
         let x_staff = self.opening_names_and_braces();
@@ -301,6 +302,10 @@ impl<'a> Layout<'a> {
             items: lines,
             width: end_x,
             height: lowest + BOTTOM_MARGIN,
+            staves: self.rows.iter().map(|r| (r.staff, r.top)).collect(),
+            bars: (0..self.bars.len())
+                .filter_map(|m| self.bar_timeline(m))
+                .collect(),
         }
     }
 
@@ -1090,27 +1095,16 @@ impl<'a> Layout<'a> {
 
     /// The x of a point in a bar, between its columns.
     fn x_at(&self, m: usize, offset: Fraction) -> Option<f32> {
-        let (cols, (len, end)) = self.bars.get(m)?;
-        let mut prev = (
-            Fraction::ZERO,
-            self.bar_starts.get(m).copied().unwrap_or(0.0) + 1.2,
-        );
-        for &(o, x) in cols.iter().chain(std::iter::once(&(*len, *end))) {
-            if o == offset {
-                return Some(x);
-            }
-            if o > offset {
-                let span = frac(o - prev.0);
-                let t = if span > 0.0 {
-                    frac(offset - prev.0) / span
-                } else {
-                    0.0
-                };
-                return Some(prev.1 + (x - prev.1) * t);
-            }
-            prev = (o, x);
-        }
-        Some(*end)
+        Some(self.bar_timeline(m)?.x_at(offset))
+    }
+
+    fn bar_timeline(&self, m: usize) -> Option<Bar> {
+        let (cols, end) = self.bars.get(m)?;
+        Some(Bar {
+            start: self.bar_starts.get(m).copied().unwrap_or(0.0),
+            columns: cols.clone(),
+            end: *end,
+        })
     }
 
     fn chord_symbols(&mut self) {

@@ -3,7 +3,9 @@
 
 use std::fmt::Write;
 
-use playford_core::{AnnotationId, EventId, MeasureId, NoteId, PartId, SlurId, StaffId, TupletId};
+use playford_core::{
+    AnnotationId, EventId, Fraction, MeasureId, NoteId, PartId, SlurId, StaffId, TupletId,
+};
 
 use crate::font::Font;
 
@@ -170,6 +172,43 @@ pub struct Display {
     pub items: Vec<Item>,
     pub width: f32,
     pub height: f32,
+    /// Each staff and the y of its top line (a staff is 4 staff spaces high).
+    pub staves: Vec<(StaffId, f32)>,
+    /// Each bar, by index: where its music starts, its columns (offset in whole
+    /// notes, x) and its end (length, x).
+    pub bars: Vec<Bar>,
+}
+
+/// Where a bar's music lies across the page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bar {
+    pub start: f32,
+    pub columns: Vec<(Fraction, f32)>,
+    pub end: (Fraction, f32),
+}
+
+impl Bar {
+    /// The x of a point in the bar: on a column, or between the two around it.
+    pub fn x_at(&self, offset: Fraction) -> f32 {
+        let mut prev = (Fraction::ZERO, self.start + 1.2);
+        for &(o, x) in self.columns.iter().chain(std::iter::once(&self.end)) {
+            if o == offset {
+                return x;
+            }
+            if o > offset {
+                let f = |f: Fraction| f.numer() as f32 / f.denom() as f32;
+                let span = f(o - prev.0);
+                let t = if span > 0.0 {
+                    f(offset - prev.0) / span
+                } else {
+                    0.0
+                };
+                return prev.1 + (x - prev.1) * t;
+            }
+            prev = (o, x);
+        }
+        self.end.1
+    }
 }
 
 impl Display {
@@ -189,6 +228,19 @@ impl Display {
     /// The box around everything a thing draws.
     pub fn bounds_of(&self, owner: Owner) -> Option<Rect> {
         self.union(|o| o == owner)
+    }
+
+    /// The x of a point in a bar (by index), if the bar exists.
+    pub fn x_at(&self, bar: usize, offset: Fraction) -> Option<f32> {
+        Some(self.bars.get(bar)?.x_at(offset))
+    }
+
+    /// The y of a staff's top line.
+    pub fn staff_top(&self, staff: StaffId) -> Option<f32> {
+        self.staves
+            .iter()
+            .find(|(s, _)| *s == staff)
+            .map(|(_, y)| *y)
     }
 
     /// The box around an event: its notes, stem, rest, accidentals and the rest.

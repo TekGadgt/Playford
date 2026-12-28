@@ -232,10 +232,11 @@ impl App {
                 .filter_map(|e| match e {
                     Event::Key {
                         key,
+                        physical_key,
                         pressed: true,
                         modifiers,
                         ..
-                    } => keys::find(*key, *modifiers),
+                    } => keys::find(*key, *physical_key, *modifiers, self.editor.entry_on),
                     _ => None,
                 })
                 .filter(|a| score_focused || keys::global(*a))
@@ -280,7 +281,11 @@ impl App {
             // The score is one accessible node: a document whose value is where the
             // caret is.
             let value = self.editor.here.clone();
-            let label = format!("Score: {}", self.editor.name);
+            let label = if self.editor.entry_on {
+                format!("Score: {}, note entry", self.editor.name)
+            } else {
+                format!("Score: {}", self.editor.name)
+            };
             ctx.accesskit_node_builder(id, |n| {
                 n.set_role(accesskit::Role::Document);
                 n.set_label(label);
@@ -344,7 +349,20 @@ impl App {
             if let Some(sel) = self.editor.selection_box() {
                 painter.rect_filled(to_screen(sel), 2.0, blue.gamma_multiply(0.15));
             }
-            if let Some(b) = self.editor.caret_box() {
+            if let Some((x, y0, y1)) = self.editor.entry_line() {
+                // Entry: a bar where the next note goes, the event box fainter.
+                let color = if resp.has_focus() {
+                    blue
+                } else {
+                    Color32::GRAY
+                };
+                painter.line_segment([at(x, y0), at(x, y1)], Stroke::new(2.5, color));
+                if self.editor.follow {
+                    let r = Rect::from_min_max(at(x, y0), at(x, y1));
+                    ui.scroll_to_rect(r.expand(6.0 * sp), None);
+                    self.editor.follow = false;
+                }
+            } else if let Some(b) = self.editor.caret_box() {
                 let r = to_screen(b);
                 let color = if resp.has_focus() {
                     blue
@@ -439,6 +457,9 @@ impl eframe::App for App {
             // The announcement: a polite live region, read without moving focus.
             // Every other announcement ends in a no-break space, so the same words
             // twice are still a change, and read again.
+            if let Some(status) = self.editor.entry_status() {
+                ui.label(egui::RichText::new(status).strong());
+            }
             let r = ui.label(&self.editor.said);
             let mut said = self.editor.said.clone();
             if self.editor.said_count % 2 == 1 {
@@ -575,6 +596,58 @@ mod tests {
         h.key_press_modifiers(egui::Modifiers::COMMAND, Key::R);
         h.run_ok();
         assert!(said(&h).starts_with("Bar 1"), "{}", said(&h));
+    }
+
+    #[test]
+    fn note_entry_writes_and_says_each_note() {
+        let mut h = harness();
+        h.key_press(Key::N);
+        h.run_ok();
+        assert!(
+            said(&h).starts_with("note entry, quarter, at bar 1, beat 1"),
+            "{}",
+            said(&h)
+        );
+        assert!(h.query_by_label("Score: test.ptf, note entry").is_some());
+        for k in [Key::Num4, Key::G, Key::A] {
+            h.key_press(k);
+            h.run_ok();
+        }
+        assert!(said(&h).starts_with("A 4, eighth"), "{}", said(&h));
+        h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Num3);
+        h.run_ok();
+        assert!(
+            said(&h).starts_with("3 eighths in the time of 2"),
+            "{}",
+            said(&h)
+        );
+        h.key_press(Key::Equals);
+        h.run_ok();
+        assert!(said(&h).starts_with("A sharp 4"), "{}", said(&h));
+        let value = h
+            .get_by_label("Score: test.ptf, note entry")
+            .value()
+            .unwrap();
+        assert!(value.starts_with("entry at bar 1, beat 2"), "{value}");
+        if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+            let image = h.render().expect("renders");
+            image
+                .save(std::path::Path::new(&dir).join("entry.png"))
+                .unwrap();
+        }
+        h.key_press(Key::Escape);
+        h.run_ok();
+        assert_eq!(said(&h), "note entry off");
+        // Undo takes back the sharp, then the A, one key each.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run_ok();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run_ok();
+        assert!(
+            said(&h).starts_with("undo: Start a 3:2 tuplet"),
+            "{}",
+            said(&h)
+        );
     }
 
     #[test]

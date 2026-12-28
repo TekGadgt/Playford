@@ -8,6 +8,7 @@ use playford_core::{PartId, Score};
 use playford_io::ptf::PtfError;
 
 mod commands;
+pub mod entry;
 pub mod look;
 pub mod report;
 mod session;

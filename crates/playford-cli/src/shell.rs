@@ -127,6 +127,7 @@ impl Session {
             self.quit_warned = false;
         }
         match verb {
+            "help" | "?" if arg == "type" => println!("{}", playford_session::entry::TYPE_HELP),
             "help" | "?" => {
                 println!(
                     "{}",

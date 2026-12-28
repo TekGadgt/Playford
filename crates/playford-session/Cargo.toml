@@ -19,5 +19,8 @@ playford-theory.workspace = true
 playford-io.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true

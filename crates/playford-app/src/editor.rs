@@ -56,6 +56,8 @@ pub struct Editor {
     pub output: Vec<String>,
     /// Whether the view should scroll to the caret.
     pub follow: bool,
+    /// Whether note entry is on.
+    pub entry_on: bool,
 }
 
 /// A new score: one treble staff, four bars of 4/4.
@@ -78,6 +80,7 @@ impl Editor {
             here: String::new(),
             output: Vec::new(),
             follow: true,
+            entry_on: false,
         };
         e.refresh();
         if let Some(Ok(text)) = e.work.step("start", "") {
@@ -216,6 +219,19 @@ impl Editor {
                 self.output.push(list.clone());
                 self.say(list);
             }
+            Action::ToggleEntry => self.toggle_entry(),
+            Action::Entry(key) => {
+                let said = self.work.enter(key);
+                self.refresh();
+                self.follow = true;
+                match said {
+                    Ok(text) => {
+                        self.here = format!("entry at {}", self.work.entry_place());
+                        self.say(text);
+                    }
+                    Err(Failure(e)) => self.say(e),
+                }
+            }
         }
         Ask::Done
     }
@@ -234,6 +250,59 @@ impl Editor {
             Some(Err(Failure(e))) => self.say(e),
             None => {}
         }
+        if self.entry_on {
+            self.work.entry_at_focus();
+            self.here = format!("entry at {}", self.work.entry_place());
+        }
+    }
+
+    fn toggle_entry(&mut self) {
+        self.entry_on = !self.entry_on;
+        self.anchor = None;
+        if self.entry_on {
+            self.work.entry_at_focus();
+            self.here = format!("entry at {}", self.work.entry_place());
+            let e = self.work.entry();
+            let value = playford_core::NoteValue::new(e.value, e.dots);
+            let dots = if value.dots > 0 { "dotted " } else { "" };
+            self.say(format!(
+                "note entry, {dots}{}, at {}",
+                value.base.name(),
+                self.work.entry_place()
+            ));
+        } else {
+            self.say("note entry off".into());
+        }
+    }
+
+    /// The entry caret as a line: its x and the top and bottom of its staff.
+    pub fn entry_line(&self) -> Option<(f32, f32, f32)> {
+        if !self.entry_on {
+            return None;
+        }
+        let score = self.work.doc().score();
+        let c = self.work.entry().caret()?;
+        let index = c.measure_index(score)?;
+        let x = self.display.x_at(index, c.offset)?;
+        let top = self.display.staff_top(c.staff)?;
+        Some((x - 0.6, top - 1.0, top + 5.0))
+    }
+
+    /// The input state, for the status line.
+    pub fn entry_status(&self) -> Option<String> {
+        if !self.entry_on {
+            return None;
+        }
+        let e = self.work.entry();
+        let value = playford_core::NoteValue::new(e.value, e.dots);
+        let dots = if value.dots > 0 { "dotted " } else { "" };
+        let voice = e.caret().map_or(1, |c| c.voice);
+        Some(format!(
+            "Note entry: {dots}{}, voice {voice}{}{}",
+            value.base.name(),
+            if e.chord { ", chord" } else { "" },
+            if e.insert { ", insert" } else { "" },
+        ))
     }
 
     /// Moves the caret to whatever is drawn at a point, as a click does.
@@ -253,6 +322,9 @@ impl Editor {
         if let Some(text) = self.work.focus_on(e) {
             self.here = text.clone();
             self.say(text);
+        }
+        if self.entry_on {
+            self.work.entry_at_focus();
         }
     }
 
@@ -331,6 +403,9 @@ impl Editor {
                 self.answer(Ok(text));
             }
             "keys" => return self.act(Action::Keys),
+            "help" | "?" if arg == "type" => {
+                self.answer(Ok(playford_session::entry::TYPE_HELP.to_string()));
+            }
             "help" | "?" => {
                 let text = format!(
                     "Commands:\n{}\n  open [FILE], save [FILE], export [FILE], new, recent [N], keys, close\n\n{}",

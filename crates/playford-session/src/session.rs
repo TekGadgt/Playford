@@ -3,6 +3,7 @@
 use playford_core::{Document, EventId, Transaction, diff};
 use playford_io::ptf::IdMode;
 
+use crate::entry::Entry;
 use crate::look::Focus;
 use crate::voice::{plan_voice, rules, voice_checks};
 use crate::{Failure, bar_range, report};
@@ -13,6 +14,7 @@ pub struct Session {
     doc: Document,
     focus: Focus,
     pub(crate) ids: IdMode,
+    pub(crate) entry: Entry,
     saved_version: u64,
 }
 
@@ -23,6 +25,7 @@ impl Session {
             doc,
             focus: Focus::new(),
             ids: IdMode::None,
+            entry: Entry::default(),
         }
     }
 

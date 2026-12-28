@@ -3,6 +3,8 @@
 //! so a key does exactly what typing its command does.
 
 use eframe::egui::{Key, Modifiers};
+use playford_core::{BaseValue, Step};
+use playford_session::entry::Key as E;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -27,6 +29,10 @@ pub enum Action {
     Export,
     Close,
     Keys,
+    /// Note entry on or off.
+    ToggleEntry,
+    /// A key of note entry (only while entry is on).
+    Entry(E),
 }
 
 /// Which modifiers a binding needs. `command` is ⌘ on macOS and Ctrl elsewhere.
@@ -172,6 +178,115 @@ pub const KEYS: &[Binding] = &[
     b(Key::E, CMD, Export, "export as MusicXML, MIDI or SVG"),
     b(Key::W, CMD, Close, "close the window"),
     b(Key::K, CMD, Keys, "list the keys"),
+    b(Key::N, NONE, ToggleEntry, "note entry on or off"),
+];
+
+/// Keys that work only while note entry is on, ahead of the others: letters write
+/// notes rather than doing anything else.
+pub const ENTRY_KEYS: &[Binding] = &[
+    b(Key::Escape, NONE, ToggleEntry, "leave note entry"),
+    b(Key::A, NONE, Entry(E::Letter(Step::A)), "write A"),
+    b(Key::B, NONE, Entry(E::Letter(Step::B)), "write B"),
+    b(Key::C, NONE, Entry(E::Letter(Step::C)), "write C"),
+    b(Key::D, NONE, Entry(E::Letter(Step::D)), "write D"),
+    b(Key::E, NONE, Entry(E::Letter(Step::E)), "write E"),
+    b(Key::F, NONE, Entry(E::Letter(Step::F)), "write F"),
+    b(Key::G, NONE, Entry(E::Letter(Step::G)), "write G"),
+    b(Key::R, NONE, Entry(E::Rest), "write a rest"),
+    b(
+        Key::Num1,
+        NONE,
+        Entry(E::Value(BaseValue::SixtyFourth)),
+        "64th",
+    ),
+    b(
+        Key::Num2,
+        NONE,
+        Entry(E::Value(BaseValue::ThirtySecond)),
+        "32nd",
+    ),
+    b(
+        Key::Num3,
+        NONE,
+        Entry(E::Value(BaseValue::Sixteenth)),
+        "16th",
+    ),
+    b(
+        Key::Num4,
+        NONE,
+        Entry(E::Value(BaseValue::Eighth)),
+        "eighth",
+    ),
+    b(
+        Key::Num5,
+        NONE,
+        Entry(E::Value(BaseValue::Quarter)),
+        "quarter",
+    ),
+    b(Key::Num6, NONE, Entry(E::Value(BaseValue::Half)), "half"),
+    b(Key::Num7, NONE, Entry(E::Value(BaseValue::Whole)), "whole"),
+    b(Key::Num8, NONE, Entry(E::Value(BaseValue::Breve)), "breve"),
+    b(Key::Period, NONE, Entry(E::Dot), "dot on or off"),
+    b(
+        Key::Equals,
+        NONE,
+        Entry(E::Sharp),
+        "make the last note sharp",
+    ),
+    b(Key::Minus, NONE, Entry(E::Flat), "make the last note flat"),
+    b(
+        Key::Num0,
+        NONE,
+        Entry(E::Natural),
+        "make the last note natural",
+    ),
+    b(
+        Key::Quote,
+        NONE,
+        Entry(E::OctaveUp),
+        "the last note an octave up",
+    ),
+    b(
+        Key::Comma,
+        NONE,
+        Entry(E::OctaveDown),
+        "the last note an octave down",
+    ),
+    b(
+        Key::T,
+        NONE,
+        Entry(E::Tie),
+        "tie: the last notes again, tied",
+    ),
+    b(Key::Num2, SHIFT, Entry(E::Tuplet(2)), "duplet"),
+    b(Key::Num3, SHIFT, Entry(E::Tuplet(3)), "triplet"),
+    b(Key::Num4, SHIFT, Entry(E::Tuplet(4)), "quadruplet"),
+    b(Key::Num5, SHIFT, Entry(E::Tuplet(5)), "quintuplet"),
+    b(Key::Num6, SHIFT, Entry(E::Tuplet(6)), "sextuplet"),
+    b(Key::Num7, SHIFT, Entry(E::Tuplet(7)), "septuplet"),
+    b(Key::Num9, SHIFT, Entry(E::Tuplet(9)), "nonuplet"),
+    b(Key::Num2, ALT, Entry(E::Interval(2)), "add a second above"),
+    b(Key::Num3, ALT, Entry(E::Interval(3)), "add a third above"),
+    b(Key::Num4, ALT, Entry(E::Interval(4)), "add a fourth above"),
+    b(Key::Num5, ALT, Entry(E::Interval(5)), "add a fifth above"),
+    b(Key::Num6, ALT, Entry(E::Interval(6)), "add a sixth above"),
+    b(Key::Num7, ALT, Entry(E::Interval(7)), "add a seventh above"),
+    b(Key::Num8, ALT, Entry(E::Interval(8)), "add an octave above"),
+    b(Key::Q, NONE, Entry(E::Chord), "chord mode on or off"),
+    b(Key::I, NONE, Entry(E::Insert), "insert or overwrite"),
+    b(Key::V, NONE, Entry(E::Voice), "the next voice"),
+    b(
+        Key::Backspace,
+        NONE,
+        Entry(E::Back),
+        "remove what is before the caret",
+    ),
+    b(
+        Key::Space,
+        NONE,
+        Entry(E::Skip),
+        "move on by the current value",
+    ),
 ];
 
 /// Whether a binding works while another control (the command line, a menu) has
@@ -180,26 +295,45 @@ pub const KEYS: &[Binding] = &[
 pub fn global(action: Action) -> bool {
     !matches!(
         action,
-        Move(..) | Extend(..) | ClearSelection | Where | Undo | Redo
+        Move(..) | Extend(..) | ClearSelection | Where | Undo | Redo | ToggleEntry | Entry(_)
     )
 }
 
 /// The binding for a key pressed with these modifiers.
-pub fn find(key: Key, mods: Modifiers) -> Option<Action> {
+///
+/// With entry on, entry keys come first. A key is matched as the layout names it,
+/// then by where it is on the keyboard, so Shift+3 is still 3 where the layout
+/// calls it #, and Option+3 is still 3 on a Mac.
+pub fn find(key: Key, physical: Option<Key>, mods: Modifiers, entry: bool) -> Option<Action> {
     let pressed = m(mods.command, mods.shift, mods.alt);
-    KEYS.iter()
-        .find(|b| b.key == key && b.mods == pressed)
-        .map(|b| b.action)
+    let tables: &[&[Binding]] = if entry { &[ENTRY_KEYS, KEYS] } else { &[KEYS] };
+    for k in std::iter::once(key).chain(physical.filter(|p| *p != key)) {
+        for table in tables {
+            if let Some(b) = table.iter().find(|b| b.key == k && b.mods == pressed) {
+                return Some(b.action);
+            }
+        }
+    }
+    None
 }
 
-/// The key list, a binding to a line.
+/// The key list, a binding to a line: the keys that always work, then note entry's.
 pub fn list() -> String {
+    format!(
+        "{}\n\nWhile note entry is on (N):\n{}",
+        list_of(KEYS),
+        list_of(ENTRY_KEYS)
+    )
+}
+
+fn list_of(table: &[Binding]) -> String {
     let cmd = if cfg!(target_os = "macos") {
         "Cmd"
     } else {
         "Ctrl"
     };
-    KEYS.iter()
+    table
+        .iter()
         .map(|b| {
             let mut name = String::new();
             if b.mods.command {
@@ -228,31 +362,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_key_is_bound_twice() {
-        for (i, a) in KEYS.iter().enumerate() {
-            for b in &KEYS[i + 1..] {
-                assert!(
-                    !(a.key == b.key && a.mods == b.mods),
-                    "{:?} {:?} is bound twice",
-                    a.key,
-                    a.mods
-                );
+    fn no_key_is_bound_twice_in_a_table() {
+        for table in [KEYS, ENTRY_KEYS] {
+            for (i, a) in table.iter().enumerate() {
+                for b in &table[i + 1..] {
+                    assert!(
+                        !(a.key == b.key && a.mods == b.mods),
+                        "{:?} {:?} is bound twice",
+                        a.key,
+                        a.mods
+                    );
+                }
             }
         }
     }
 
     #[test]
     fn keys_are_found_with_their_modifiers() {
+        let find = |k, m, e| find(k, None, m, e);
         assert_eq!(
-            find(Key::ArrowRight, Modifiers::NONE),
+            find(Key::ArrowRight, Modifiers::NONE, false),
             Some(Move("next", ""))
         );
         assert_eq!(
-            find(Key::ArrowRight, Modifiers::COMMAND),
-            Some(Move("next", "bar"))
+            find(Key::ArrowRight, Modifiers::COMMAND, true),
+            Some(Move("next", "bar")),
+            "moving works during entry too"
         );
-        assert_eq!(find(Key::Q, Modifiers::NONE), None);
-        assert!(list().lines().count() == KEYS.len());
+        assert_eq!(find(Key::Q, Modifiers::NONE, false), None);
+        assert_eq!(find(Key::Q, Modifiers::NONE, true), Some(Entry(E::Chord)));
+        assert_eq!(find(Key::Escape, Modifiers::NONE, true), Some(ToggleEntry));
+        assert_eq!(
+            find(Key::Escape, Modifiers::NONE, false),
+            Some(ClearSelection)
+        );
+        assert_eq!(find(Key::E, Modifiers::COMMAND, true), Some(Export));
+        assert_eq!(list().lines().count(), KEYS.len() + ENTRY_KEYS.len() + 2);
+    }
+
+    #[test]
+    fn a_key_the_layout_renames_is_found_where_it_sits() {
+        // Option+3 on a Mac types £, which egui has no key for.
+        assert_eq!(
+            find(Key::Num3, Some(Key::Num3), Modifiers::ALT, true),
+            Some(Entry(E::Interval(3)))
+        );
+        assert_eq!(
+            find(Key::Quote, Some(Key::Num3), Modifiers::SHIFT, true),
+            Some(Entry(E::Tuplet(3)))
+        );
     }
 
     #[test]

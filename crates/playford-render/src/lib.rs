@@ -31,7 +31,7 @@ mod glyphs;
 mod layout;
 mod svg;
 
-pub use display::{Anchor, Display, Item, Owner, Rect, Shape};
+pub use display::{Anchor, Bar, Display, Item, Owner, Rect, Shape};
 pub use font::{Cmd, Defaults, Font, FontError, Glyph};
 pub use layout::layout;
 pub use svg::{DEFAULT_SCALE, svg};

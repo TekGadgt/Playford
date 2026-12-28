@@ -30,7 +30,9 @@ pub const COMMAND_HELP: &str =
   analyze [BARS]       the key, chords and checks, as `playford analyze` prints them
   undo, redo           step back or forward
   history              list the steps that can be undone and redone
-  check                validate the score and count what is in it";
+  check                validate the score and count what is in it
+  type KEYS            note entry at the caret, e.g. `type 5 c d e . f r`
+                       (`help type` lists the keys)";
 
 /// A command, a list of commands or a transaction, as JSON.
 pub fn parse_transaction(text: &str, source: &str) -> Result<Transaction, Failure> {
@@ -75,6 +77,7 @@ impl Session {
             "redo" => self.redo(),
             "history" => Ok(self.history_text()),
             "check" => self.check(),
+            "type" => crate::entry::parse_keys(arg).and_then(|keys| self.type_keys(&keys)),
             _ => return None,
         })
     }
