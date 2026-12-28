@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use playford_audio::Span;
-use playford_core::{Document, EventId, Fraction};
+use playford_core::{Document, EventId, Fraction, PartId};
 use playford_render::{Display, Font, Rect};
 use playford_session::{Failure, Session, look};
 
@@ -34,6 +34,9 @@ pub enum Ask {
     Help(HelpPage),
     /// Play, or stop playing.
     Play,
+    /// Mute or solo the caret's part.
+    Mute,
+    Solo,
 }
 
 /// The pages of the help window.
@@ -212,6 +215,17 @@ impl Editor {
         })
     }
 
+    /// The caret's part, for muting and soloing.
+    pub fn caret_part(&mut self) -> Option<PartId> {
+        let caret = self.work.focus_event()?;
+        let score = self.work.doc().score();
+        let staff = score.event_loc(caret)?.staff;
+        score
+            .parts()
+            .find(|p| p.staves.contains(&staff))
+            .map(|p| p.id)
+    }
+
     /// Moves the caret with playback, without saying so: the music is playing.
     /// In note entry the caret stays where the next note goes.
     pub fn follow_playback(&mut self, event: EventId) {
@@ -268,6 +282,8 @@ impl Editor {
             Action::Close => return Ask::Close,
             Action::Keys => return Ask::Help(HelpPage::Keys),
             Action::Play => return Ask::Play,
+            Action::Mute => return Ask::Mute,
+            Action::Solo => return Ask::Solo,
             Action::ToggleEntry => self.toggle_entry(),
             Action::Entry(key) => {
                 let said = self.work.enter(key);

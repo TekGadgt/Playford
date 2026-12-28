@@ -31,6 +31,10 @@ pub enum Action {
     Keys,
     /// Play from the caret or the selection, or stop.
     Play,
+    /// Mute or unmute the caret's part.
+    Mute,
+    /// Solo the caret's part, or end its solo.
+    Solo,
     /// Note entry on or off.
     ToggleEntry,
     /// A key of note entry (only while entry is on).
@@ -188,6 +192,8 @@ pub const KEYS: &[Binding] = &[
         "play from the caret or the selection, or stop",
     ),
     b(Key::P, NONE, Play, "play or stop (also in note entry)"),
+    b(Key::M, NONE, Mute, "mute or unmute the caret's part"),
+    b(Key::S, NONE, Solo, "solo the caret's part, or end its solo"),
 ];
 
 /// Keys that work only while note entry is on, ahead of the others: letters write
@@ -313,6 +319,8 @@ pub fn global(action: Action) -> bool {
             | ToggleEntry
             | Entry(_)
             | Play
+            | Mute
+            | Solo
     )
 }
 
@@ -346,7 +354,7 @@ pub fn group(action: Action) -> &'static str {
         ZoomIn | ZoomOut | ZoomReset => "View",
         New | Open | Save | SaveAs | Export | Close => "Files",
         Keys => "Help",
-        Play => "Playback",
+        Play | Mute | Solo => "Playback",
         ToggleEntry => "Note entry",
         Entry(key) => match key {
             E::Letter(_) | E::Rest => "Note entry: writing notes",

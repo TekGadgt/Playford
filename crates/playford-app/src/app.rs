@@ -7,6 +7,7 @@ use eframe::egui::{
     self, Align2, Color32, Event, EventFilter, FontId, Key, Mesh, Rect, Sense, Shape, Stroke,
     StrokeKind, Vec2, accesskit,
 };
+use playford_core::PartId;
 use playford_render::Anchor;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 
@@ -98,6 +99,11 @@ impl App {
             Ask::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Ask::CommandLine => self.focus = Focus::CommandLine,
             Ask::Play => self.play_or_stop(),
+            Ask::Mute | Ask::Solo => {
+                if let Some(part) = self.editor.caret_part() {
+                    self.toggle_mix(part, ask == Ask::Solo);
+                }
+            }
             Ask::Help(page) => {
                 let said = self.help.show_page(page);
                 self.editor.say(said);
@@ -127,6 +133,29 @@ impl App {
             Ok(()) => self.editor.say("playing".into()),
             Err(e) => self.editor.fail(playford_session::Failure(e)),
         }
+    }
+
+    /// Mutes or solos a part, or undoes that, and says what is heard now. It takes
+    /// effect from the next play.
+    fn toggle_mix(&mut self, part: PartId, solo: bool) {
+        let mix = &mut self.sound.mix;
+        let set = if solo { &mut mix.solo } else { &mut mix.muted };
+        if !set.remove(&part) {
+            set.insert(part);
+        }
+        let score = self.editor.doc().score();
+        let name = score.part(part).map_or("the part", |p| p.name.as_str());
+        let state = match (mix.solo.contains(&part), mix.muted.contains(&part)) {
+            (true, _) => "solo",
+            (false, _) if !mix.solo.is_empty() => "not heard, another part is solo",
+            (false, true) => "muted",
+            (false, false) => "heard",
+        };
+        let mut said = format!("{name} {state}");
+        if self.sound.playing() {
+            said += ", from the next play";
+        }
+        self.editor.say(said);
     }
 
     /// Stops playback and says where the caret is.
@@ -255,6 +284,30 @@ impl App {
                 let label = if self.sound.playing() { "Stop" } else { "Play" };
                 if menu_item(ui, label, Action::Play) {
                     chosen = Some(Action::Play);
+                }
+                ui.separator();
+                let parts: Vec<(PartId, String)> = self
+                    .editor
+                    .doc()
+                    .score()
+                    .parts()
+                    .map(|p| (p.id, p.name.clone()))
+                    .collect();
+                let mut toggled = None;
+                for (id, name) in parts {
+                    let mix = &self.sound.mix;
+                    let (mut muted, mut solo) = (mix.muted.contains(&id), mix.solo.contains(&id));
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut muted, format!("Mute {name}")).changed() {
+                            toggled = Some((id, false));
+                        }
+                        if ui.checkbox(&mut solo, format!("Solo {name}")).changed() {
+                            toggled = Some((id, true));
+                        }
+                    });
+                }
+                if let Some((id, solo)) = toggled {
+                    self.toggle_mix(id, solo);
                 }
             });
             ui.menu_button("Help", |ui| {
@@ -862,6 +915,30 @@ mod tests {
         h.run_ok();
         assert!(said(&h).starts_with("stopped, "), "{}", said(&h));
         assert!(said(&h).contains("bar 2"), "{}", said(&h));
+    }
+
+    #[test]
+    fn m_and_s_mute_and_solo_the_caret_s_part() {
+        let mut h = harness();
+        h.key_press(Key::M);
+        h.run_ok();
+        assert_eq!(said(&h), "Flute muted");
+        h.key_press(Key::S);
+        h.run_ok();
+        assert_eq!(said(&h), "Flute solo");
+        h.key_press(Key::ArrowDown);
+        h.run_ok();
+        h.key_press(Key::M);
+        h.run_ok();
+        assert_eq!(said(&h), "Piano not heard, another part is solo");
+        let flute = h.state().editor.doc().score().parts().next().unwrap().id;
+        assert!(h.state().sound.mix.audible(flute));
+        h.key_press(Key::ArrowUp);
+        h.run_ok();
+        h.key_press(Key::S);
+        h.run_ok();
+        assert_eq!(said(&h), "Flute muted", "the mute is kept under the solo");
+        assert!(!h.state().sound.mix.audible(flute));
     }
 
     #[test]
