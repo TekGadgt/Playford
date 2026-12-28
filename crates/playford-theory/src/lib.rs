@@ -16,6 +16,7 @@ pub mod instrument;
 pub mod key;
 pub mod name;
 pub mod slice;
+pub mod spell;
 pub mod symbol;
 pub mod voice;
 
@@ -25,6 +26,7 @@ pub use chord::{Quality, Reading, identify};
 pub use key::{Key, KeyEstimate, Region};
 pub use name::{Distance, Interval, PitchName};
 pub use slice::{Bars, Line, Slice, Sounding, slices};
+pub use spell::spell;
 pub use symbol::ChordSymbol;
 pub use voice::{PartPattern, Pattern, Rest, Texture, VoiceOptions, Voiced, Weights, voice};
 

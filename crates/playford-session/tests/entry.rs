@@ -131,6 +131,40 @@ fn writing_past_the_end_adds_bars() {
 }
 
 #[test]
+fn midi_keys_are_spelled_by_the_key_and_the_chord_and_held_keys_make_chords() {
+    // C minor, with an E major chord over bar 2.
+    let mut s = session(
+        "ptf 1\npart fl \"Flute\" clefs treble\nglobal 1-2: | time 2/4 key C minor | |\n\
+         harmony 1-2: | Cm:2 | E:2 |\n",
+    );
+    typed(&mut s, "5");
+    // B natural (the raised seventh) and A flat (the key's) in bar 1.
+    assert!(s.enter_midi(71, false).unwrap().starts_with("B 4"));
+    assert!(s.enter_midi(68, false).unwrap().starts_with("A flat 4"));
+    // Over E major, the same key is G sharp; E and B held together make a chord.
+    assert!(s.enter_midi(68, false).unwrap().starts_with("G sharp 4"));
+    assert_eq!(s.enter_midi(76, true).unwrap(), "added E 5");
+    assert_eq!(
+        music(&s),
+        "harmony 1-2: | Cm:2 | E:2 |\nflute 1-2: | B4:4 Ab4:4 | <G#4 E5>:4 r:4 |"
+    );
+    // Each key is one undo step.
+    s.command("undo").unwrap().unwrap();
+    assert!(music(&s).contains("| G#4:4 r:4 |"), "{}", music(&s));
+}
+
+#[test]
+fn midi_keys_in_a_transposing_part_are_written_for_the_player() {
+    let mut s = session(
+        "ptf 1\npart cl \"Clarinet\" instrument \"clarinet-bb\" clefs treble transpose 1/2\nglobal 1: | time 4/4 key F major |\n",
+    );
+    typed(&mut s, "7");
+    // Concert B flat in F major, written C for the B-flat clarinet.
+    let said = s.enter_midi(70, false).unwrap();
+    assert!(said.starts_with("C 5"), "{said}");
+}
+
+#[test]
 fn transposing_parts_are_entered_as_written() {
     let mut s = session(
         "ptf 1\npart cl \"Clarinet\" instrument \"clarinet-bb\" clefs treble transpose 1/2\nglobal 1: | time 4/4 key C major |\n",

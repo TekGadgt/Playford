@@ -266,22 +266,7 @@ impl Session {
 
     /// One key of note entry. Returns what to say.
     pub fn enter(&mut self, key: Key) -> Result<String, Failure> {
-        if self
-            .entry
-            .caret
-            .is_none_or(|c| !c.is_valid(self.doc().score()))
-        {
-            self.entry_at_focus();
-        }
-        if let Some((e, n)) = self.entry.last
-            && self
-                .doc()
-                .score()
-                .note(n)
-                .is_none_or(|_| self.doc().score().note_event(n) != Some(e))
-        {
-            self.entry.last = None;
-        }
+        self.entry_ready();
         match key {
             Key::Value(v) => {
                 self.entry.value = v;
@@ -408,6 +393,71 @@ impl Session {
             .transposition()
             .written_key(score.key_signature_at(index));
         notation::key_alter(key, step)
+    }
+
+    /// Puts the entry caret at the focus if it is not placed or no longer valid,
+    /// and forgets the last note if it has gone (undone, say).
+    fn entry_ready(&mut self) {
+        if self
+            .entry
+            .caret
+            .is_none_or(|c| !c.is_valid(self.doc().score()))
+        {
+            self.entry_at_focus();
+        }
+        if let Some((e, n)) = self.entry.last
+            && self
+                .doc()
+                .score()
+                .note(n)
+                .is_none_or(|_| self.doc().score().note_event(n) != Some(e))
+        {
+            self.entry.last = None;
+        }
+    }
+
+    /// Writes the pitch of a MIDI key at the caret, or adds it to the last chord when
+    /// `held` (another key is still down) or chord mode is on. The key is spelled
+    /// in the concert key at the caret, by the chord in force there if there is one
+    /// ([`playford_theory::spell`]).
+    pub fn enter_midi(&mut self, key: u8, held: bool) -> Result<String, Failure> {
+        self.entry_ready();
+        let score = self.doc().score();
+        let c = self.entry.caret.expect("placed");
+        let index = c.measure_index(score).unwrap_or(0);
+        let concert =
+            playford_theory::spell(key, score.key_signature_at(index), &self.chord_at_caret());
+        let written = self.written(concert);
+        if (held || self.entry.chord) && self.entry.last.is_some() {
+            self.add_to_chord(written)
+        } else {
+            self.write(Some(vec![written]), false)
+        }
+    }
+
+    /// The tones of the harmony span the caret is in, if any.
+    fn chord_at_caret(&self) -> Vec<playford_theory::PitchName> {
+        let score = self.doc().score();
+        let Some(c) = self.entry.caret else {
+            return Vec::new();
+        };
+        let starts = score.bar_starts();
+        let at = |m, offset| -> Option<Fraction> {
+            Some(starts.get(score.measure_index(m)?)?.0 + offset)
+        };
+        let Some(now) = at(c.measure, c.offset) else {
+            return Vec::new();
+        };
+        score
+            .harmony_spans()
+            .into_iter()
+            .find(|(_, h)| {
+                at(h.start.measure, h.start.offset).is_some_and(|s| s <= now)
+                    && at(h.end.measure, h.end.offset).is_some_and(|e| now < e)
+            })
+            .and_then(|(_, h)| playford_theory::ChordSymbol::parse(&h.harmony.symbol))
+            .map(|chord| chord.tones().into_iter().map(|(n, _)| n).collect())
+            .unwrap_or_default()
     }
 
     /// The written pitch of the last note entered.
