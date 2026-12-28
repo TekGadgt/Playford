@@ -167,6 +167,13 @@ pub struct Entry {
     last: Option<(EventId, NoteId)>,
 }
 
+impl Entry {
+    /// The last note entered or changed, and its event.
+    pub fn last(&self) -> Option<(EventId, NoteId)> {
+        self.last
+    }
+}
+
 impl Default for Entry {
     fn default() -> Self {
         Entry {

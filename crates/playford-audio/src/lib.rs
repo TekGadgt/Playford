@@ -5,12 +5,17 @@
 //! [`playford_core::Score::timeline`]), with parts muted or soloed by a [`Mix`]. A
 //! [`Sequencer`] hands the messages out as time passes. With the default `synth`
 //! feature, a [`Player`] plays them through a SoundFont synth on the system's audio
-//! output, or with the `midi` feature sends them to a MIDI port.
+//! output, or with the `midi` feature sends them to a MIDI port; [`MidiIn`] reads
+//! keys from a MIDI keyboard for step entry.
 
+#[cfg(feature = "midi")]
+mod input;
 #[cfg(any(feature = "synth", feature = "midi"))]
 mod player;
 pub mod schedule;
 
+#[cfg(feature = "midi")]
+pub use input::{KeyEvent, MidiIn, midi_inputs};
 #[cfg(any(feature = "synth", feature = "midi"))]
 pub use player::Player;
 #[cfg(feature = "synth")]

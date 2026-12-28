@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use playford_audio::Span;
-use playford_core::{Document, EventId, Fraction, PartId};
+use playford_core::{Document, EventId, Fraction, PartId, StaffId};
 use playford_render::{Display, Font, Rect};
 use playford_session::{Failure, Session, look};
 
@@ -75,6 +75,8 @@ pub struct Editor {
     pub follow: bool,
     /// Whether note entry is on.
     pub entry_on: bool,
+    /// Whether the last entry key did what it was for, so its note may sound.
+    pub entry_ok: bool,
 }
 
 /// A new score: one treble staff, four bars of 4/4.
@@ -98,6 +100,7 @@ impl Editor {
             output: Vec::new(),
             follow: true,
             entry_on: false,
+            entry_ok: false,
         };
         e.refresh();
         if let Some(Ok(text)) = e.work.step("start", "") {
@@ -215,6 +218,40 @@ impl Editor {
         })
     }
 
+    /// Writes a MIDI key at the entry caret, or adds it to the chord when `held`.
+    /// Returns whether it wrote.
+    pub fn enter_midi(&mut self, key: u8, held: bool) -> bool {
+        let said = self.work.enter_midi(key, held);
+        let ok = said.is_ok();
+        self.entered(said);
+        ok
+    }
+
+    /// What entry did, said, with the caret's new place.
+    fn entered(&mut self, said: Result<String, Failure>) {
+        self.entry_ok = said.is_ok();
+        self.refresh();
+        self.follow = true;
+        match said {
+            Ok(text) => {
+                self.here = format!("entry at {}", self.work.entry_place());
+                self.say(text);
+            }
+            Err(Failure(e)) => self.say(e),
+        }
+    }
+
+    /// The event of the note last entered or changed, to sound it.
+    pub fn last_entered(&self) -> Option<EventId> {
+        self.work.entry().last().map(|(e, _)| e)
+    }
+
+    /// The staff the caret is on.
+    pub fn caret_staff(&mut self) -> Option<StaffId> {
+        let caret = self.work.focus_event()?;
+        Some(self.work.doc().score().event_loc(caret)?.staff)
+    }
+
     /// The caret's part, for muting and soloing.
     pub fn caret_part(&mut self) -> Option<PartId> {
         let caret = self.work.focus_event()?;
@@ -287,15 +324,7 @@ impl Editor {
             Action::ToggleEntry => self.toggle_entry(),
             Action::Entry(key) => {
                 let said = self.work.enter(key);
-                self.refresh();
-                self.follow = true;
-                match said {
-                    Ok(text) => {
-                        self.here = format!("entry at {}", self.work.entry_place());
-                        self.say(text);
-                    }
-                    Err(Failure(e)) => self.say(e),
-                }
+                self.entered(said);
             }
         }
         Ask::Done

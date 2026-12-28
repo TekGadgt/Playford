@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
-use playford_audio::{Mix, Player, Schedule, Sounds, Span};
-use playford_core::{EventId, Score};
+use playford_audio::{CHANNELS, Mix, Msg, Player, Schedule, Sounds, Span, VELOCITY};
+use playford_core::{EventId, Score, StaffId, instrument};
 
 /// Where to put a SoundFont for the app to find, for messages.
 pub fn soundfont_dir() -> Option<PathBuf> {
@@ -69,6 +69,8 @@ pub struct Sound {
     playing: bool,
     pub mix: Mix,
     output: Output,
+    /// Whether notes sound as they are entered.
+    pub sound_entry: bool,
     /// The MIDI outputs, and when they were last asked for.
     ports: Option<(std::time::Instant, Vec<String>)>,
 }
@@ -87,6 +89,7 @@ impl Sound {
             mix: Mix::default(),
             output: Output::Synth,
             ports: None,
+            sound_entry: true,
         };
         if cfg!(test) {
             s.sounds = Some(Err(no_soundfont()));
@@ -149,7 +152,9 @@ impl Sound {
     }
 
     /// Plays `span` of `score`, waiting for the SoundFont if it is still loading.
-    pub fn play(&mut self, score: &Score, span: &Span) -> Result<(), String> {
+    /// The player for the chosen output, opened the first time it is needed and
+    /// kept. Waits for the SoundFont if it is still loading.
+    fn player(&mut self) -> Result<&Player, String> {
         if self.player.is_none() {
             self.player = Some(match &self.output {
                 Output::Synth => {
@@ -168,12 +173,57 @@ impl Sound {
                 Output::Midi(port) => Player::midi(port)?,
             });
         }
+        Ok(self.player.as_ref().expect("opened"))
+    }
+
+    /// Plays `span` of `score`.
+    pub fn play(&mut self, score: &Score, span: &Span) -> Result<(), String> {
         let schedule = Schedule::new(score, span, &self.mix);
-        self.follow = schedule.follow.clone();
+        let follow = schedule.follow.clone();
+        self.player()?.play(schedule);
+        self.follow = follow;
         self.at = None;
-        self.player.as_ref().expect("opened").play(schedule);
         self.playing = true;
         Ok(())
+    }
+
+    /// Sounds an event's notes briefly on its part's instrument, as a note is
+    /// entered. Says nothing if it cannot: playing says why.
+    pub fn sound_event(&mut self, score: &Score, event: EventId) {
+        let (Some(loc), Some(ev)) = (score.event_loc(event), score.event(event)) else {
+            return;
+        };
+        let keys: Vec<u8> = ev
+            .notes()
+            .map(|n| n.pitch.midi().clamp(0, 127) as u8)
+            .collect();
+        self.sound_keys(score, loc.staff, &keys);
+    }
+
+    /// Sounds MIDI keys briefly on the instrument of the part a staff belongs to.
+    pub fn sound_keys(&mut self, score: &Score, staff: StaffId, keys: &[u8]) {
+        let Some((i, part)) = score
+            .parts()
+            .enumerate()
+            .find(|(_, p)| p.staves.contains(&staff))
+        else {
+            return;
+        };
+        if keys.is_empty() {
+            return;
+        }
+        let channel = CHANNELS[i % CHANNELS.len()];
+        let program = instrument::for_part(part).map_or(0, |i| i.program);
+        let msgs = std::iter::once(Msg::Program { channel, program })
+            .chain(keys.iter().map(|&key| Msg::NoteOn {
+                channel,
+                key,
+                velocity: VELOCITY,
+            }))
+            .collect();
+        if let Ok(p) = self.player() {
+            p.sound(msgs, 0.6);
+        }
     }
 
     pub fn stop(&mut self) {

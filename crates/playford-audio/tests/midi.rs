@@ -71,3 +71,43 @@ fn playback_reaches_a_midi_port_in_order_and_on_time() {
     let gap = (got[3].0 - got[1].0).as_secs_f64();
     assert!((0.2..0.3).contains(&gap), "{gap}");
 }
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs a MIDI system with virtual ports"
+)]
+fn a_sounded_note_is_let_go_after_its_time() {
+    let name = format!("Playford test sound {}", std::process::id());
+    let got: Received = Arc::default();
+    let sink = got.clone();
+    let _port = midir::MidiInput::new("Playford test")
+        .unwrap()
+        .create_virtual(
+            &name,
+            move |_, bytes, _| sink.lock().unwrap().push((Instant::now(), bytes.to_vec())),
+            (),
+        )
+        .unwrap();
+    let t = Instant::now();
+    while !midi_outputs().contains(&name) {
+        assert!(t.elapsed() < Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let player = Player::midi(&name).unwrap();
+    let sent = Instant::now();
+    player.sound(
+        vec![playford_audio::Msg::NoteOn {
+            channel: 2,
+            key: 64,
+            velocity: 80,
+        }],
+        0.2,
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    let got = got.lock().unwrap();
+    let bytes: Vec<&[u8]> = got.iter().map(|(_, b)| b.as_slice()).collect();
+    assert_eq!(bytes, [&[0x92, 64, 80][..], &[0x82, 64, 0]]);
+    let held = (got[1].0 - sent).as_secs_f64();
+    assert!((0.18..0.3).contains(&held), "{held}");
+}

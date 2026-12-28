@@ -15,6 +15,8 @@ use crate::editor::{Ask, Editor, HelpPage};
 use crate::help::{self, Help};
 use crate::keys::{self, Action};
 use crate::sound::{Output, Sound, Tick};
+use playford_audio::KeyEvent;
+use playford_session::entry::Key as EntryKey;
 
 /// Pixels to a staff space at actual size.
 const ZOOM: f32 = 10.0;
@@ -34,6 +36,16 @@ pub struct App {
     title: String,
     help: Help,
     sound: Sound,
+    /// The MIDI keyboard listened to, by port name.
+    midi_in: Option<(String, playford_audio::MidiIn)>,
+    /// Keys from it, sent from MIDI's thread.
+    keys_tx: std::sync::mpsc::Sender<KeyEvent>,
+    keys_rx: std::sync::mpsc::Receiver<KeyEvent>,
+    /// The MIDI keys held down now: a key pressed while others are held joins
+    /// their chord.
+    held: std::collections::BTreeSet<u8>,
+    /// The MIDI inputs, and when they were last asked for.
+    inputs: Option<(std::time::Instant, Vec<String>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,6 +57,7 @@ enum Focus {
 
 impl App {
     pub fn new(editor: Editor) -> App {
+        let (keys_tx, keys_rx) = std::sync::mpsc::channel();
         App {
             editor,
             zoom: ZOOM,
@@ -55,6 +68,11 @@ impl App {
             title: String::new(),
             help: Help::new(),
             sound: Sound::new(),
+            midi_in: None,
+            keys_tx,
+            keys_rx,
+            held: Default::default(),
+            inputs: None,
         }
     }
 
@@ -156,6 +174,81 @@ impl App {
             said += ", from the next play";
         }
         self.editor.say(said);
+    }
+
+    /// The MIDI inputs, asked of the system at most once a second. Tests see none.
+    fn midi_inputs(&mut self) -> Vec<String> {
+        let stale = self
+            .inputs
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed().as_secs_f64() > 1.0);
+        if stale {
+            let ports = if cfg!(test) {
+                Vec::new()
+            } else {
+                playford_audio::midi_inputs()
+            };
+            self.inputs = Some((std::time::Instant::now(), ports));
+        }
+        self.inputs.as_ref().expect("just set").1.clone()
+    }
+
+    /// Listens to a MIDI input, or to none.
+    fn listen(&mut self, port: Option<String>, ctx: &egui::Context) {
+        self.midi_in = None;
+        self.held.clear();
+        let Some(port) = port else {
+            self.editor.say("no MIDI input".into());
+            return;
+        };
+        let tx = self.keys_tx.clone();
+        let ctx = ctx.clone();
+        match playford_audio::MidiIn::open(&port, move |k| {
+            let _ = tx.send(k);
+            ctx.request_repaint();
+        }) {
+            Ok(input) => {
+                self.editor.say(format!(
+                    "listening to MIDI input {port}; in note entry, its keys write notes"
+                ));
+                self.midi_in = Some((port, input));
+            }
+            Err(e) => self.editor.fail(playford_session::Failure(e)),
+        }
+    }
+
+    /// Keys from the MIDI keyboard: in note entry each writes a note, or joins the
+    /// chord of keys held with it; otherwise it is only heard.
+    fn midi_keys(&mut self) {
+        while let Ok(k) = self.keys_rx.try_recv() {
+            match k {
+                KeyEvent::On { key, .. } => {
+                    if self.editor.entry_on {
+                        let held = !self.held.is_empty();
+                        if self.editor.enter_midi(key, held) {
+                            self.sound_entered();
+                        }
+                    } else if let Some(staff) = self.editor.caret_staff() {
+                        self.sound
+                            .sound_keys(self.editor.doc().score(), staff, &[key]);
+                    }
+                    self.held.insert(key);
+                }
+                KeyEvent::Off { key } => {
+                    self.held.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// Sounds the note just entered, if notes sound as they are entered.
+    fn sound_entered(&mut self) {
+        if self.sound.sound_entry
+            && self.editor.entry_ok
+            && let Some(e) = self.editor.last_entered()
+        {
+            self.sound.sound_event(self.editor.doc().score(), e);
+        }
     }
 
     /// Stops playback and says where the caret is.
@@ -313,6 +406,37 @@ impl App {
                         self.editor.say(said);
                     }
                 });
+                ui.menu_button("MIDI Input", |ui| {
+                    let now = self.midi_in.as_ref().map(|(p, _)| p.clone());
+                    let mut choice = None;
+                    if ui.radio(now.is_none(), "None").clicked() {
+                        choice = Some(None);
+                    }
+                    let ports = self.midi_inputs();
+                    if ports.is_empty() {
+                        ui.label("No MIDI inputs");
+                    }
+                    for port in ports {
+                        if ui.radio(now.as_ref() == Some(&port), &port).clicked() {
+                            choice = Some(Some(port));
+                        }
+                    }
+                    if let Some(c) = choice {
+                        let ctx = ui.ctx().clone();
+                        self.listen(c, &ctx);
+                    }
+                });
+                if ui
+                    .checkbox(
+                        &mut self.sound.sound_entry,
+                        "Sound Notes as They Are Entered",
+                    )
+                    .changed()
+                {
+                    let on = if self.sound.sound_entry { "on" } else { "off" };
+                    self.editor
+                        .say(format!("sounding notes as they are entered {on}"));
+                }
                 ui.separator();
                 let parts: Vec<(PartId, String)> = self
                     .editor
@@ -537,6 +661,7 @@ impl eframe::App for App {
 
         // Playback: the caret follows the music; Escape stops it, and does
         // nothing else.
+        self.midi_keys();
         match self.sound.tick() {
             Tick::Nothing => {}
             Tick::Moved(e) => self.editor.follow_playback(e),
@@ -646,6 +771,18 @@ impl eframe::App for App {
         for a in actions {
             let ask = self.editor.act(a);
             self.handle(ask, &ctx);
+            if let Action::Entry(
+                EntryKey::Letter(_)
+                | EntryKey::Interval(_)
+                | EntryKey::Sharp
+                | EntryKey::Flat
+                | EntryKey::Natural
+                | EntryKey::OctaveUp
+                | EntryKey::OctaveDown,
+            ) = a
+            {
+                self.sound_entered();
+            }
         }
     }
 }
@@ -967,6 +1104,67 @@ mod tests {
         h.run_ok();
         assert_eq!(said(&h), "Flute muted", "the mute is kept under the solo");
         assert!(!h.state().sound.mix.audible(flute));
+    }
+
+    #[test]
+    fn midi_keys_write_notes_in_entry_and_held_keys_make_chords() {
+        let mut h = harness();
+        h.key_press(Key::N);
+        h.run_ok();
+        let tx = h.state().keys_tx.clone();
+        let mut key = |k: KeyEvent| {
+            tx.send(k).unwrap();
+            h.run_ok();
+            said(&h)
+        };
+        // F major: A sharp's key is B flat. C and E together are a chord.
+        assert!(
+            key(KeyEvent::On {
+                key: 70,
+                velocity: 90
+            })
+            .starts_with("B flat 4")
+        );
+        key(KeyEvent::Off { key: 70 });
+        assert!(
+            key(KeyEvent::On {
+                key: 72,
+                velocity: 90
+            })
+            .starts_with("C 5")
+        );
+        assert_eq!(
+            key(KeyEvent::On {
+                key: 76,
+                velocity: 90
+            }),
+            "added E 5"
+        );
+        key(KeyEvent::Off { key: 72 });
+        key(KeyEvent::Off { key: 76 });
+        assert!(
+            key(KeyEvent::On {
+                key: 69,
+                velocity: 90
+            })
+            .starts_with("A 4")
+        );
+        drop(key);
+        let doc = h.state().editor.doc();
+        let flute = playford_io::ptf::write(doc.score(), &Default::default());
+        assert!(flute.contains("Bb4:4( <C5 E5>:4 A4:4)"), "{flute}");
+        // Out of entry, keys write nothing.
+        h.key_press(Key::Escape);
+        h.run_ok();
+        h.state()
+            .keys_tx
+            .send(KeyEvent::On {
+                key: 60,
+                velocity: 90,
+            })
+            .unwrap();
+        h.run_ok();
+        assert_eq!(said(&h), "note entry off");
     }
 
     #[test]
