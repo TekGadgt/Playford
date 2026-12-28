@@ -10,6 +10,12 @@
 //! decodes each stream, lays the samples end to end with the 46 silent frames
 //! SoundFont 2 asks for after each, and rewrites `shdr` and `ifil` to match.
 //! Samples are decoded on all the machine's cores.
+//!
+//! What a file unpacks to is capped at [`LIMIT`]. Not capped: the memory the Ogg
+//! Vorbis decoder (lewton) takes for a stream's setup (its codebooks) before any
+//! sound is decoded, which a hostile file could make large. The file is one the
+//! musician chose, and the worst it can do is run the program out of memory; a
+//! check of the setup header, or decoding in a separate process, would close it.
 
 use std::io::Read;
 
@@ -261,9 +267,15 @@ fn decode(smpl: &[u8], h: &Header, budget: &Budget) -> Result<Vec<u8>, String> {
     let mut reader = lewton::inside_ogg::OggStreamReader::new(std::io::Cursor::new(ogg))
         .map_err(|e| e.to_string())?;
     let channels = usize::from(reader.ident_hdr.audio_channels.max(1));
+    let serial = reader.stream_serial();
     let mut out = Vec::new();
     while let Some(packet) = reader.read_dec_packet_itl().map_err(|e| e.to_string())? {
-        budget.spend(packet.len() / channels * 2)?;
+        // One stream per sample: a chained stream (another serial, perhaps with
+        // another number of channels) is not a SoundFont 3 sample.
+        if reader.stream_serial() != serial {
+            return Err("more than one Ogg stream".into());
+        }
+        budget.spend(packet.len().div_ceil(channels) * 2)?;
         // A stereo stream (not written by MuseScore) is kept as its first channel.
         for frame in packet.chunks(channels) {
             out.extend_from_slice(&frame[0].to_le_bytes());
