@@ -1,0 +1,535 @@
+//! One score being edited, apart from any window: the session, its drawing, the
+//! caret and selection, and what to say. Everything the window does goes through
+//! here, so it can be tested without a window.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use playford_core::{Document, EventId};
+use playford_render::{Display, Font, Rect};
+use playford_session::{Failure, Session, look};
+
+use crate::files;
+use crate::keys::{self, Action};
+use crate::mesh::ScoreMesh;
+
+/// What the window has to do for an action the editor cannot do alone.
+#[derive(Debug, PartialEq)]
+pub enum Ask {
+    /// Nothing more.
+    Done,
+    New,
+    /// Open a file: this one, or one the user picks.
+    Open(Option<PathBuf>),
+    /// Save: to this file, or (with `None`) to one the user picks.
+    Save(Option<PathBuf>),
+    Export(Option<PathBuf>),
+    Close,
+    CommandLine,
+    /// Read the bars on screen (the window knows which).
+    ReadScreen,
+    Zoom(f32),
+}
+
+pub struct Editor {
+    work: Session,
+    font: Font,
+    /// The file being edited; `None` for a new score or an imported one, which is
+    /// saved as PTF somewhere the user picks.
+    pub path: Option<PathBuf>,
+    /// The name to show.
+    pub name: String,
+    pub display: Display,
+    pub mesh: ScoreMesh,
+    laid_out: Option<u64>,
+    /// Bar number to its left and right edges.
+    bars: BTreeMap<i64, (f32, f32)>,
+    /// The other end of the selection, when there is one.
+    anchor: Option<EventId>,
+    /// The last thing said, for the live region.
+    pub said: String,
+    /// How many things have been said, so saying the same words twice is still news.
+    pub said_count: u64,
+    /// Where the caret is, briefly: the score's accessible value.
+    pub here: String,
+    /// The command line's output, most recent last.
+    pub output: Vec<String>,
+    /// Whether the view should scroll to the caret.
+    pub follow: bool,
+}
+
+/// A new score: one treble staff, four bars of 4/4.
+pub const NEW_SCORE: &str = "ptf 1\ntitle \"Untitled\"\npart pno \"Piano\" clefs treble bass\nglobal 1-4: | time 4/4 key C major | | | |\n";
+
+impl Editor {
+    pub fn new(doc: Document, path: Option<PathBuf>, name: String) -> Editor {
+        let mut e = Editor {
+            work: Session::new(doc),
+            font: Font::bravura(),
+            path,
+            name,
+            display: Display::default(),
+            mesh: ScoreMesh::default(),
+            laid_out: None,
+            bars: BTreeMap::new(),
+            anchor: None,
+            said: String::new(),
+            said_count: 0,
+            here: String::new(),
+            output: Vec::new(),
+            follow: true,
+        };
+        e.refresh();
+        if let Some(Ok(text)) = e.work.step("start", "") {
+            e.here = text.clone();
+            e.say(format!("{}. {text}", e.name));
+        }
+        e
+    }
+
+    /// An untitled new score.
+    pub fn untitled() -> Editor {
+        let doc = playford_io::ptf::load(NEW_SCORE).expect("the new score loads");
+        Editor::new(doc, None, "Untitled".into())
+    }
+
+    /// Opens a file. A MusicXML file is imported, and saved elsewhere as PTF.
+    pub fn open(path: &Path) -> Result<Editor, Failure> {
+        let opened = files::open(path)?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let mut e = Editor::new(
+            opened.doc,
+            (!opened.imported).then(|| path.to_path_buf()),
+            name,
+        );
+        files::remember(path);
+        e.output.push(opened.note);
+        Ok(e)
+    }
+
+    #[cfg(test)]
+    pub fn doc(&self) -> &Document {
+        self.work.doc()
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.work.dirty()
+    }
+
+    /// Lays the score out again if it has changed.
+    pub fn refresh(&mut self) {
+        let version = self.work.doc().version();
+        if self.laid_out == Some(version) {
+            return;
+        }
+        let score = self.work.doc().score();
+        self.display = playford_render::layout(score, &self.font);
+        self.mesh = ScoreMesh::build(&self.display, &self.font);
+        self.bars.clear();
+        for item in &self.display.items {
+            let Some(loc) = item.owner.event().and_then(|e| score.event_loc(e)) else {
+                continue;
+            };
+            let Some(i) = score.measure_index(loc.measure) else {
+                continue;
+            };
+            let edge = self
+                .bars
+                .entry(score.measure_number(i))
+                .or_insert((f32::MAX, f32::MIN));
+            edge.0 = edge.0.min(item.bounds.x0);
+            edge.1 = edge.1.max(item.bounds.x1);
+        }
+        self.laid_out = Some(version);
+        if self
+            .anchor
+            .is_some_and(|a| self.work.doc().score().event(a).is_none())
+        {
+            self.anchor = None;
+        }
+    }
+
+    /// The event under the caret.
+    pub fn caret(&mut self) -> Option<EventId> {
+        self.work.focus_event()
+    }
+
+    /// The caret's box, in staff spaces.
+    pub fn caret_box(&mut self) -> Option<Rect> {
+        let e = self.caret()?;
+        self.display.event_bounds(e)
+    }
+
+    /// The selection's box, when there is a selection.
+    pub fn selection_box(&mut self) -> Option<Rect> {
+        let a = self.display.event_bounds(self.anchor?)?;
+        Some(a.union(self.caret_box()?))
+    }
+
+    fn say(&mut self, text: String) {
+        self.said = text;
+        self.said_count += 1;
+    }
+
+    /// Does an action, or says what the window must do for it.
+    pub fn act(&mut self, action: Action) -> Ask {
+        match action {
+            Action::Move(verb, arg) => {
+                self.anchor = None;
+                self.go(verb, arg, "");
+            }
+            Action::Extend(verb, arg) => {
+                if self.anchor.is_none() {
+                    self.anchor = self.caret();
+                }
+                self.go(verb, arg, "selecting to ");
+            }
+            Action::ClearSelection => {
+                if self.anchor.take().is_some() {
+                    self.say("selection cleared".into());
+                }
+            }
+            Action::Where => {
+                if let Some(Ok(text)) = self.work.step("where", "") {
+                    self.say(text);
+                }
+            }
+            Action::ReadScreen => return Ask::ReadScreen,
+            Action::SayAll => self.say_all(),
+            Action::Undo => self.run("undo"),
+            Action::Redo => self.run("redo"),
+            Action::CommandLine => return Ask::CommandLine,
+            Action::ZoomIn => return Ask::Zoom(1.25),
+            Action::ZoomOut => return Ask::Zoom(0.8),
+            Action::ZoomReset => return Ask::Zoom(0.0),
+            Action::New => return Ask::New,
+            Action::Open => return Ask::Open(None),
+            Action::Save => return Ask::Save(self.path.clone()),
+            Action::SaveAs => return Ask::Save(None),
+            Action::Export => return Ask::Export(None),
+            Action::Close => return Ask::Close,
+            Action::Keys => {
+                let list = keys::list();
+                self.output.push(list.clone());
+                self.say(list);
+            }
+        }
+        Ask::Done
+    }
+
+    fn go(&mut self, verb: &str, arg: &str, prefix: &str) {
+        match self.work.step(verb, arg) {
+            Some(Ok(text)) => {
+                self.follow = true;
+                if let Some(e) = self.caret()
+                    && self.display.event_bounds(e).is_some()
+                {
+                    self.here = text.clone();
+                }
+                self.say(format!("{prefix}{text}"));
+            }
+            Some(Err(Failure(e))) => self.say(e),
+            None => {}
+        }
+    }
+
+    /// Moves the caret to whatever is drawn at a point, as a click does.
+    pub fn click(&mut self, x: f32, y: f32) {
+        let Some(owner) = self.display.hit(x, y, 0.2) else {
+            return;
+        };
+        let Some(e) = owner.event() else { return };
+        self.anchor = None;
+        if let Some(text) = self.work.focus_on(e) {
+            self.here = text.clone();
+            self.say(text);
+        }
+    }
+
+    /// The bars any part of which lies between `x0` and `x1`, described in full.
+    pub fn read_screen(&mut self, x0: f32, x1: f32) {
+        let seen: Vec<i64> = self
+            .bars
+            .iter()
+            .filter(|(_, (a, b))| *b >= x0 && *a <= x1)
+            .map(|(n, _)| *n)
+            .collect();
+        let (Some(first), Some(last)) = (seen.first(), seen.last()) else {
+            self.say("no bars on screen".into());
+            return;
+        };
+        let line = format!("describe full {first}-{last}");
+        self.run(&line);
+    }
+
+    fn say_all(&mut self) {
+        let caret = self.caret();
+        let score = self.work.doc().score();
+        let Some(here) = caret
+            .and_then(|e| score.event_loc(e))
+            .and_then(|l| score.measure_index(l.measure))
+        else {
+            return;
+        };
+        let (from, to) = (
+            score.measure_number(here),
+            score.measure_number(score.measure_count() - 1),
+        );
+        self.run(&format!("describe full {from}-{to}"));
+    }
+
+    /// A command line: the shell's commands, and `open`, `save`, `export`, `new`,
+    /// `recent`, `keys`, `close` and `help`.
+    pub fn command(&mut self, line: &str) -> Ask {
+        let line = line.trim();
+        if line.is_empty() {
+            return Ask::Done;
+        }
+        self.output.push(format!("> {line}"));
+        let (verb, arg) = match line.split_once(char::is_whitespace) {
+            Some((v, a)) => (v, a.trim()),
+            None => (line, ""),
+        };
+        let file = || (!arg.is_empty()).then(|| PathBuf::from(arg));
+        match verb {
+            "open" => return Ask::Open(file()),
+            "save" => return Ask::Save(file().or_else(|| self.path.clone())),
+            "export" => return Ask::Export(file()),
+            "new" => return Ask::New,
+            "close" | "quit" | "exit" => return Ask::Close,
+            "recent" => {
+                let list = files::recent();
+                if let Ok(n) = arg.parse::<usize>() {
+                    return match list.get(n.wrapping_sub(1)) {
+                        Some(p) => Ask::Open(Some(p.clone())),
+                        None => {
+                            self.answer(Err(Failure(format!("there is no recent file {n}"))));
+                            Ask::Done
+                        }
+                    };
+                }
+                let text = if list.is_empty() {
+                    "no recent files".to_string()
+                } else {
+                    list.iter()
+                        .enumerate()
+                        .map(|(i, p)| format!("{}. {}", i + 1, p.display()))
+                        .chain(["`recent N` opens one".to_string()])
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                self.answer(Ok(text));
+            }
+            "keys" => return self.act(Action::Keys),
+            "help" | "?" => {
+                let text = format!(
+                    "Commands:\n{}\n  open [FILE], save [FILE], export [FILE], new, recent [N], keys, close\n\n{}",
+                    self.work.command_help(),
+                    look::NAV_HELP
+                );
+                self.answer(Ok(text));
+            }
+            "apply" => {
+                let said = if arg.is_empty() {
+                    Err(Failure(
+                        "apply takes a PTF file here, e.g. `apply bars.ptf`".into(),
+                    ))
+                } else {
+                    std::fs::read_to_string(arg)
+                        .map_err(|e| Failure(format!("{arg}: {e}")))
+                        .and_then(|text| self.work.apply_chunk(&text, arg))
+                };
+                self.answer(said);
+            }
+            "run" | "preview" if arg.starts_with('@') => {
+                let source = &arg[1..];
+                let said = std::fs::read_to_string(source)
+                    .map_err(|e| Failure(format!("{source}: {e}")))
+                    .and_then(|text| self.work.run_text(verb, &text, source));
+                self.answer(said);
+            }
+            _ => self.run(line),
+        }
+        Ask::Done
+    }
+
+    /// A shell command, its answer said and kept in the output.
+    fn run(&mut self, line: &str) {
+        let said = match self.work.command(line) {
+            Some(said) => said,
+            None => Err(Failure(format!(
+                "unknown command {:?}; type `help` for the list",
+                line.split_whitespace().next().unwrap_or("")
+            ))),
+        };
+        let moved = said.is_ok();
+        self.answer(said);
+        if moved {
+            self.refresh();
+            self.follow = true;
+        }
+    }
+
+    fn answer(&mut self, said: Result<String, Failure>) {
+        let text = match said {
+            Ok(t) if t.is_empty() => "done".to_string(),
+            Ok(t) => t,
+            Err(Failure(e)) => format!("error: {e}"),
+        };
+        self.output.push(text.clone());
+        self.say(text);
+    }
+
+    /// Saves to `path`, which becomes the file being edited.
+    pub fn save(&mut self, path: &Path) -> Result<(), Failure> {
+        files::save(self.work.doc(), path)?;
+        self.work.mark_saved();
+        self.path = Some(path.to_path_buf());
+        self.name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        files::remember(path);
+        self.answer(Ok(format!("saved {}", path.display())));
+        Ok(())
+    }
+
+    pub fn export(&mut self, path: &Path) -> Result<(), Failure> {
+        files::export(self.work.doc(), path)?;
+        self.answer(Ok(format!("wrote {}", path.display())));
+        Ok(())
+    }
+
+    /// Says an error from the window's side (a failed save, say).
+    pub fn fail(&mut self, e: Failure) {
+        self.answer(Err(e));
+    }
+
+    /// Whether the editor holds an untouched new score, which opening a file may
+    /// replace instead of opening a window.
+    pub fn is_blank(&self) -> bool {
+        self.path.is_none() && !self.dirty() && self.name == "Untitled"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> Editor {
+        let doc = playford_io::ptf::load(
+            "ptf 1\npart fl \"Flute\" clefs treble\npart vc \"Cello\" clefs bass\nglobal 1-2: | time 2/4 | |\nfl 1-2: | C5:4 D5:4 | E5:2 |\nvc 1-2: | C3:2 | G2:2 |\n",
+        )
+        .unwrap();
+        Editor::new(doc, None, "test".into())
+    }
+
+    #[test]
+    fn moves_say_where_they_land_and_follow_the_caret() {
+        let mut e = editor();
+        assert!(e.said.starts_with("test. "), "{}", e.said);
+        let first = e.caret_box().unwrap();
+        e.follow = false;
+        assert_eq!(e.act(Action::Move("next", "")), Ask::Done);
+        assert!(e.said.starts_with("D 5"), "{}", e.said);
+        assert_eq!(e.here, e.said);
+        assert!(e.follow);
+        assert!(e.caret_box().unwrap().x0 > first.x0);
+        e.act(Action::Move("down", ""));
+        assert!(e.said.contains("Cello"), "{}", e.said);
+        e.act(Action::Move("down", ""));
+        assert_eq!(e.said, "this is the bottom staff");
+    }
+
+    #[test]
+    fn a_selection_grows_from_where_it_started_and_clears() {
+        let mut e = editor();
+        assert!(e.selection_box().is_none());
+        e.act(Action::Extend("next", "bar"));
+        assert!(e.said.starts_with("selecting to "), "{}", e.said);
+        let sel = e.selection_box().unwrap();
+        assert!(sel.width() > e.caret_box().unwrap().width());
+        e.act(Action::ClearSelection);
+        assert!(e.selection_box().is_none());
+    }
+
+    #[test]
+    fn clicking_a_note_puts_the_caret_on_it() {
+        let mut e = editor();
+        let target = e.doc().score().event_count();
+        assert!(target > 0);
+        let item = e
+            .display
+            .items
+            .iter()
+            .rev()
+            .find(|i| matches!(i.owner, playford_render::Owner::Note(..)))
+            .unwrap()
+            .clone();
+        let b = item.bounds;
+        e.click((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+        assert_eq!(e.caret(), item.owner.event());
+        assert!(e.said.starts_with("G 2"), "{}", e.said);
+    }
+
+    #[test]
+    fn the_command_line_edits_undoes_and_redraws() {
+        let mut e = editor();
+        let before = e.display.clone();
+        e.command("go 2");
+        assert!(e.said.ends_with("bar 2"), "{}", e.said);
+        assert_eq!(
+            e.command(r#"run {"command":"remove_measures","from":{"number":1},"count":1}"#),
+            Ask::Done
+        );
+        assert!(e.dirty());
+        assert_ne!(e.display, before, "{:?}", e.output);
+        e.act(Action::Undo);
+        assert!(e.said.starts_with("undo: "), "{}", e.said);
+        assert_eq!(e.display, before);
+        assert_eq!(e.command("save"), Ask::Save(None));
+        assert_eq!(e.command("open x.ptf"), Ask::Open(Some("x.ptf".into())));
+        e.command("bogus");
+        assert!(e.said.starts_with("error: unknown command"), "{}", e.said);
+        e.command("help");
+        assert!(e.said.contains("next bar"));
+    }
+
+    #[test]
+    fn reading_the_screen_and_saying_all_describe_bars() {
+        let mut e = editor();
+        e.read_screen(-1.0, 1.0e6);
+        assert!(
+            e.said.contains("Bar 1") && e.said.contains("Bar 2"),
+            "{}",
+            e.said
+        );
+        e.read_screen(1.0e6, 2.0e6);
+        assert_eq!(e.said, "no bars on screen");
+        e.act(Action::Move("next", "bar"));
+        e.act(Action::SayAll);
+        assert!(
+            e.said.contains("Bar 2") && !e.said.contains("Bar 1"),
+            "{}",
+            e.said
+        );
+    }
+
+    #[test]
+    fn saving_makes_the_file_the_one_being_edited() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = editor();
+        e.command(r#"run {"command":"remove_measures","from":{"number":1},"count":1}"#);
+        assert!(e.dirty());
+        let path = dir.path().join("s.ptf");
+        e.save(&path).unwrap();
+        assert!(!e.dirty());
+        assert_eq!(e.path.as_deref(), Some(path.as_path()));
+        assert_eq!(e.name, "s.ptf");
+        let again = files::open(&path).unwrap();
+        assert_eq!(again.doc.score().measure_count(), 1);
+    }
+}

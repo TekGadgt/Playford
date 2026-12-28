@@ -1,0 +1,593 @@
+//! The window: menus, the score, the command line and what is said, around an
+//! [`Editor`].
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui::{
+    self, Align2, Color32, Event, EventFilter, FontId, Key, Mesh, Rect, Sense, Shape, Stroke,
+    StrokeKind, Vec2, accesskit,
+};
+use playford_render::Anchor;
+use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+
+use crate::editor::{Ask, Editor};
+use crate::keys::{self, Action};
+
+/// Pixels to a staff space at actual size.
+const ZOOM: f32 = 10.0;
+/// Room around the score, in staff spaces.
+const MARGIN: f32 = 2.0;
+
+pub struct App {
+    editor: Editor,
+    zoom: f32,
+    cmd: String,
+    /// Where keys go next frame.
+    focus: Focus,
+    /// The part of the score on screen, in staff spaces, as of the last frame.
+    seen: (f32, f32),
+    /// Set once the user has said the window may close.
+    closing: bool,
+    title: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Score,
+    CommandLine,
+    Unchanged,
+}
+
+impl App {
+    pub fn new(editor: Editor) -> App {
+        App {
+            editor,
+            zoom: ZOOM,
+            cmd: String::new(),
+            focus: Focus::Score,
+            seen: (0.0, 0.0),
+            closing: false,
+            title: String::new(),
+        }
+    }
+
+    fn handle(&mut self, ask: Ask, ctx: &egui::Context) {
+        match ask {
+            Ask::Done => {}
+            Ask::New => new_window(None),
+            Ask::Open(path) => {
+                let path = path.or_else(|| {
+                    FileDialog::new()
+                        .set_title("Open a score")
+                        .add_filter("Scores", &["ptf", "musicxml", "xml"])
+                        .pick_file()
+                });
+                if let Some(p) = path {
+                    self.open(&p);
+                }
+                self.focus = Focus::Score;
+            }
+            Ask::Save(path) => {
+                self.save(path);
+                self.focus = Focus::Score;
+            }
+            Ask::Export(path) => {
+                let path = path.or_else(|| {
+                    let stem = self.stem();
+                    FileDialog::new()
+                        .set_title("Export")
+                        .set_file_name(format!("{stem}.musicxml"))
+                        .add_filter("MusicXML", &["musicxml"])
+                        .add_filter("MIDI", &["mid"])
+                        .add_filter("SVG picture", &["svg"])
+                        .save_file()
+                });
+                if let Some(p) = path
+                    && let Err(e) = self.editor.export(&p)
+                {
+                    self.editor.fail(e);
+                }
+                self.focus = Focus::Score;
+            }
+            Ask::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Ask::CommandLine => self.focus = Focus::CommandLine,
+            Ask::ReadScreen => self.editor.read_screen(self.seen.0, self.seen.1),
+            Ask::Zoom(f) => {
+                self.zoom = if f == 0.0 {
+                    ZOOM
+                } else {
+                    (self.zoom * f).clamp(3.0, 60.0)
+                };
+                self.editor.follow = true;
+            }
+        }
+    }
+
+    /// Opens a file here if this window holds an untouched new score, else in a
+    /// window of its own.
+    fn open(&mut self, path: &Path) {
+        if !self.editor.is_blank() {
+            new_window(Some(path));
+            return;
+        }
+        match Editor::open(path) {
+            Ok(e) => self.editor = e,
+            Err(e) => self.editor.fail(e),
+        }
+    }
+
+    fn stem(&self) -> String {
+        Path::new(&self.editor.name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "score".into())
+    }
+
+    /// Saves, asking where if needed. Returns whether it saved.
+    fn save(&mut self, path: Option<PathBuf>) -> bool {
+        let path = path.or_else(|| {
+            FileDialog::new()
+                .set_title("Save the score")
+                .set_file_name(format!("{}.ptf", self.stem()))
+                .add_filter("Playford score", &["ptf"])
+                .save_file()
+        });
+        let Some(path) = path else { return false };
+        match self.editor.save(&path) {
+            Ok(()) => true,
+            Err(e) => {
+                self.editor.fail(e);
+                false
+            }
+        }
+    }
+
+    /// Asks what to do with unsaved changes. Returns whether to go on closing.
+    fn may_close(&mut self) -> bool {
+        if !self.editor.dirty() {
+            return true;
+        }
+        let answer = MessageDialog::new()
+            .set_level(MessageLevel::Warning)
+            .set_title("Unsaved changes")
+            .set_description(format!(
+                "Save the changes to {} before closing?",
+                self.editor.name
+            ))
+            .set_buttons(MessageButtons::YesNoCancelCustom(
+                "Save".into(),
+                "Don't Save".into(),
+                "Cancel".into(),
+            ))
+            .show();
+        match answer {
+            MessageDialogResult::Custom(s) if s == "Save" => self.save(self.editor.path.clone()),
+            MessageDialogResult::Yes => self.save(self.editor.path.clone()),
+            MessageDialogResult::Custom(s) if s == "Don't Save" => true,
+            MessageDialogResult::No => true,
+            _ => false,
+        }
+    }
+
+    fn menus(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+        let mut chosen = None;
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                for (label, action) in [
+                    ("New", Action::New),
+                    ("Open…", Action::Open),
+                    ("Save", Action::Save),
+                    ("Save As…", Action::SaveAs),
+                    ("Export…", Action::Export),
+                    ("Close", Action::Close),
+                ] {
+                    if ui.button(label).clicked() {
+                        chosen = Some(action);
+                    }
+                }
+                ui.menu_button("Open Recent", |ui| {
+                    let recent = crate::files::recent();
+                    if recent.is_empty() {
+                        ui.label("No recent files");
+                    }
+                    for p in recent {
+                        if ui.button(p.display().to_string()).clicked() {
+                            self.open(&p);
+                        }
+                    }
+                });
+            });
+            ui.menu_button("Edit", |ui| {
+                for (label, action) in [("Undo", Action::Undo), ("Redo", Action::Redo)] {
+                    if ui.button(label).clicked() {
+                        chosen = Some(action);
+                    }
+                }
+            });
+            ui.menu_button("View", |ui| {
+                for (label, action) in [
+                    ("Zoom In", Action::ZoomIn),
+                    ("Zoom Out", Action::ZoomOut),
+                    ("Actual Size", Action::ZoomReset),
+                    ("Read the Screen", Action::ReadScreen),
+                    ("Read to the End", Action::SayAll),
+                    ("Command Line", Action::CommandLine),
+                    ("Keys", Action::Keys),
+                ] {
+                    if ui.button(label).clicked() {
+                        chosen = Some(action);
+                    }
+                }
+            });
+        });
+        chosen
+    }
+
+    /// The keys pressed this frame, as actions: all of them when the score has the
+    /// keyboard, only those that are not about the score's text otherwise.
+    fn keys(&self, ui: &egui::Ui, score_focused: bool) -> Vec<Action> {
+        ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => keys::find(*key, *modifiers),
+                    _ => None,
+                })
+                .filter(|a| score_focused || keys::global(*a))
+                .collect()
+        })
+    }
+
+    fn score(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+            let sp = self.zoom;
+            let d = &self.editor.display;
+            let size = Vec2::new(d.width + 2.0 * MARGIN, d.height + 2.0 * MARGIN) * sp;
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            let id = score_id();
+            let resp = ui.interact(rect, id, Sense::click() | Sense::FOCUSABLE);
+            let origin = rect.min + Vec2::splat(MARGIN * sp);
+            if self.focus == Focus::Score {
+                resp.request_focus();
+                self.focus = Focus::Unchanged;
+            }
+            if resp.clicked() {
+                resp.request_focus();
+                if let Some(p) = resp.interact_pointer_pos() {
+                    let q = (p - origin) / sp;
+                    self.editor.click(q.x, q.y);
+                }
+            }
+            if resp.has_focus() {
+                ctx.memory_mut(|m| {
+                    m.set_focus_lock_filter(
+                        id,
+                        EventFilter {
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            escape: true,
+                            ..Default::default()
+                        },
+                    )
+                });
+            }
+            // The score is one accessible node: a document whose value is where the
+            // caret is.
+            let value = self.editor.here.clone();
+            let label = format!("Score: {}", self.editor.name);
+            ctx.accesskit_node_builder(id, |n| {
+                n.set_role(accesskit::Role::Document);
+                n.set_label(label);
+                n.set_value(value);
+            });
+
+            let clip = ui.clip_rect();
+            self.seen = ((clip.min.x - origin.x) / sp, (clip.max.x - origin.x) / sp);
+            let painter = ui.painter_at(clip);
+            painter.rect_filled(rect, 0.0, Color32::WHITE);
+            let ink = Color32::BLACK;
+            let at = |x: f32, y: f32| origin + Vec2::new(x, y) * sp;
+            let mut mesh = Mesh::default();
+            for strip in self
+                .editor
+                .mesh
+                .visible(self.seen.0 - 1.0, self.seen.1 + 1.0)
+            {
+                let base = mesh.vertices.len() as u32;
+                for v in &strip.tris.vertices {
+                    mesh.colored_vertex(at(v[0], v[1]), ink);
+                }
+                mesh.indices
+                    .extend(strip.tris.indices.iter().map(|i| i + base));
+                for t in &strip.texts {
+                    let align = match t.anchor {
+                        Anchor::Start => Align2::LEFT_BOTTOM,
+                        Anchor::Middle => Align2::CENTER_BOTTOM,
+                        Anchor::End => Align2::RIGHT_BOTTOM,
+                    };
+                    // Text sits on its baseline; the bottom of egui's text box is a
+                    // little below it.
+                    let font = FontId::proportional(t.size * sp);
+                    let pos = at(t.x, t.y + t.size * 0.22);
+                    if t.italic {
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(
+                            &t.text,
+                            0.0,
+                            egui::TextFormat {
+                                font_id: font,
+                                color: ink,
+                                italics: true,
+                                ..Default::default()
+                            },
+                        );
+                        let galley = painter.layout_job(job);
+                        let r = align.anchor_size(pos, galley.size());
+                        painter.galley(r.min, galley, ink);
+                    } else {
+                        painter.text(pos, align, &t.text, font, ink);
+                    }
+                }
+            }
+            painter.add(Shape::mesh(mesh));
+
+            let blue = Color32::from_rgb(20, 90, 220);
+            let to_screen = |b: playford_render::Rect| {
+                Rect::from_min_max(at(b.x0 - 0.3, b.y0 - 0.3), at(b.x1 + 0.3, b.y1 + 0.3))
+            };
+            if let Some(sel) = self.editor.selection_box() {
+                painter.rect_filled(to_screen(sel), 2.0, blue.gamma_multiply(0.15));
+            }
+            if let Some(b) = self.editor.caret_box() {
+                let r = to_screen(b);
+                let color = if resp.has_focus() {
+                    blue
+                } else {
+                    Color32::GRAY
+                };
+                painter.rect_stroke(r, 2.0, Stroke::new(2.0, color), StrokeKind::Outside);
+                if self.editor.follow {
+                    ui.scroll_to_rect(r.expand(4.0 * sp), None);
+                    self.editor.follow = false;
+                }
+            }
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.editor.refresh();
+
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
+            if self.may_close() {
+                self.closing = true;
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+
+        let title = format!(
+            "{}{} — Playford",
+            self.editor.name,
+            if self.editor.dirty() { " (edited)" } else { "" }
+        );
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+
+        let mut actions = Vec::new();
+        egui::Panel::top("menus").show(ui, |ui| {
+            actions.extend(self.menus(ui));
+        });
+
+        let cmd_id = egui::Id::unique("command line");
+        // The score has the keys when it has focus, or when nothing has.
+        let score_focused = ctx.memory(|m| m.focused().is_none_or(|f| f == score_id()));
+        actions.extend(self.keys(ui, score_focused));
+
+        egui::Panel::bottom("said").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Command:");
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.cmd)
+                        .id(cmd_id)
+                        .hint_text("a shell command, e.g. go 12, describe, undo; help lists them")
+                        .desired_width(f32::INFINITY),
+                );
+                if self.focus == Focus::CommandLine {
+                    r.request_focus();
+                    self.focus = Focus::Unchanged;
+                }
+                if r.lost_focus() {
+                    if ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let line = std::mem::take(&mut self.cmd);
+                        let ask = self.editor.command(&line);
+                        self.handle(ask, &ctx);
+                        // Stay on the command line for the next command.
+                        if self.focus == Focus::Unchanged {
+                            self.focus = Focus::CommandLine;
+                        }
+                    } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+                        self.focus = Focus::Score;
+                    }
+                }
+            });
+            // The latest output, readable by screen readers line by line.
+            let shown: String = {
+                let tail = self.editor.output.len().saturating_sub(40);
+                self.editor.output[tail..].join("\n")
+            };
+            egui::ScrollArea::vertical()
+                .max_height(120.0)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut shown.as_str())
+                            .desired_width(f32::INFINITY)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                });
+            // The announcement: a polite live region, read without moving focus.
+            // Every other announcement ends in a no-break space, so the same words
+            // twice are still a change, and read again.
+            let r = ui.label(&self.editor.said);
+            let mut said = self.editor.said.clone();
+            if self.editor.said_count % 2 == 1 {
+                said.push('\u{a0}');
+            }
+            ctx.accesskit_node_builder(r.id.with("live"), |n| {
+                n.set_role(accesskit::Role::Status);
+                n.set_live(accesskit::Live::Polite);
+                n.set_label(said);
+            });
+        });
+
+        egui::CentralPanel::default().show(ui, |ui| self.score(ui));
+
+        for a in actions {
+            let ask = self.editor.act(a);
+            self.handle(ask, &ctx);
+        }
+    }
+}
+
+fn score_id() -> egui::Id {
+    egui::Id::unique("score")
+}
+
+/// Opens a score (or a new one) in a window of its own: a new process, so each
+/// window has its own accessibility tree.
+fn new_window(path: Option<&Path>) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(p) = path {
+        cmd.arg(p);
+    }
+    let _ = cmd.spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn harness() -> Harness<'static, App> {
+        let doc = playford_io::ptf::load(
+            "ptf 1\ntitle \"Test\"\npart fl \"Flute\" clefs treble\npart pno \"Piano\" clefs treble bass\nglobal 1-2: | time 3/4 key F major tempo 4=72 | |\nharmony 1-2: | F:2. | C7:2. |\nfl 1-2: | A5:8( G5:8 F5:4 C6:4) | [3:2/8 Bb5:8 A5:8 G5:8] F5:2 |\npno.1 1-2: | <F4 A4 C5>:2. | <E4 G4 Bb4 C5>:2. |\npno.2 1-2: | F3:4 C3:4 A2:4 | C3:2. |\n",
+        )
+        .unwrap();
+        let editor = Editor::new(doc, None, "test.ptf".into());
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(900.0, 600.0))
+            .build_eframe(|_| App::new(editor));
+        h.run_ok();
+        h
+    }
+
+    fn said(h: &Harness<'_, App>) -> String {
+        h.get_by_role(accesskit::Role::Status)
+            .accesskit_node()
+            .label()
+            .unwrap_or_default()
+            .trim_end_matches('\u{a0}')
+            .to_string()
+    }
+
+    #[test]
+    fn the_score_is_one_node_that_says_where_the_caret_is() {
+        let mut h = harness();
+        let score = h.get_by_label("Score: test.ptf");
+        assert_eq!(score.accesskit_node().role(), accesskit::Role::Document);
+        assert!(
+            score.is_focused(),
+            "the score has the keyboard at the start"
+        );
+        assert!(
+            score.value().unwrap().starts_with("A 5"),
+            "{:?}",
+            score.value()
+        );
+        assert!(said(&h).starts_with("test.ptf. A 5"), "{}", said(&h));
+
+        h.key_press(Key::ArrowRight);
+        h.run_ok();
+        assert!(said(&h).starts_with("G 5"), "{}", said(&h));
+        let value = h.get_by_label("Score: test.ptf").value().unwrap();
+        assert!(value.starts_with("G 5"), "{value}");
+
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::ArrowRight);
+        h.run_ok();
+        assert!(said(&h).contains("bar 2"), "{}", said(&h));
+
+        h.key_press(Key::ArrowDown);
+        h.run_ok();
+        assert!(said(&h).contains("Piano"), "{}", said(&h));
+
+        // The same words again are still a change, so they are read again.
+        h.key_press(Key::W);
+        h.run_ok();
+        let first = h
+            .get_by_role(accesskit::Role::Status)
+            .accesskit_node()
+            .label()
+            .unwrap();
+        h.key_press(Key::W);
+        h.run_ok();
+        let second = h
+            .get_by_role(accesskit::Role::Status)
+            .accesskit_node()
+            .label()
+            .unwrap();
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn the_command_line_takes_shell_commands_and_escape_comes_back() {
+        let mut h = harness();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::L);
+        h.run_ok();
+        let line = h.get_by_role(accesskit::Role::TextInput);
+        assert!(line.is_focused());
+        line.type_text("go 2");
+        h.run_ok();
+        h.key_press(Key::Enter);
+        h.run_ok();
+        assert!(said(&h).contains("bar 2"), "{}", said(&h));
+        assert!(
+            h.get_by_role(accesskit::Role::TextInput).is_focused(),
+            "ready for the next"
+        );
+        h.key_press(Key::Escape);
+        h.run_ok();
+        assert!(h.get_by_label("Score: test.ptf").is_focused());
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::R);
+        h.run_ok();
+        assert!(said(&h).starts_with("Bar 1"), "{}", said(&h));
+    }
+
+    #[test]
+    fn the_window_draws_the_score() {
+        let mut h = harness();
+        let image = h.render().expect("renders");
+        if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+            image
+                .save(std::path::Path::new(&dir).join("app.png"))
+                .unwrap();
+        }
+        // Some ink on the page.
+        let dark = image.pixels().filter(|p| p.0[0] < 60 && p.0[3] > 0).count();
+        assert!(dark > 500, "{dark}");
+    }
+}

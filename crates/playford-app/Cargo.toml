@@ -1,0 +1,35 @@
+[package]
+name = "playford-app"
+description = "The Playford desktop app: a window per score, drawn by playford-render and read by screen readers."
+version.workspace = true
+edition.workspace = true
+# The app builds with the newest toolchain, like the CLI (egui needs a recent Rust).
+rust-version = "1.94.1"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+# Not on crates.io: it ships as an app (M4 phase I).
+publish = false
+
+[[bin]]
+name = "playford-app"
+path = "src/main.rs"
+
+[dependencies]
+playford-core.workspace = true
+playford-io.workspace = true
+playford-session.workspace = true
+playford-render.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"] }
+lyon_tessellation = "1"
+rfd = "0.18"
+tempfile = "3"
+dirs = "7"
+
+[dev-dependencies]
+# Drives the window in tests through its accessibility tree, and draws it to a picture.
+egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "snapshot"] }
+
+[lints]
+workspace = true

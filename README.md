@@ -16,6 +16,7 @@ Status: early development. Milestone 1 (the core) is complete; milestone 2 (theo
 | `playford-wasm` | The engine as WebAssembly, for the demo on playford.app (not published) |
 | `playford-ai` | AI provider adapters and feature pipelines (M2) |
 | `playford` (in `crates/playford-cli`) | Command-line tool and MCP server |
+| `playford-app` | The desktop app, early: a window per score, keyboard and screen reader first (not published) |
 
 Each crate may depend only on crates above it in this table.
 

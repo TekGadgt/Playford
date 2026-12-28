@@ -1,0 +1,40 @@
+//! Playford, the desktop app (DESIGN §10, M4): a window per score.
+//!
+//! `playford-app [FILE]` opens a score (PTF, or MusicXML to import), or a new one.
+
+mod app;
+mod editor;
+mod files;
+mod keys;
+mod mesh;
+
+use std::path::PathBuf;
+
+use editor::Editor;
+use eframe::egui;
+
+fn main() -> eframe::Result {
+    let editor = match std::env::args_os().nth(1).map(PathBuf::from) {
+        Some(path) => Editor::open(&path).unwrap_or_else(|e| {
+            let mut ed = Editor::untitled();
+            ed.fail(e);
+            ed
+        }),
+        None => Editor::untitled(),
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Playford")
+            .with_inner_size([1100.0, 700.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Playford",
+        options,
+        Box::new(move |cc| {
+            // ⌘+ and ⌘- zoom the score, not the whole window.
+            cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+            Ok(Box::new(app::App::new(editor)))
+        }),
+    )
+}

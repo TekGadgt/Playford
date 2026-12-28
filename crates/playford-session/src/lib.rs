@@ -7,11 +7,13 @@
 use playford_core::{PartId, Score};
 use playford_io::ptf::PtfError;
 
+mod commands;
 pub mod look;
 pub mod report;
 mod session;
 pub mod voice;
 
+pub use commands::{COMMAND_HELP, parse_transaction};
 pub use session::Session;
 
 /// What went wrong, already written for people.

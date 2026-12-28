@@ -1,6 +1,7 @@
 //! One score being worked on: its document, with undo, and where it is being read.
 
-use playford_core::{Document, Transaction, diff};
+use playford_core::{Document, EventId, Transaction, diff};
+use playford_io::ptf::IdMode;
 
 use crate::look::Focus;
 use crate::voice::{plan_voice, rules, voice_checks};
@@ -11,14 +12,38 @@ use crate::{Failure, bar_range, report};
 pub struct Session {
     doc: Document,
     focus: Focus,
+    pub(crate) ids: IdMode,
+    saved_version: u64,
 }
 
 impl Session {
     pub fn new(doc: Document) -> Session {
         Session {
+            saved_version: doc.version(),
             doc,
             focus: Focus::new(),
+            ids: IdMode::None,
         }
+    }
+
+    /// Whether the document has changed since it was opened or last marked saved.
+    pub fn dirty(&self) -> bool {
+        self.doc.version() != self.saved_version
+    }
+
+    /// Records that the document as it is now has been saved.
+    pub fn mark_saved(&mut self) {
+        self.saved_version = self.doc.version();
+    }
+
+    /// The event being read, found again after edits (see [`Focus`]).
+    pub fn focus_event(&mut self) -> Option<EventId> {
+        self.focus.event(self.doc.score())
+    }
+
+    /// Moves the reading position to an event, as `go` does, and says it.
+    pub fn focus_on(&mut self, event: EventId) -> Option<String> {
+        self.focus.land_on(self.doc.score(), event)
     }
 
     pub fn doc(&self) -> &Document {

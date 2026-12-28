@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use playford_core::{Command, Document, Transaction};
+use playford_core::Document;
 use playford_io::ptf;
 
 /// The largest MusicXML file read (the importer's own limit).
@@ -355,20 +355,7 @@ fn prune_backups(dir: &Path, days: u64) {
 }
 
 /// A transaction from JSON: a transaction object, one command, or a list of commands.
-pub fn parse_transaction(text: &str, source: &str) -> Result<Transaction, Failure> {
-    let value: serde_json::Value = serde_json::from_str(text)
-        .map_err(|e| Failure(format!("{source}: not valid JSON: {e}")))?;
-    let fail = |e: serde_json::Error| Failure(format!("{source}: {e}"));
-    if value.get("commands").is_some() {
-        return serde_json::from_value(value).map_err(fail);
-    }
-    if value.is_array() {
-        let commands: Vec<Command> = serde_json::from_value(value).map_err(fail)?;
-        return Ok(Transaction::new("", commands));
-    }
-    let command: Command = serde_json::from_value(value).map_err(fail)?;
-    Ok(Transaction::single(command))
-}
+pub use playford_session::parse_transaction;
 
 #[cfg(test)]
 mod within {

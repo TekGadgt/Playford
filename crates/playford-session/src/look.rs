@@ -193,6 +193,17 @@ impl Focus {
         found
     }
 
+    /// The current event (see [`Focus::step`]), found again after edits.
+    pub fn event(&mut self, score: &Score) -> Option<EventId> {
+        self.current(score)
+    }
+
+    /// Moves to an event and says it briefly, or `None` if it does not exist.
+    pub fn land_on(&mut self, score: &Score, to: EventId) -> Option<String> {
+        score.event(to)?;
+        Some(self.land(score, to, Verbosity::Brief))
+    }
+
     fn set(&mut self, score: &Score, e: Option<EventId>) {
         self.event = e;
         self.caret = e.and_then(|e| Caret::at_event(score, e));
