@@ -9,6 +9,7 @@ mod help;
 mod keys;
 mod mesh;
 mod sound;
+mod soundfonts;
 
 use std::path::PathBuf;
 

@@ -3919,7 +3919,9 @@ dependencies = [
  "playford-session",
  "rfd",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
+ "ureq",
 ]
 
 [[package]]

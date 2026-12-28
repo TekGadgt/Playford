@@ -15,6 +15,7 @@ use crate::editor::{Ask, Editor, HelpPage};
 use crate::help::{self, Help};
 use crate::keys::{self, Action};
 use crate::sound::{Output, Sound, Tick};
+use crate::soundfonts::{Download, KNOWN, Known, Progress};
 use playford_audio::KeyEvent;
 use playford_session::entry::Key as EntryKey;
 
@@ -46,6 +47,8 @@ pub struct App {
     held: std::collections::BTreeSet<u8>,
     /// The MIDI inputs, and when they were last asked for.
     inputs: Option<(std::time::Instant, Vec<String>)>,
+    /// A known SoundFont being downloaded.
+    download: Option<Download>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,6 +76,7 @@ impl App {
             keys_rx,
             held: Default::default(),
             inputs: None,
+            download: None,
         }
     }
 
@@ -288,6 +292,114 @@ impl App {
         }
     }
 
+    /// Asks whether to download a known SoundFont, saying what it is, its size,
+    /// where it comes from and its license, and starts the download.
+    fn offer_soundfont(&mut self, known: &'static Known) {
+        let Some(dir) = crate::sound::soundfont_dir() else {
+            self.editor.fail(playford_session::Failure(
+                "no data folder to keep it in".into(),
+            ));
+            return;
+        };
+        let asked = MessageDialog::new()
+            .set_level(MessageLevel::Info)
+            .set_title(format!("Download {}?", known.name))
+            .set_description(format!(
+                "{}\n\nDownload {} MB from {}? It takes about {} MB of memory while \
+                 playing.\n\nLicense: {}. Its terms are saved beside it.",
+                known.about,
+                known.megabytes(),
+                known.host(),
+                known.memory_mb,
+                known.license_name
+            ))
+            .set_buttons(MessageButtons::YesNo)
+            .show();
+        if asked == MessageDialogResult::Yes {
+            self.download = Some(Download::start(known, dir));
+            self.editor.say(format!(
+                "downloading {}, {} MB",
+                known.name,
+                known.megabytes()
+            ));
+        }
+    }
+
+    /// Says how a download is going, and loads the SoundFont when it is done.
+    fn download_progress(&mut self, ctx: &egui::Context) {
+        let Some(d) = &mut self.download else { return };
+        let name = d.known.name;
+        match d.poll() {
+            Progress::Working(None) => {}
+            Progress::Working(Some(percent)) => {
+                self.editor.say(format!("{name}: {percent}% downloaded"));
+            }
+            Progress::Done(r) => {
+                self.download = None;
+                match r {
+                    Ok(path) => {
+                        self.editor.say(format!("downloaded {name}; loading it"));
+                        self.sound.choose(path);
+                    }
+                    Err(e) => self.editor.fail(playford_session::Failure(e)),
+                }
+            }
+        }
+        if self.download.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+
+    /// The SoundFont menu: the known SoundFonts, to use or download, and any file.
+    fn soundfont_menu(&mut self, ui: &mut egui::Ui) {
+        let dir = crate::sound::soundfont_dir();
+        let now = self.sound.soundfont().map(Path::to_path_buf);
+        let mut offer = None;
+        for known in &KNOWN {
+            match dir.as_deref().and_then(|d| known.installed(d)) {
+                Some(path) => {
+                    if ui.radio(now.as_ref() == Some(&path), known.name).clicked()
+                        && now.as_ref() != Some(&path)
+                    {
+                        self.editor
+                            .say(format!("loading the SoundFont {}", known.name));
+                        self.sound.choose(path);
+                    }
+                }
+                None => match &self.download {
+                    Some(d) if std::ptr::eq(d.known, known) => {
+                        ui.label(format!(
+                            "{}: downloading, {:.0}%",
+                            known.name,
+                            d.fraction() * 100.0
+                        ));
+                    }
+                    _ => {
+                        let label = format!("{} (download, {} MB)…", known.name, known.megabytes());
+                        if ui
+                            .add_enabled(self.download.is_none(), egui::Button::new(label))
+                            .clicked()
+                        {
+                            offer = Some(known);
+                        }
+                    }
+                },
+            }
+        }
+        ui.separator();
+        if ui.button("Choose File…").clicked() {
+            self.choose_soundfont();
+        }
+        let font = now
+            .as_deref()
+            .map_or_else(|| "none".into(), crate::sound::soundfont_name);
+        ui.weak(format!("In use: {font}"));
+        if let Some(known) = offer {
+            ui.close();
+            self.offer_soundfont(known);
+        }
+    }
+
     /// Says when a chosen SoundFont has loaded, or why it could not.
     fn soundfont_chosen(&mut self) {
         match self.sound.chosen() {
@@ -440,14 +552,7 @@ impl App {
                         self.editor.say(said);
                     }
                 });
-                if ui.button("Choose SoundFont…").clicked() {
-                    self.choose_soundfont();
-                }
-                let font = self
-                    .sound
-                    .soundfont()
-                    .map_or_else(|| "none".into(), crate::sound::soundfont_name);
-                ui.weak(format!("SoundFont: {font}"));
+                ui.menu_button("SoundFont", |ui| self.soundfont_menu(ui));
                 ui.separator();
                 ui.menu_button("MIDI Input", |ui| {
                     let now = self.midi_in.as_ref().map(|(p, _)| p.clone());
@@ -705,6 +810,7 @@ impl eframe::App for App {
         // Playback: the caret follows the music; Escape stops it, and does
         // nothing else.
         self.midi_keys();
+        self.download_progress(&ctx);
         self.soundfont_chosen();
         if self.sound.choosing() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -1099,6 +1205,55 @@ mod tests {
         h.run_ok();
         assert!(said(&h).starts_with("error: no SoundFont"), "{}", said(&h));
         assert!(said(&h).contains("PLAYFORD_SOUNDFONT"), "{}", said(&h));
+    }
+
+    #[test]
+    fn a_downloaded_soundfont_is_said_to_come_in_and_then_played_with() {
+        use crate::soundfonts::tests::{SINE, known, serve, sha};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness();
+        let k = known(serve(SINE), sha(SINE), SINE.len() as u64);
+        h.state_mut().download = Some(Download::start(k, dir.path().to_path_buf()));
+        let t = std::time::Instant::now();
+        let mut heard = Vec::new();
+        while !said(&h).starts_with("playing with") {
+            assert!(t.elapsed().as_secs() < 30, "heard {heard:?}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_ok();
+            if heard.last() != Some(&said(&h)) {
+                heard.push(said(&h));
+            }
+        }
+        // Progress in quarters, then the download done.
+        assert!(
+            heard.iter().any(|s| s == "downloaded Sine; loading it"),
+            "{heard:?}"
+        );
+        assert!(
+            heard
+                .iter()
+                .all(|s| s.ends_with("% downloaded") || !s.contains('%')),
+            "{heard:?}"
+        );
+        assert_eq!(said(&h), "playing with the SoundFont sine.sf3");
+        assert_eq!(
+            h.state().sound.soundfont(),
+            Some(dir.path().join("sine.sf3").as_path())
+        );
+
+        // A download that fails says why.
+        let bad = known(serve(SINE), sha(b"else"), SINE.len() as u64);
+        h.state_mut().download = Some(Download::start(bad, dir.path().to_path_buf()));
+        while h.state().download.is_some() {
+            assert!(t.elapsed().as_secs() < 30, "it ends");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_ok();
+        }
+        assert!(
+            said(&h).starts_with("error: could not download Sine: "),
+            "{}",
+            said(&h)
+        );
     }
 
     #[test]

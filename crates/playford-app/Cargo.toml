@@ -27,6 +27,9 @@ lyon_tessellation = "1"
 rfd = "0.18"
 tempfile = "3"
 dirs = "7"
+# Downloading SoundFonts (Play → SoundFont), each checked against its SHA-256.
+ureq = "3"
+sha2 = "0.10"
 
 [dev-dependencies]
 # Drives the window in tests through its accessibility tree, and draws it to a picture.

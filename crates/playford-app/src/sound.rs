@@ -9,6 +9,10 @@ use playford_core::{EventId, Score, StaffId, instrument};
 
 /// Where to put a SoundFont for the app to find, for messages.
 pub fn soundfont_dir() -> Option<PathBuf> {
+    // Tests never look in the user's folder.
+    if cfg!(test) {
+        return None;
+    }
     dirs::data_dir().map(|d| d.join("playford"))
 }
 
@@ -47,8 +51,15 @@ fn is_soundfont(p: &Path) -> bool {
         .is_some_and(|x| x.eq_ignore_ascii_case("sf2") || x.eq_ignore_ascii_case("sf3"))
 }
 
-/// A SoundFont's file name, to say.
+/// A SoundFont's name, to say: a known one's name, else its file's.
 pub fn soundfont_name(p: &Path) -> String {
+    let file = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if let Some(k) = crate::soundfonts::KNOWN
+        .iter()
+        .find(|k| k.file.eq_ignore_ascii_case(file))
+    {
+        return k.name.to_string();
+    }
     p.file_name().map_or_else(
         || p.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
@@ -80,7 +91,7 @@ pub fn find_soundfont() -> Option<PathBuf> {
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| is_soundfont(p))
             .collect();
-        fonts.sort();
+        fonts.sort_by_key(|p| crate::soundfonts::rank(p));
         fonts.into_iter().next()
     })
 }
@@ -376,7 +387,7 @@ fn no_soundfont() -> String {
         .map(|d| d.display().to_string())
         .unwrap_or_else(|| "the app's data folder".into());
     format!(
-        "no SoundFont to play with: choose one with Choose SoundFont in the Play menu, put a .sf2 or .sf3 file in {dir}, or set PLAYFORD_SOUNDFONT to one"
+        "no SoundFont to play with: choose or download one in the Play menu (SoundFont), put a .sf2 or .sf3 file in {dir}, or set PLAYFORD_SOUNDFONT to one"
     )
 }
 
