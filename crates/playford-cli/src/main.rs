@@ -206,15 +206,17 @@ enum Cmd {
         #[arg(long, requires = "allow_ai", default_value_t = 1_000_000)]
         ai_budget: u64,
     },
-    /// Write a score as MusicXML 4.0, for other notation programs, or as a MIDI file.
+    /// Write a score as MusicXML 4.0, for other notation programs, as a MIDI file, or
+    /// as an SVG picture drawn by Playford's own engraving (plain for now: one long
+    /// line of music).
     Export {
         path: String,
         /// Where to write it (- for standard output). The default is the score's
-        /// name with the format's extension (.musicxml or .mid).
+        /// name with the format's extension (.musicxml, .mid or .svg).
         #[arg(short, long)]
         output: Option<String>,
-        /// MusicXML or MIDI. The default follows the output's extension (.mid or
-        /// .midi for MIDI), or is MusicXML.
+        /// MusicXML, MIDI or SVG. The default follows the output's extension (.mid or
+        /// .midi for MIDI, .svg for SVG), or is MusicXML.
         #[arg(long, value_enum)]
         format: Option<files::Format>,
     },

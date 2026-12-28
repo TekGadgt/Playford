@@ -12,6 +12,7 @@ Status: early development. Milestone 1 (the core) is complete; milestone 2 (theo
 | `playford-theory` | Music theory engine: slices, chords, keys, voice-leading and range checks |
 | `playford-io` | Text format, MusicXML, MIDI, native file format |
 | `playford-session` | A score being worked on, and what Playford says about it (shared by the CLI and the browser) |
+| `playford-render` | Engraving: a score laid out as positioned glyphs, lines and curves with the IDs they draw, and SVG |
 | `playford-wasm` | The engine as WebAssembly, for the demo on playford.app (not published) |
 | `playford-ai` | AI provider adapters and feature pipelines (M2) |
 | `playford` (in `crates/playford-cli`) | Command-line tool and MCP server |
@@ -71,6 +72,7 @@ cargo run -p playford -- describe song.ptf --bars 1-4    # in words, for screen 
 cargo run -p playford -- analyze song.ptf                # key, chords, voice-leading and range checks
 cargo run -p playford -- export song.ptf                 # MusicXML 4.0, as song.musicxml (or -o FILE)
 cargo run -p playford -- export song.ptf -o song.mid     # MIDI
+cargo run -p playford -- export song.ptf -o song.svg     # a drawing, with Playford's own engraving
 cargo run -p playford -- import score.musicxml           # MusicXML to PTF, listing anything lost
 cargo run -p playford -- analyze song.ptf --write        # save the chords as harmony spans
 cargo run -p playford -- voice song.ptf --part Piano     # voice the harmony as piano chords (or --style chorale)
@@ -85,7 +87,7 @@ Commands that change a score print what changed and save in place, or to `-o FIL
 
 `analyze` names the key and key regions, the chord at each change (with alternatives and Roman numerals), and checks the part-writing against common-practice rules and each instrument's range. `--rules` lists the checks, `--off RULE` turns one off, `--slices` lists every change in what sounds, and `--json` gives everything with the IDs of the notes involved.
 
-`export` lets you open a score in another notation program (MuseScore, Dorico, Finale, Sibelius) to see it engraved. Pitches are written as the players read them, so transposing parts appear transposed. Accidentals and simple beaming by beat are worked out for the export.
+`export` lets you open a score in another notation program (MuseScore, Dorico, Finale, Sibelius) to see it engraved. Pitches are written as the players read them, so transposing parts appear transposed. Accidentals and simple beaming by beat are worked out for the export. `export song.ptf -o song.svg` (or `--format svg`) draws the score with Playford's own engraving: one long strip, still plain.
 
 ## Using Playford from an AI agent (MCP)
 
@@ -134,7 +136,7 @@ Then ask the agent something like "make a new score for flute and piano in G maj
 
 What to know:
 
-- **Only the root folder.** The server reads and writes files inside `--root` (the folder it was started in, if not given) and nowhere else: scores must be `.ptf`, exports `.musicxml` or `.mid`.
+- **Only the root folder.** The server reads and writes files inside `--root` (the folder it was started in, if not given) and nowhere else: scores must be `.ptf`, exports `.musicxml`, `.mid` or `.svg`.
 - **Changes are saved at once.** Each edit is written to the file as it is made, and can be undone (`undo`) for as long as the server runs. An edit made with `preview: true` is shown first and saved only when accepted. Before a file's first save in a session, the server copies it as it was to `playford/backups/<date>/` in your local data folder (`~/Library/Application Support` on macOS) and says where; copies older than 30 days are cleared. `PLAYFORD_BACKUP_DIR` moves them, and `PLAYFORD_BACKUP_DIR=off` keeps none.
 - **Files can be edited alongside.** If a score changes on disk (in a text editor, say), the server reads it again the next time a tool uses it; its undo history starts again.
 - **Exports do not replace files** unless the agent asks with `overwrite: true`.

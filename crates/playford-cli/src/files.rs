@@ -68,6 +68,8 @@ pub fn save(doc: &Document, path: &str) -> Result<(), Failure> {
 pub enum Format {
     Musicxml,
     Midi,
+    /// A picture of the score, drawn by Playford's own (plain, for now) engraving.
+    Svg,
 }
 
 impl Format {
@@ -77,6 +79,7 @@ impl Format {
         match ext.as_str() {
             "mid" | "midi" => Some(Format::Midi),
             "musicxml" | "xml" => Some(Format::Musicxml),
+            "svg" => Some(Format::Svg),
             _ => None,
         }
     }
@@ -85,11 +88,12 @@ impl Format {
         match self {
             Format::Musicxml => "musicxml",
             Format::Midi => "mid",
+            Format::Svg => "svg",
         }
     }
 }
 
-/// Exports the score as MusicXML or MIDI: as `format` says, else as the output's
+/// Exports the score as MusicXML, MIDI or SVG: as `format` says, else as the output's
 /// extension says, else MusicXML. Returns where it was written.
 pub fn export(
     doc: &Document,
@@ -125,6 +129,11 @@ pub fn render(doc: &Document, path: &str, format: Format) -> Result<Vec<u8>, Fai
     Ok(match format {
         Format::Musicxml => playford_session::musicxml(doc.score(), path)?.into_bytes(),
         Format::Midi => playford_session::midi(doc.score()),
+        Format::Svg => {
+            let font = playford_render::Font::bravura();
+            let display = playford_render::layout(doc.score(), &font);
+            playford_render::svg(&display, &font, playford_render::DEFAULT_SCALE).into_bytes()
+        }
     })
 }
 

@@ -716,6 +716,8 @@ struct VoiceArgs {
 enum Format {
     Musicxml,
     Midi,
+    /// A picture of the score (plain engraving: one long line of music).
+    Svg,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1068,12 +1070,14 @@ impl Playford {
         let format = a.format.map(|f| match f {
             Format::Musicxml => files::Format::Musicxml,
             Format::Midi => files::Format::Midi,
+            Format::Svg => files::Format::Svg,
         });
         let out = match &a.output {
-            Some(o) => self.resolve(o, &["musicxml", "xml", "mid", "midi"])?,
+            Some(o) => self.resolve(o, &["musicxml", "xml", "mid", "midi", "svg"])?,
             None => {
                 let ext = match format {
                     Some(files::Format::Midi) => "mid",
+                    Some(files::Format::Svg) => "svg",
                     _ => "musicxml",
                 };
                 let derived = p.with_extension(ext);
@@ -1255,7 +1259,7 @@ fn tools() -> Vec<Tool> {
         tool!("voice", "Voice harmony", VoiceArgs, voice, read_only: false, destructive: true,
             "Realize the score's harmony spans as notes in any parts, up to eight voices: a two-staff part takes four (chords over a bass, or chorale style), others one in their instrument's range, under and around a melody in other parts. Replaces what those staves held in those bars."),
         tool!("export", "Export", ExportArgs, export, read_only: false, destructive: true,
-            "Write the score as MusicXML (for other notation programs) or as a MIDI file."),
+            "Write the score as MusicXML (for other notation programs), as a MIDI file, or as an SVG picture (Playford's plain engraving, one long line of music)."),
         tool!("ai_features", "AI features", NoArgs, ai_features, read_only: true, destructive: false,
             "List the AI features ai_run can run, and their arguments."),
         tool!("ai_run", "Run AI feature", AiRunArgs, ai_run, read_only: false, destructive: true,

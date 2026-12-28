@@ -260,6 +260,8 @@ fn a_score_is_written_previewed_undone_and_voiced() {
     assert!(x.contains("song.musicxml"), "{x}");
     c.err("export", json!({"path": "song.ptf"}));
     c.ok("export", json!({"path": "song.ptf", "overwrite": true}));
+    let x = c.ok("export", json!({"path": "song.ptf", "format": "svg"}));
+    assert!(x.contains("song.svg"), "{x}");
     let back = c.ok(
         "import_musicxml",
         json!({"path": "song.musicxml", "output": "again.ptf"}),

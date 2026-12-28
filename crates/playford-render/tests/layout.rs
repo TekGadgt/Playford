@@ -1,0 +1,126 @@
+//! The plain layout: a snapshot of what it draws for a small score, and properties
+//! on random scores.
+
+#[path = "../../playford-core/tests/common/edits.rs"]
+mod edits;
+
+use std::collections::HashMap;
+
+use edits::*;
+use playford_core::{EventId, NoteId, Score};
+use playford_render::{Display, Font, Owner, Shape, layout, svg};
+use proptest::prelude::*;
+
+const SMALL: &str = "ptf 1
+part fl \"Flute\" clefs treble
+part pno \"Piano\" clefs treble bass
+
+global 1-2: | tempo 4=72 time 3/4 key F major | |
+harmony 1-2: | F:2 C7:4 | F:2. |
+fl 1-2: | A4:8( Bb4:8 C5:4) [3:2/8 D5:8 E5:8 F5:8~] | F5:2. |
+pno.1 1-2: | <F4 A4 C5>:2 <E4 G4 Bb4 C5>:4 | <F4 A4 C5>:2. |
+pno.2 1-2: | F3:4 C3:4 C3:4 | R |
+";
+
+fn notehead(ch: char) -> bool {
+    ('\u{E0A0}'..='\u{E0A4}').contains(&ch)
+}
+
+fn rest_glyph(ch: char) -> bool {
+    ('\u{E4E2}'..='\u{E4EA}').contains(&ch)
+}
+
+#[test]
+fn a_small_score_lays_out() {
+    let doc = playford_io::ptf::load(SMALL).unwrap();
+    let font = Font::bravura();
+    let d = layout(doc.score(), &font);
+    insta::assert_snapshot!(d.text(&font));
+}
+
+#[test]
+fn the_svg_names_what_each_shape_draws() {
+    let doc = playford_io::ptf::load(SMALL).unwrap();
+    let font = Font::bravura();
+    let d = layout(doc.score(), &font);
+    let picture = svg(&d, &font, 8.0);
+    assert!(picture.contains("<path id=\"noteheadBlack\""));
+    let first = doc.score().notes_of_first_event();
+    assert!(picture.contains(&format!("data-id=\"n{}\"", first.0)));
+    assert!(picture.ends_with("</svg>\n"));
+}
+
+/// The notes of the first event, for finding one in the SVG.
+trait First {
+    fn notes_of_first_event(&self) -> NoteId;
+}
+
+impl First for Score {
+    fn notes_of_first_event(&self) -> NoteId {
+        sorted_notes(self)[0]
+    }
+}
+
+/// Every note has one notehead and every rest one rest glyph; every event can be
+/// found by its ID, and clicking a notehead's middle finds its event.
+fn check(score: &Score, d: &Display) -> Result<(), TestCaseError> {
+    let mut heads: HashMap<NoteId, usize> = HashMap::new();
+    let mut rests: HashMap<EventId, usize> = HashMap::new();
+    for item in &d.items {
+        if let Shape::Glyph { ch, .. } = item.shape {
+            match item.owner {
+                Owner::Note(_, n) if notehead(ch) => *heads.entry(n).or_default() += 1,
+                Owner::Event(e) if rest_glyph(ch) => *rests.entry(e).or_default() += 1,
+                _ => {}
+            }
+        }
+        prop_assert!(item.bounds.x0.is_finite() && item.bounds.y1.is_finite());
+    }
+    for e in sorted_events(score) {
+        let ev = score.event(e).unwrap();
+        prop_assert!(d.event_bounds(e).is_some(), "event e{} is not drawn", e.0);
+        if ev.is_rest() {
+            prop_assert_eq!(rests.get(&e).copied(), Some(1), "rest e{}", e.0);
+        }
+        for n in ev.notes() {
+            prop_assert_eq!(heads.get(&n.id).copied(), Some(1), "note n{}", n.id.0);
+            let b = d
+                .items
+                .iter()
+                .find(|i| {
+                    i.owner == Owner::Note(e, n.id)
+                        && matches!(i.shape, Shape::Glyph { ch, .. } if notehead(ch))
+                })
+                .unwrap()
+                .bounds;
+            let hit = d.hit((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0, 0.0);
+            prop_assert!(hit.is_some(), "nothing found at note n{}", n.id.0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_small_score_passes_the_checks() {
+    let doc = playford_io::ptf::load(SMALL).unwrap();
+    let d = layout(doc.score(), &Font::bravura());
+    check(doc.score(), &d).unwrap();
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
+
+    #[test]
+    fn every_score_lays_out(ops in prop::collection::vec(op_strategy(), 1..40)) {
+        let mut doc = start();
+        for op in &ops {
+            if let Some(tx) = to_transaction(doc.score(), op) {
+                let _ = doc.apply(&tx);
+            }
+        }
+        let font = Font::bravura();
+        let d = layout(doc.score(), &font);
+        check(doc.score(), &d)?;
+        let _ = svg(&d, &font, 8.0);
+    }
+}

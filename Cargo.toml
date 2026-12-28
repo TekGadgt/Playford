@@ -17,6 +17,7 @@ playford-core = { version = "0.1.0", path = "crates/playford-core" }
 playford-theory = { version = "0.1.0", path = "crates/playford-theory" }
 playford-io = { version = "0.1.0", path = "crates/playford-io" }
 playford-session = { version = "0.1.0", path = "crates/playford-session" }
+playford-render = { version = "0.1.0", path = "crates/playford-render" }
 playford-ai = { version = "0.1.0", path = "crates/playford-ai" }
 
 clap = { version = "4.5", features = ["derive"] }

@@ -130,6 +130,29 @@ fn new_parts_named_for_instruments_get_their_staves() {
 }
 
 #[test]
+fn export_draws_svg_by_extension_or_format() {
+    let d = dir();
+    new_song(&d);
+    ok(&["export", "song.ptf", "-o", "song.svg"], &d);
+    ok(
+        &[
+            "export",
+            "song.ptf",
+            "--format",
+            "svg",
+            "-o",
+            "other.picture",
+        ],
+        &d,
+    );
+    for f in ["song.svg", "other.picture"] {
+        let svg = std::fs::read_to_string(d.join(f)).unwrap();
+        assert!(svg.starts_with("<svg"), "{f}");
+        assert!(svg.contains("gClef"), "{f}");
+    }
+}
+
+#[test]
 fn export_writes_midi_by_extension_or_format() {
     let d = dir();
     new_song(&d);
