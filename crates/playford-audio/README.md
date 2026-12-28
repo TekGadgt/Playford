@@ -10,7 +10,12 @@ Playback for [Playford](https://playford.app), a scorewriter.
 - With the default `synth` feature, `Player` plays them through a SoundFont 2
   synth ([rustysynth](https://crates.io/crates/rustysynth)) on the system's audio
   output ([cpal](https://crates.io/crates/cpal)), and reports where playback is.
-  No SoundFont is bundled: load one with `Sounds::load`.
+  No SoundFont is bundled: load one with `Sounds::load`, which reads SoundFont 2
+  (`.sf2`) and SoundFont 3 (`.sf3`, samples compressed with Ogg Vorbis, as
+  MuseScore General ships). A SoundFont 3 is unpacked as it loads, decoding its
+  samples on every core with [lewton](https://crates.io/crates/lewton): MuseScore
+  General's 40 MB file loads in about 0.4 s in a release build and takes about
+  200 MB of memory, as its SoundFont 2 would.
 - With the default `midi` feature, `Player::midi` sends them to a MIDI output
   port instead ([midir](https://crates.io/crates/midir)); `midi_outputs` lists
   the ports.

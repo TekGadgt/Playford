@@ -13,6 +13,8 @@ mod input;
 #[cfg(any(feature = "synth", feature = "midi"))]
 mod player;
 pub mod schedule;
+#[cfg(feature = "synth")]
+pub mod sf3;
 
 #[cfg(feature = "midi")]
 pub use input::{KeyEvent, MidiIn, midi_inputs};

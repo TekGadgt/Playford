@@ -39,13 +39,30 @@ pub struct Sounds(Arc<SoundFont>);
 
 #[cfg(feature = "synth")]
 impl Sounds {
-    /// Reads a SoundFont 2 file (`.sf2`).
+    /// Reads a SoundFont file: SoundFont 2 (`.sf2`), or SoundFont 3 (`.sf3`, its
+    /// samples compressed), which is unpacked as it loads (see [`crate::sf3`]).
     pub fn load(path: &Path) -> Result<Sounds, String> {
-        let mut file = std::io::BufReader::new(
-            std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?,
-        );
-        let font = SoundFont::new(&mut file).map_err(|e| format!("{}: {e:?}", path.display()))?;
-        Ok(Sounds(Arc::new(font)))
+        use std::io::Read;
+        let failed = |e: String| format!("{}: {e}", path.display());
+        let open = || std::fs::File::open(path).map_err(|e| failed(e.to_string()));
+        // The version is in the first chunks; a SoundFont 2 is read from the file
+        // as it is, without holding all of it twice.
+        let mut head = Vec::new();
+        open()?
+            .take(64 * 1024)
+            .read_to_end(&mut head)
+            .map_err(|e| failed(e.to_string()))?;
+        let font = if crate::sf3::is_sf3(&head) {
+            let bytes = std::fs::read(path).map_err(|e| failed(e.to_string()))?;
+            let mut sf2 = crate::sf3::unpack(&bytes).map_err(failed)?;
+            drop(bytes);
+            SoundFont::new(&mut sf2)
+        } else {
+            SoundFont::new(&mut std::io::BufReader::new(open()?))
+        };
+        Ok(Sounds(Arc::new(
+            font.map_err(|e| failed(format!("{e:?}")))?,
+        )))
     }
 }
 

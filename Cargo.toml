@@ -49,3 +49,12 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# Decoding a SoundFont 3 and running the synth are slow unoptimized (an .sf3 takes
+# about 4 s to load instead of 0.4 s), so they are optimized in debug builds too.
+[profile.dev.package.lewton]
+opt-level = 3
+[profile.dev.package.ogg]
+opt-level = 3
+[profile.dev.package.rustysynth]
+opt-level = 3
