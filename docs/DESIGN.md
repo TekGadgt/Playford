@@ -13,13 +13,14 @@ Status: M1 complete; M2 in progress (§10). Not yet supported: nested tuplets. L
 | Topic | Decision |
 |---|---|
 | Language | Rust |
-| License | Open source. The crates so far (core, theory, io, ai, cli) are **MIT OR Apache-2.0**. The GUI app's license is decided when GUI work starts (see §11). |
+| License | **MIT OR Apache-2.0** for every crate, the GUI app included (decided 2026-12-27). Earlier releases keep their license if a later major version ever changes it. |
 | Platforms | The editor is native desktop only: no Electron, Tauri or other webview wrapper. The engine (core, theory, io, and `playford-session` for the text both the CLI and the browser show) also compiles to WebAssembly (`playford-wasm`, M3) for a "Try it" demo on playford.app; that crate is engine bindings only, and the name `playford-web` is kept for a possible web version of the GUI. |
 | Interop | No Smoosic compatibility needed. MusicXML and MIDI cover interchange. |
 | AI providers | Anthropic and OpenAI first, through a provider adapter trait; other providers added later as adapters. |
 | Sequencing | Core and AI come first (M1, M2), then the engine in the browser for the website (M3), then GUI editing, rendering and playback (M4). |
 | Events | One pitched event type with one or more notes, instead of separate Note and Chord types (see §3.1). |
 | AI features | Modular: each feature is a plug-in built from shared pipeline stages (see §7.1). |
+| Engraving | Native layout in Rust in `playford-render`, no Verovio (decided 2026-12-27). It starts plain but correct (one staff per part, simple spacing, Bravura glyphs, straight beams) so GUI editing is not blocked, and improves one feature at a time behind a stable interface: positioned glyphs and the IDs they belong to. Other engravers are used only by hand, as a visual yardstick, never linked. |
 | Networking | Blocking HTTP for now (no async runtime), behind the `Provider` trait and a small transport layer so an async client can replace it for the GUI without touching features. |
 | MCP | Our own small server over stdio (initialize, tools/list, tools/call), with the protocol kept apart from the tools so `rmcp` can replace it later. Built before our own AI plumbing, so outside agents can use Playford early. |
 | Annotations | A general annotation layer in the score, saved in PTF; harmony spans are its first kind. Lyrics and other kinds come later through the same layer. |
@@ -420,7 +421,5 @@ M1 is complete.
 
 ## 11. Open questions
 
-- **License of the GUI app.** The crates so far are MIT OR Apache-2.0, so the core can be reused widely. The app may stay permissive or take GPL-3.0 or MPL-2.0, to be evaluated when GUI work starts; the engraving choice (Verovio is LGPL) bears on it.
 - **GUI toolkit (M4).** It must be native and support AccessKit. Candidates to evaluate: egui (has AccessKit; immediate mode), Slint (has accessibility; declarative), iced (accessibility support is still in progress), or a custom wgpu/vello canvas inside one of these. Notation drawing will be custom in every case, using SMuFL glyphs from the Bravura font (OFL).
-- **Engraving.** This is the largest single risk. The options are to write native layout in Rust, or to embed Verovio, a C++ library that is not a webview, as an interim renderer. The decision affects the license.
-- **PDF import engine.** PDF import comes after M4. Vision model alone, or a classic OMR engine first? Audiveris, the main open-source OMR engine, is AGPL-3.0 and written in Java; running it as a separate program would affect the license choice less than linking it.
+- **PDF import engine.** PDF import comes after M4. Vision model alone, or a classic OMR engine first? Audiveris, the main open-source OMR engine, is AGPL-3.0 and written in Java; since the app is MIT OR Apache-2.0, it could only run as a separate program, never linked.
