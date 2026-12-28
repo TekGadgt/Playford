@@ -3,9 +3,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use playford_core::notation::{self, Beam};
 use playford_core::{
-    BaseValue, Clef, Event, EventId, Fraction, KeySignature, MeasureKind, Mode, NoteId, NoteValue,
-    Part, Score, SpelledPitch, StaffId, Step, Tempo, TimeSignature, Transposition, TupletId,
+    Clef, Event, EventId, Fraction, KeySignature, MeasureKind, Mode, NoteId, NoteValue, Part,
+    Score, SpelledPitch, StaffId, Tempo, TimeSignature, Transposition,
 };
 
 /// Largest `divisions` (ticks per quarter note) written. Programs store durations as
@@ -373,13 +374,12 @@ impl Writer<'_> {
             }
 
             // Music: each voice of each staff, with backups between.
-            let key = written_key(self.score.key_signature_at(m), part.transposition);
             let mut first = true;
             for (s, sid) in staves.iter().enumerate() {
                 let Some(sm) = self.score.staff_measure(*sid, mid).cloned() else {
                     continue;
                 };
-                let accidentals = self.accidentals(&sm, key, part.transposition, &tie_targets);
+                let accidentals = notation::accidentals(self.score, *sid, m, part.transposition);
                 // Clef changes in this bar, each written in the lowest voice that has an
                 // event starting where it is.
                 let changes: Vec<(Fraction, Clef)> = self.score.clef_changes(*sid, mid).collect();
@@ -418,7 +418,7 @@ impl Writer<'_> {
                     first = false;
                     let voice_number = s * 4 + *v as usize;
                     let events: Vec<EventId> = events.iter().copied().collect();
-                    let marks = self.marks(&events, time, &measure.kind);
+                    let marks = self.marks(&events, time, measure.kind);
                     let whole_bar_rest =
                         events.len() == 1 && !matches!(measure.kind, MeasureKind::Pickup { .. });
                     let mut pos = Fraction::ZERO;
@@ -533,52 +533,8 @@ impl Writer<'_> {
         self.close("transpose");
     }
 
-    /// Which written notes of a bar show an accidental, by the usual rule: an
-    /// alteration holds for the rest of the bar at that staff position, in every voice;
-    /// a note continuing a tie shows none.
-    fn accidentals(
-        &self,
-        sm: &playford_core::StaffMeasure,
-        key: KeySignature,
-        t: Transposition,
-        tie_targets: &HashSet<NoteId>,
-    ) -> HashMap<NoteId, i8> {
-        let mut timeline: Vec<(Fraction, u8, EventId)> = Vec::new();
-        for (v, events) in sm.voices.iter() {
-            let mut pos = Fraction::ZERO;
-            for e in events {
-                timeline.push((pos, *v, *e));
-                if let Some(ev) = self.score.event(*e) {
-                    pos += self.score.event_duration(ev);
-                }
-            }
-        }
-        timeline.sort_by_key(|(pos, v, _)| (*pos, *v));
-        let mut state: HashMap<(Step, i8), i8> = HashMap::new();
-        let mut out = HashMap::new();
-        for (_, _, e) in timeline {
-            let Some(ev) = self.score.event(e) else {
-                continue;
-            };
-            for n in ev.notes() {
-                if tie_targets.contains(&n.id) {
-                    continue;
-                }
-                let p = written_pitch(n.pitch, t);
-                let current = *state
-                    .get(&(p.step, p.octave))
-                    .unwrap_or(&key_alter(key, p.step));
-                if p.alter != current {
-                    out.insert(n.id, p.alter);
-                    state.insert((p.step, p.octave), p.alter);
-                }
-            }
-        }
-        out
-    }
-
     /// Beams and tuplet brackets for each event of one voice in one bar.
-    fn marks(&self, events: &[EventId], time: TimeSignature, kind: &MeasureKind) -> Vec<NoteMarks> {
+    fn marks(&self, events: &[EventId], time: TimeSignature, kind: MeasureKind) -> Vec<NoteMarks> {
         let evs: Vec<&Event> = events
             .iter()
             .map(|e| self.score.event(*e).expect("event exists"))
@@ -596,59 +552,24 @@ impl Writer<'_> {
             }
         }
 
-        // Beams: notes of an eighth or shorter, grouped by beat (or by tuplet).
-        // A pickup's beats are counted back from the end of a full bar.
-        let shift = match kind {
-            MeasureKind::Pickup { length } if time.bar_length() > *length => {
-                time.bar_length() - *length
-            }
-            _ => Fraction::ZERO,
-        };
-        let beat = time.beat_length();
-        #[derive(PartialEq, Clone, Copy)]
-        enum Group {
-            Beat(i64),
-            Tuplet(TupletId),
-        }
-        let mut pos = Fraction::ZERO;
-        let mut runs: Vec<(Group, Vec<usize>)> = Vec::new();
-        let mut last_beamable = false;
-        for (i, ev) in evs.iter().enumerate() {
-            let group = match ev.tuplet {
-                Some(t) => Group::Tuplet(t),
-                None => Group::Beat(((pos + shift) / beat).floor()),
-            };
-            pos += self.score.event_duration(ev);
-            if ev.is_rest() || flags(ev.value) == 0 {
-                last_beamable = false;
-                continue;
-            }
-            match runs.last_mut() {
-                Some((g, members)) if last_beamable && *g == group => members.push(i),
-                _ => runs.push((group, vec![i])),
-            }
-            last_beamable = true;
-        }
-        for (_, members) in runs.into_iter().filter(|(_, m)| m.len() > 1) {
-            let f: Vec<u8> = members.iter().map(|&i| flags(evs[i].value)).collect();
-            let n = members.len();
-            for level in 1..=*f.iter().max().expect("non-empty") {
-                for (k, &i) in members.iter().enumerate() {
-                    if f[k] < level {
-                        continue;
-                    }
-                    let prev = k > 0 && f[k - 1] >= level;
-                    let next = k + 1 < n && f[k + 1] >= level;
-                    let state = match (prev, next) {
-                        (true, true) => "continue",
-                        (false, true) => "begin",
-                        (true, false) => "end",
-                        (false, false) if k + 1 < n => "forward hook",
-                        (false, false) => "backward hook",
+        // Beams, by the shared rule.
+        for (mark, beams) in marks
+            .iter_mut()
+            .zip(notation::beams(self.score, events, time, kind))
+        {
+            mark.beams = beams
+                .into_iter()
+                .map(|(level, part)| {
+                    let state = match part {
+                        Beam::Begin => "begin",
+                        Beam::Continue => "continue",
+                        Beam::End => "end",
+                        Beam::ForwardHook => "forward hook",
+                        Beam::BackwardHook => "backward hook",
                     };
-                    marks[i].beams.push((level, state));
-                }
-            }
+                    (level, state)
+                })
+                .collect();
         }
         marks
     }
@@ -792,18 +713,6 @@ fn part_xml_id(index: usize) -> String {
     format!("P{}", index + 1)
 }
 
-/// Number of flags (and so beams) on a note of this value.
-fn flags(value: NoteValue) -> u8 {
-    match value.base {
-        BaseValue::Breve | BaseValue::Whole | BaseValue::Half | BaseValue::Quarter => 0,
-        BaseValue::Eighth => 1,
-        BaseValue::Sixteenth => 2,
-        BaseValue::ThirtySecond => 3,
-        BaseValue::SixtyFourth => 4,
-        BaseValue::OneHundredTwentyEighth => 5,
-    }
-}
-
 /// The written pitch of a concert pitch: written = concert + the transposition.
 pub(super) fn written_pitch(p: SpelledPitch, t: Transposition) -> SpelledPitch {
     t.written(p)
@@ -811,27 +720,6 @@ pub(super) fn written_pitch(p: SpelledPitch, t: Transposition) -> SpelledPitch {
 
 pub(super) fn written_key(k: KeySignature, t: Transposition) -> KeySignature {
     t.written_key(k)
-}
-
-/// The alteration a key gives a step: sharps are added in the order F C G D A E B,
-/// flats in the reverse order; past seven, the cycle starts again with doubles.
-fn key_alter(k: KeySignature, step: Step) -> i8 {
-    const SHARPS: [Step; 7] = [
-        Step::F,
-        Step::C,
-        Step::G,
-        Step::D,
-        Step::A,
-        Step::E,
-        Step::B,
-    ];
-    let order = SHARPS.iter().position(|s| *s == step).expect("all steps") as i32;
-    let f = k.fifths as i32;
-    if f >= 0 {
-        ((f - order + 6) / 7) as i8
-    } else {
-        -(((-f) - (6 - order) + 6) / 7) as i8
-    }
 }
 
 fn accidental_name(alter: i8) -> Option<&'static str> {
@@ -863,20 +751,7 @@ pub(super) fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn key_alterations_follow_the_circle_of_fifths() {
-        let k = |f| KeySignature::new(f, None);
-        assert_eq!(key_alter(k(0), Step::F), 0);
-        assert_eq!(key_alter(k(1), Step::F), 1);
-        assert_eq!(key_alter(k(1), Step::C), 0);
-        assert_eq!(key_alter(k(7), Step::B), 1);
-        assert_eq!(key_alter(k(8), Step::F), 2);
-        assert_eq!(key_alter(k(-1), Step::B), -1);
-        assert_eq!(key_alter(k(-1), Step::E), 0);
-        assert_eq!(key_alter(k(-7), Step::F), -1);
-        assert_eq!(key_alter(k(-8), Step::B), -2);
-    }
+    use playford_core::Step;
 
     #[test]
     fn transposing_instruments_are_written_up() {

@@ -20,6 +20,7 @@ mod ids;
 pub mod instrument;
 mod model;
 mod navigate;
+pub mod notation;
 mod pitch;
 mod rebar;
 mod replace;
