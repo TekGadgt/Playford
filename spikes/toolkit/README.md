@@ -95,7 +95,7 @@ Both are fast enough. Speed doesn't decide this.
 
 These have to be heard, so I couldn't do them:
 
-1. **VoiceOver (macOS),** in each prototype: turn VoiceOver on (Cmd+F5), run the prototype, and click the score.
+1. **VoiceOver (macOS): done 2026-12-28,** working as expected in the egui prototype. The steps were: turn VoiceOver on (Cmd+F5), run the prototype, and click the score.
    - Does it say "Score" and where the caret is?
    - Press → a few times. Is each move announced ("D 5, eighth", then "C 5, eighth", ...) without VoiceOver moving its own cursor away from the score?
    - Press Cmd+→. Is the new bar announced?
