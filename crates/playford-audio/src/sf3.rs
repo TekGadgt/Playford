@@ -19,6 +19,11 @@ const VORBIS: u16 = 0x10;
 const GAP: usize = 46;
 /// The size of a sample header in `shdr`.
 const SHDR: usize = 46;
+/// The most a SoundFont 3 may unpack to, its samples and the silence after each:
+/// 1 GiB, five times MuseScore General's 200 MB. A damaged or hostile file whose
+/// samples would decode to more (or that points many samples at one stream) is
+/// refused, rather than filling memory.
+pub const LIMIT: u64 = 1 << 30;
 
 /// Whether these bytes (or their start) are a SoundFont 3.
 pub fn is_sf3(bytes: &[u8]) -> bool {
@@ -28,6 +33,10 @@ pub fn is_sf3(bytes: &[u8]) -> bool {
 /// Unpacks a SoundFont 3 into a reader of the SoundFont 2 it holds, which frees
 /// each sample's memory as it is read past.
 pub fn unpack(bytes: &[u8]) -> Result<impl Read + use<>, String> {
+    unpack_within(bytes, LIMIT)
+}
+
+fn unpack_within(bytes: &[u8], limit: u64) -> Result<Pieces, String> {
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"sfbk" {
         return Err("not a SoundFont".into());
     }
@@ -58,12 +67,16 @@ pub fn unpack(bytes: &[u8]) -> Result<impl Read + use<>, String> {
     // The last header is the terminal one ("EOS"), with no sample.
     let count = headers.len().saturating_sub(1);
 
-    let decoded = decode_all(smpl, &headers[..count])?;
+    let decoded = decode_all(smpl, &headers[..count], limit)?;
 
-    // Lay the samples out and point the headers at them.
+    // Lay the samples out and point the headers at them. The budget keeps the
+    // total in range; the checks are for certainty.
     let mut at = 0u32;
+    let too_big = || "the unpacked SoundFont is too big".to_string();
     for (h, frames) in headers[..count].iter_mut().zip(&decoded) {
-        let len = (frames.len() / 2) as u32;
+        let len = u32::try_from(frames.len() / 2).map_err(|_| too_big())?;
+        let end = at.checked_add(len).ok_or_else(too_big)?;
+        let next = end.checked_add(GAP as u32).ok_or_else(too_big)?;
         let (loop_start, loop_end) = if h.kind & VORBIS != 0 {
             (h.loop_start, h.loop_end)
         } else {
@@ -73,11 +86,11 @@ pub fn unpack(bytes: &[u8]) -> Result<impl Read + use<>, String> {
             )
         };
         h.start = at;
-        h.end = at + len;
+        h.end = end;
         h.loop_start = at + loop_start.min(len);
         h.loop_end = at + loop_end.min(len);
         h.kind &= !VORBIS;
-        at += len + GAP as u32;
+        at = next;
     }
     if let Some(eos) = headers.last_mut() {
         eos.start = at;
@@ -182,9 +195,10 @@ impl Header {
 }
 
 /// Each sample's frames as 16-bit little-endian bytes, decoded on every core.
-fn decode_all(smpl: &[u8], headers: &[Header]) -> Result<Vec<Vec<u8>>, String> {
+fn decode_all(smpl: &[u8], headers: &[Header], limit: u64) -> Result<Vec<Vec<u8>>, String> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let used = Budget(std::sync::atomic::AtomicU64::new(0), limit);
     let mut out: Vec<Option<Result<Vec<u8>, String>>> = (0..headers.len()).map(|_| None).collect();
     let results = std::sync::Mutex::new(&mut out);
     std::thread::scope(|s| {
@@ -193,7 +207,7 @@ fn decode_all(smpl: &[u8], headers: &[Header]) -> Result<Vec<Vec<u8>>, String> {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(h) = headers.get(i) else { break };
-                    let r = decode(smpl, h);
+                    let r = decode(smpl, h, &used);
                     results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(r);
                 }
             });
@@ -210,15 +224,36 @@ fn decode_all(smpl: &[u8], headers: &[Header]) -> Result<Vec<Vec<u8>>, String> {
         .collect()
 }
 
-/// One sample's frames, as 16-bit little-endian bytes.
-fn decode(smpl: &[u8], h: &Header) -> Result<Vec<u8>, String> {
+/// The bytes unpacked so far, by every thread, and the most there may be.
+struct Budget(std::sync::atomic::AtomicU64, u64);
+
+impl Budget {
+    /// Counts `bytes` more, or refuses them past the limit.
+    fn spend(&self, bytes: usize) -> Result<(), String> {
+        let bytes = bytes as u64;
+        let before = self
+            .0
+            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        if before.saturating_add(bytes) > self.1 {
+            return Err(format!(
+                "it unpacks to more than {} MB, too much for a SoundFont",
+                self.1 >> 20
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One sample's frames, as 16-bit little-endian bytes, counted against the budget
+/// with the silence that will follow it.
+fn decode(smpl: &[u8], h: &Header, budget: &Budget) -> Result<Vec<u8>, String> {
+    budget.spend(GAP * 2)?;
     if h.kind & VORBIS == 0 {
         // Already PCM: start and end are frames.
         let (s, e) = (h.start as usize * 2, h.end as usize * 2);
-        return smpl
-            .get(s..e)
-            .map(<[u8]>::to_vec)
-            .ok_or_else(|| "outside smpl".into());
+        let pcm = smpl.get(s..e).ok_or("outside smpl")?;
+        budget.spend(pcm.len())?;
+        return Ok(pcm.to_vec());
     }
     let ogg = smpl
         .get(h.start as usize..h.end as usize)
@@ -228,6 +263,7 @@ fn decode(smpl: &[u8], h: &Header) -> Result<Vec<u8>, String> {
     let channels = usize::from(reader.ident_hdr.audio_channels.max(1));
     let mut out = Vec::new();
     while let Some(packet) = reader.read_dec_packet_itl().map_err(|e| e.to_string())? {
+        budget.spend(packet.len() / channels * 2)?;
         // A stereo stream (not written by MuseScore) is kept as its first channel.
         for frame in packet.chunks(channels) {
             out.extend_from_slice(&frame[0].to_le_bytes());
@@ -316,5 +352,41 @@ impl Read for Pieces {
             self.at = 0;
         }
         Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_sf3_that_would_unpack_to_too_much_is_refused() {
+        // The one sample's header repeated, every copy pointing at the same stream,
+        // so the file stays small and what it unpacks to grows with the copies.
+        let packed =
+            std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/sine.sf3")).unwrap();
+        let shdr = packed.windows(4).rposition(|w| w == b"shdr").unwrap();
+        let (sample, eos) = (shdr + 8, shdr + 8 + SHDR);
+        let bomb = |copies: usize| {
+            let mut body = Vec::new();
+            for _ in 0..copies {
+                body.extend_from_slice(&packed[sample..sample + SHDR]);
+            }
+            body.extend_from_slice(&packed[eos..eos + SHDR]);
+            let mut out = packed[..shdr].to_vec();
+            push_chunk(&mut out, b"shdr", &body);
+            // The sizes of the pdta list and of the whole file grow with it.
+            let grow = (out.len() - packed.len()) as u32;
+            let pdta = out.windows(4).position(|w| w == b"pdta").unwrap() - 4;
+            for at in [4, pdta] {
+                let n = u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) + grow;
+                out[at..at + 4].copy_from_slice(&n.to_le_bytes());
+            }
+            out
+        };
+        // The sine is 128 frames: 256 bytes, and 92 of silence after it.
+        assert!(unpack_within(&bomb(10), 10 * 348).is_ok());
+        let e = unpack_within(&bomb(11), 10 * 348).err().expect("refused");
+        assert!(e.contains("too much for a SoundFont"), "{e}");
     }
 }
