@@ -2,7 +2,7 @@
 # main workspace: each toolkit draws the same scene and reads the same caret.
 [workspace]
 resolver = "3"
-members = ["scene", "egui", "iced", "slint"]
+members = ["scene", "egui"]
 
 [workspace.package]
 edition = "2024"

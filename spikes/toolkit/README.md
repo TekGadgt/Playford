@@ -1,6 +1,8 @@
 # M4 phase A: the GUI toolkit spike
 
-Throwaway prototypes for choosing the app's toolkit (`docs/DESIGN.md` §10, phase A, and §11). This is its own Cargo workspace, outside the main one. It will be deleted once the choice is recorded in DESIGN §1.
+Throwaway prototypes for choosing the app's toolkit (`docs/DESIGN.md` §10, phase A). This is its own Cargo workspace, outside the main one.
+
+**Decided 2026-12-28: egui** (DESIGN §1). The Slint prototype was removed after the decision; it is in git history (commit bb6ee4e). The egui prototype stays until the screen-reader checks below are done, so testers on Windows and Linux have something to run.
 
 Each prototype does the same work:
 - it draws the same score, laid out by `scene/` as Bravura glyph outlines;
@@ -14,7 +16,6 @@ Each prototype does the same work:
 ```sh
 cd spikes/toolkit
 cargo run --release -p spike-egui
-cargo run --release -p spike-slint
 SPIKE_BARS=1000 cargo run --release -p spike-egui                   # a longer score (default 200 bars)
 SPIKE_BENCH=1 SPIKE_BARS=1000 cargo run --release -p spike-egui     # step 300 notes, print timings, quit
 ```
