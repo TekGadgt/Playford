@@ -8,6 +8,7 @@ mod files;
 mod help;
 mod keys;
 mod mesh;
+mod sound;
 
 use std::path::PathBuf;
 

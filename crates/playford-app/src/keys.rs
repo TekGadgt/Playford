@@ -29,6 +29,8 @@ pub enum Action {
     Export,
     Close,
     Keys,
+    /// Play from the caret or the selection, or stop.
+    Play,
     /// Note entry on or off.
     ToggleEntry,
     /// A key of note entry (only while entry is on).
@@ -179,6 +181,13 @@ pub const KEYS: &[Binding] = &[
     b(Key::W, CMD, Close, "close the window"),
     b(Key::Slash, CMD, Keys, "keyboard shortcuts (this list)"),
     b(Key::N, NONE, ToggleEntry, "note entry on or off"),
+    b(
+        Key::Space,
+        NONE,
+        Play,
+        "play from the caret or the selection, or stop",
+    ),
+    b(Key::P, NONE, Play, "play or stop (also in note entry)"),
 ];
 
 /// Keys that work only while note entry is on, ahead of the others: letters write
@@ -295,7 +304,15 @@ pub const ENTRY_KEYS: &[Binding] = &[
 pub fn global(action: Action) -> bool {
     !matches!(
         action,
-        Move(..) | Extend(..) | ClearSelection | Where | Undo | Redo | ToggleEntry | Entry(_)
+        Move(..)
+            | Extend(..)
+            | ClearSelection
+            | Where
+            | Undo
+            | Redo
+            | ToggleEntry
+            | Entry(_)
+            | Play
     )
 }
 
@@ -329,6 +346,7 @@ pub fn group(action: Action) -> &'static str {
         ZoomIn | ZoomOut | ZoomReset => "View",
         New | Open | Save | SaveAs | Export | Close => "Files",
         Keys => "Help",
+        Play => "Playback",
         ToggleEntry => "Note entry",
         Entry(key) => match key {
             E::Letter(_) | E::Rest => "Note entry: writing notes",

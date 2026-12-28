@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use playford_core::{Document, EventId};
+use playford_audio::Span;
+use playford_core::{Document, EventId, Fraction};
 use playford_render::{Display, Font, Rect};
 use playford_session::{Failure, Session, look};
 
@@ -31,6 +32,8 @@ pub enum Ask {
     Zoom(f32),
     /// Open the help window at this page.
     Help(HelpPage),
+    /// Play, or stop playing.
+    Play,
 }
 
 /// The pages of the help window.
@@ -124,7 +127,6 @@ impl Editor {
         Ok(e)
     }
 
-    #[cfg(test)]
     pub fn doc(&self) -> &Document {
         self.work.doc()
     }
@@ -183,6 +185,45 @@ impl Editor {
         Some(a.union(self.caret_box()?))
     }
 
+    /// What to play: the selection, or from the caret to the end, following the
+    /// caret's voice.
+    pub fn play_span(&mut self) -> Option<Span> {
+        let caret = self.work.focus_event()?;
+        let score = self.work.doc().score();
+        let bars = score.bar_starts();
+        let start = |e: EventId| -> Option<(Fraction, Fraction)> {
+            let loc = score.event_loc(e)?;
+            let at = bars.get(score.measure_index(loc.measure)?)?.0 + score.event_offset(e)?;
+            Some((at, at + score.event_duration(score.event(e)?)))
+        };
+        let loc = score.event_loc(caret)?;
+        let (from, to) = match self.anchor {
+            Some(a) => {
+                let (a0, a1) = start(a)?;
+                let (c0, c1) = start(caret)?;
+                (a0.min(c0), Some(a1.max(c1)))
+            }
+            None => (start(caret)?.0, None),
+        };
+        Some(Span {
+            from,
+            to,
+            follow: Some((loc.staff, loc.voice)),
+        })
+    }
+
+    /// Moves the caret with playback, without saying so: the music is playing.
+    /// In note entry the caret stays where the next note goes.
+    pub fn follow_playback(&mut self, event: EventId) {
+        if self.entry_on {
+            return;
+        }
+        if let Some(text) = self.work.focus_on(event) {
+            self.here = text;
+            self.follow = true;
+        }
+    }
+
     pub fn say(&mut self, text: String) {
         self.said = text;
         self.said_count += 1;
@@ -226,6 +267,7 @@ impl Editor {
             Action::Export => return Ask::Export(None),
             Action::Close => return Ask::Close,
             Action::Keys => return Ask::Help(HelpPage::Keys),
+            Action::Play => return Ask::Play,
             Action::ToggleEntry => self.toggle_entry(),
             Action::Entry(key) => {
                 let said = self.work.enter(key);
@@ -519,6 +561,37 @@ mod tests {
         )
         .unwrap();
         Editor::new(doc, None, "test".into())
+    }
+
+    #[test]
+    fn playback_plays_from_the_caret_or_the_selection_and_follows_quietly() {
+        let mut e = editor();
+        e.act(Action::Move("next", ""));
+        let span = e.play_span().unwrap();
+        assert_eq!((span.from, span.to), (Fraction::new(1, 4), None));
+        let flute = e.doc().score().parts().next().unwrap().staves[0];
+        assert_eq!(span.follow, Some((flute, 1)));
+        // Select on into bar 2: play to the end of its half note.
+        e.act(Action::Extend("next", ""));
+        let span = e.play_span().unwrap();
+        assert_eq!(
+            (span.from, span.to),
+            (Fraction::new(1, 4), Some(Fraction::new(1, 1)))
+        );
+        // Following moves the caret and the view, and says nothing.
+        e.act(Action::Move("first", ""));
+        let said = e.said_count;
+        let e5 = {
+            let score = e.doc().score();
+            let bar2 = score.measures().nth(1).unwrap().id;
+            score.voice(flute, bar2, 1).unwrap()[0]
+        };
+        e.follow = false;
+        e.follow_playback(e5);
+        assert_eq!(e.caret(), Some(e5));
+        assert!(e.follow && e.here.starts_with("E 5"), "{}", e.here);
+        assert_eq!(e.said_count, said);
+        assert_eq!(e.act(Action::Play), Ask::Play);
     }
 
     #[test]

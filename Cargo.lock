@@ -3799,6 +3799,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "lyon_tessellation",
+ "playford-audio",
  "playford-core",
  "playford-io",
  "playford-render",

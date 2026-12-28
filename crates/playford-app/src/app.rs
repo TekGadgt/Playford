@@ -13,6 +13,7 @@ use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, Messag
 use crate::editor::{Ask, Editor, HelpPage};
 use crate::help::{self, Help};
 use crate::keys::{self, Action};
+use crate::sound::{Sound, Tick};
 
 /// Pixels to a staff space at actual size.
 const ZOOM: f32 = 10.0;
@@ -31,6 +32,7 @@ pub struct App {
     closing: bool,
     title: String,
     help: Help,
+    sound: Sound,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,7 @@ impl App {
             closing: false,
             title: String::new(),
             help: Help::new(),
+            sound: Sound::new(),
         }
     }
 
@@ -94,6 +97,7 @@ impl App {
             }
             Ask::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Ask::CommandLine => self.focus = Focus::CommandLine,
+            Ask::Play => self.play_or_stop(),
             Ask::Help(page) => {
                 let said = self.help.show_page(page);
                 self.editor.say(said);
@@ -108,6 +112,28 @@ impl App {
                 self.editor.follow = true;
             }
         }
+    }
+
+    fn play_or_stop(&mut self) {
+        if self.sound.playing() {
+            self.stop("stopped");
+            return;
+        }
+        let Some(span) = self.editor.play_span() else {
+            self.editor.say("nothing to play here".into());
+            return;
+        };
+        match self.sound.play(self.editor.doc().score(), &span) {
+            Ok(()) => self.editor.say("playing".into()),
+            Err(e) => self.editor.fail(playford_session::Failure(e)),
+        }
+    }
+
+    /// Stops playback and says where the caret is.
+    fn stop(&mut self, why: &str) {
+        self.sound.stop();
+        let here = self.editor.here.clone();
+        self.editor.say(format!("{why}, {here}"));
     }
 
     /// Opens a file here if this window holds an untouched new score, else in a
@@ -223,6 +249,12 @@ impl App {
                     if menu_item(ui, label, action) {
                         chosen = Some(action);
                     }
+                }
+            });
+            ui.menu_button("Play", |ui| {
+                let label = if self.sound.playing() { "Stop" } else { "Play" };
+                if menu_item(ui, label, Action::Play) {
+                    chosen = Some(Action::Play);
                 }
             });
             ui.menu_button("Help", |ui| {
@@ -421,6 +453,25 @@ impl eframe::App for App {
         egui::Panel::top("menus").show(ui, |ui| {
             actions.extend(self.menus(ui));
         });
+
+        // Playback: the caret follows the music; Escape stops it, and does
+        // nothing else.
+        match self.sound.tick() {
+            Tick::Nothing => {}
+            Tick::Moved(e) => self.editor.follow_playback(e),
+            Tick::Ended => {
+                let here = self.editor.here.clone();
+                self.editor.say(format!("end of playback, {here}"));
+            }
+        }
+        if self.sound.playing() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            if !self.help.open
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+            {
+                self.stop("stopped");
+            }
+        }
 
         // Escape closes the help window, whatever has the keyboard, and the score
         // gets it back; the key does nothing else.
@@ -774,6 +825,43 @@ mod tests {
         assert!(h.query_by_label("Filter:").is_none());
         h.run_ok();
         assert!(h.get_by_label("Score: test.ptf").is_focused());
+    }
+
+    #[test]
+    fn space_plays_and_says_why_it_cannot_without_a_soundfont() {
+        let mut h = harness();
+        h.key_press(Key::Space);
+        h.run_ok();
+        assert!(said(&h).starts_with("error: no SoundFont"), "{}", said(&h));
+        assert!(said(&h).contains("PLAYFORD_SOUNDFONT"), "{}", said(&h));
+    }
+
+    #[test]
+    #[ignore = "needs PLAYFORD_SOUNDFONT and an audio device"]
+    fn playback_moves_the_caret_with_the_music_and_escape_stops_it() {
+        let path = std::env::var_os("PLAYFORD_SOUNDFONT").expect("PLAYFORD_SOUNDFONT");
+        let mut h = harness();
+        h.state_mut().sound = Sound::with(std::path::Path::new(&path));
+        h.key_press(Key::Space);
+        h.run_ok();
+        assert_eq!(said(&h), "playing");
+        let value = |h: &Harness<'_, App>| {
+            h.get_by_label("Score: test.ptf")
+                .value()
+                .unwrap_or_default()
+        };
+        let start = value(&h);
+        // Bar 1 is three quarters at 72: 2.5 s. Wait into bar 2.
+        let t = std::time::Instant::now();
+        while !value(&h).contains("bar 2") {
+            assert!(t.elapsed().as_secs() < 6, "the caret stayed at {start}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            h.run_ok();
+        }
+        h.key_press(Key::Escape);
+        h.run_ok();
+        assert!(said(&h).starts_with("stopped, "), "{}", said(&h));
+        assert!(said(&h).contains("bar 2"), "{}", said(&h));
     }
 
     #[test]
