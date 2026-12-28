@@ -177,7 +177,7 @@ pub const KEYS: &[Binding] = &[
     b(Key::S, CMD_SHIFT, SaveAs, "save as"),
     b(Key::E, CMD, Export, "export as MusicXML, MIDI or SVG"),
     b(Key::W, CMD, Close, "close the window"),
-    b(Key::K, CMD, Keys, "list the keys"),
+    b(Key::Slash, CMD, Keys, "keyboard shortcuts (this list)"),
     b(Key::N, NONE, ToggleEntry, "note entry on or off"),
 ];
 
@@ -317,44 +317,84 @@ pub fn find(key: Key, physical: Option<Key>, mods: Modifiers, entry: bool) -> Op
     None
 }
 
-/// The key list, a binding to a line: the keys that always work, then note entry's.
-pub fn list() -> String {
-    format!(
-        "{}\n\nWhile note entry is on (N):\n{}",
-        list_of(KEYS),
-        list_of(ENTRY_KEYS)
-    )
+/// The group a binding is listed under in the shortcuts guide, by what it does.
+/// A new action must be given one here (the match has no catch-all), so the guide
+/// grows with the key table.
+pub fn group(action: Action) -> &'static str {
+    match action {
+        Move(..) => "Moving",
+        Extend(..) | ClearSelection => "Selecting",
+        Where | ReadScreen | SayAll => "Reading",
+        Undo | Redo | CommandLine => "Editing",
+        ZoomIn | ZoomOut | ZoomReset => "View",
+        New | Open | Save | SaveAs | Export | Close => "Files",
+        Keys => "Help",
+        ToggleEntry => "Note entry",
+        Entry(key) => match key {
+            E::Letter(_) | E::Rest => "Note entry: writing notes",
+            E::Value(_) | E::Dot => "Note entry: values",
+            E::Sharp | E::Flat | E::Natural | E::OctaveUp | E::OctaveDown => {
+                "Note entry: changing the last note"
+            }
+            E::Tuplet(_) => "Note entry: tuplets",
+            E::Chord | E::Interval(_) => "Note entry: chords",
+            E::Tie | E::Insert | E::Voice | E::Back | E::Skip => "Note entry: more",
+        },
+    }
 }
 
-fn list_of(table: &[Binding]) -> String {
-    let cmd = if cfg!(target_os = "macos") {
-        "Cmd"
-    } else {
-        "Ctrl"
+/// A group of the shortcuts guide: its name and its rows, a shortcut and what it does.
+pub struct Group {
+    pub name: &'static str,
+    pub rows: Vec<(String, &'static str)>,
+}
+
+/// Every binding, grouped, the groups in the order they first appear in the tables.
+pub fn groups() -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    for b in KEYS.iter().chain(ENTRY_KEYS) {
+        let name = group(b.action);
+        let row = (shortcut(b), b.what);
+        match groups.iter_mut().find(|g| g.name == name) {
+            Some(g) => g.rows.push(row),
+            None => groups.push(Group {
+                name,
+                rows: vec![row],
+            }),
+        }
+    }
+    groups
+}
+
+/// The first key for an action, as menus show it.
+pub fn shortcut_for(action: Action) -> Option<String> {
+    KEYS.iter().find(|b| b.action == action).map(shortcut)
+}
+
+/// A binding's keys as words, e.g. `Cmd+Shift+S` (`Ctrl` off macOS).
+pub fn shortcut(b: &Binding) -> String {
+    let mac = cfg!(target_os = "macos");
+    let mut name = String::new();
+    if b.mods.command {
+        name += if mac { "Cmd+" } else { "Ctrl+" };
+    }
+    if b.mods.alt {
+        name += if mac { "Option+" } else { "Alt+" };
+    }
+    if b.mods.shift {
+        name += "Shift+";
+    }
+    name += match b.key {
+        // Punctuation as it is printed on the key.
+        Key::Equals => "=",
+        Key::Minus => "-",
+        Key::Slash => "/",
+        Key::Period => ".",
+        Key::Comma => ",",
+        Key::Quote => "'",
+        k => k.name(),
     };
-    table
-        .iter()
-        .map(|b| {
-            let mut name = String::new();
-            if b.mods.command {
-                name += cmd;
-                name += "+";
-            }
-            if b.mods.alt {
-                name += if cfg!(target_os = "macos") {
-                    "Option+"
-                } else {
-                    "Alt+"
-                };
-            }
-            if b.mods.shift {
-                name += "Shift+";
-            }
-            name += b.key.name();
-            format!("{name}: {}", b.what)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    name
 }
 
 #[cfg(test)]
@@ -397,7 +437,20 @@ mod tests {
             Some(ClearSelection)
         );
         assert_eq!(find(Key::E, Modifiers::COMMAND, true), Some(Export));
-        assert_eq!(list().lines().count(), KEYS.len() + ENTRY_KEYS.len() + 2);
+        let rows: usize = groups().iter().map(|g| g.rows.len()).sum();
+        assert_eq!(
+            rows,
+            KEYS.len() + ENTRY_KEYS.len(),
+            "every key is in the guide"
+        );
+        assert_eq!(
+            shortcut_for(Save).as_deref(),
+            Some(if cfg!(target_os = "macos") {
+                "Cmd+S"
+            } else {
+                "Ctrl+S"
+            })
+        );
     }
 
     #[test]

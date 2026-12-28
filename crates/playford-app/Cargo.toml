@@ -8,7 +8,7 @@ rust-version = "1.94.1"
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-# Not on crates.io: it ships as an app (M4 phase I).
+# Not on crates.io: it ships as an app (M4 phase J).
 publish = false
 
 [[bin]]

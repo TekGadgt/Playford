@@ -4,7 +4,7 @@
 //! It aims to be correct and readable rather than beautiful: beams are straight,
 //! curves are simple, and nothing is moved out of another thing's way beyond seconds
 //! in chords and stacked accidentals. Engraving improves later behind the same
-//! [`Display`] (phase H).
+//! [`Display`] (phase I).
 
 use std::collections::HashMap;
 

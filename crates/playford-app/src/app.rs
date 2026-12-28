@@ -10,7 +10,8 @@ use eframe::egui::{
 use playford_render::Anchor;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 
-use crate::editor::{Ask, Editor};
+use crate::editor::{Ask, Editor, HelpPage};
+use crate::help::{self, Help};
 use crate::keys::{self, Action};
 
 /// Pixels to a staff space at actual size.
@@ -29,6 +30,7 @@ pub struct App {
     /// Set once the user has said the window may close.
     closing: bool,
     title: String,
+    help: Help,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,6 +50,7 @@ impl App {
             seen: (0.0, 0.0),
             closing: false,
             title: String::new(),
+            help: Help::new(),
         }
     }
 
@@ -91,6 +94,10 @@ impl App {
             }
             Ask::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Ask::CommandLine => self.focus = Focus::CommandLine,
+            Ask::Help(page) => {
+                let said = self.help.show_page(page);
+                self.editor.say(said);
+            }
             Ask::ReadScreen => self.editor.read_screen(self.seen.0, self.seen.1),
             Ask::Zoom(f) => {
                 self.zoom = if f == 0.0 {
@@ -181,7 +188,7 @@ impl App {
                     ("Export…", Action::Export),
                     ("Close", Action::Close),
                 ] {
-                    if ui.button(label).clicked() {
+                    if menu_item(ui, label, action) {
                         chosen = Some(action);
                     }
                 }
@@ -199,7 +206,7 @@ impl App {
             });
             ui.menu_button("Edit", |ui| {
                 for (label, action) in [("Undo", Action::Undo), ("Redo", Action::Redo)] {
-                    if ui.button(label).clicked() {
+                    if menu_item(ui, label, action) {
                         chosen = Some(action);
                     }
                 }
@@ -212,11 +219,19 @@ impl App {
                     ("Read the Screen", Action::ReadScreen),
                     ("Read to the End", Action::SayAll),
                     ("Command Line", Action::CommandLine),
-                    ("Keys", Action::Keys),
                 ] {
-                    if ui.button(label).clicked() {
+                    if menu_item(ui, label, action) {
                         chosen = Some(action);
                     }
+                }
+            });
+            ui.menu_button("Help", |ui| {
+                if menu_item(ui, "Keyboard Shortcuts", Action::Keys) {
+                    chosen = Some(Action::Keys);
+                }
+                if ui.button("Commands").clicked() {
+                    let said = self.help.show_page(HelpPage::Commands);
+                    self.editor.say(said);
                 }
             });
         });
@@ -407,6 +422,14 @@ impl eframe::App for App {
             actions.extend(self.menus(ui));
         });
 
+        // Escape closes the help window, whatever has the keyboard, and the score
+        // gets it back; the key does nothing else.
+        if self.help.open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.help.close();
+            self.focus = Focus::Score;
+            self.editor.say("help closed".into());
+        }
+
         let cmd_id = egui::Id::unique("command line");
         // The score has the keys when it has focus, or when nothing has.
         let score_focused = ctx.memory(|m| m.focused().is_none_or(|f| f == score_id()));
@@ -477,11 +500,32 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().show(ui, |ui| self.score(ui));
 
+        let commands = if self.help.page == HelpPage::Commands {
+            self.editor.help_text()
+        } else {
+            String::new()
+        };
+        match self.help.ui(&ctx, &commands) {
+            help::Done::Nothing => {}
+            help::Done::Closed => self.focus = Focus::Score,
+            help::Done::Say(said) => self.editor.say(said),
+        }
+
         for a in actions {
             let ask = self.editor.act(a);
             self.handle(ask, &ctx);
         }
     }
+}
+
+/// A menu item showing its action's first key. Returns whether it was chosen.
+fn menu_item(ui: &mut egui::Ui, label: &str, action: Action) -> bool {
+    let button = egui::Button::new(label);
+    let button = match keys::shortcut_for(action) {
+        Some(k) => button.shortcut_text(k),
+        None => button,
+    };
+    ui.add(button).clicked()
 }
 
 /// The first line of `text`, and how many lines follow it in the output.
@@ -667,7 +711,11 @@ mod tests {
     #[test]
     fn a_long_answer_keeps_the_command_line_on_screen() {
         let mut h = harness();
-        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::K);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::L);
+        h.run_ok();
+        h.get_by_role(accesskit::Role::TextInput).type_text("help");
+        h.run_ok();
+        h.key_press(Key::Enter);
         h.run_ok();
         // The whole list is said, and the command line is still to be seen.
         assert!(said(&h).lines().count() > 20, "{}", said(&h));
@@ -683,6 +731,49 @@ mod tests {
                 .save(std::path::Path::new(&dir).join("keys.png"))
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn the_shortcuts_guide_opens_filters_and_closes() {
+        let mut h = harness();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Slash);
+        h.run_ok();
+        assert!(said(&h).starts_with("Keyboard shortcuts"), "{}", said(&h));
+        let filter = h.get_by_label("Filter:");
+        assert!(filter.is_focused(), "typing goes to the filter");
+        let cmd = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        assert!(h.query_by_label(&format!("{cmd}+S: save")).is_some());
+        assert!(
+            h.get_by_label("Note entry: tuplets")
+                .accesskit_node()
+                .role()
+                == accesskit::Role::Heading
+        );
+        filter.type_text("tuplet");
+        h.run_ok();
+        assert_eq!(said(&h), "7 shortcuts");
+        assert!(h.query_by_label("Shift+3: triplet").is_some());
+        assert!(
+            h.query_by_label(&format!("{cmd}+S: save")).is_none(),
+            "filtered out"
+        );
+        if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+            let image = h.render().expect("renders");
+            image
+                .save(std::path::Path::new(&dir).join("help.png"))
+                .unwrap();
+        }
+        // Escape closes it and gives the score the keyboard; it clears nothing else.
+        h.key_press(Key::Escape);
+        h.run_ok();
+        assert_eq!(said(&h), "help closed");
+        assert!(h.query_by_label("Filter:").is_none());
+        h.run_ok();
+        assert!(h.get_by_label("Score: test.ptf").is_focused());
     }
 
     #[test]

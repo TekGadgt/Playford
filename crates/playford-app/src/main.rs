@@ -5,6 +5,7 @@
 mod app;
 mod editor;
 mod files;
+mod help;
 mod keys;
 mod mesh;
 

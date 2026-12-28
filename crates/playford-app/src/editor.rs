@@ -10,7 +10,7 @@ use playford_render::{Display, Font, Rect};
 use playford_session::{Failure, Session, look};
 
 use crate::files;
-use crate::keys::{self, Action};
+use crate::keys::Action;
 use crate::mesh::ScoreMesh;
 
 /// What the window has to do for an action the editor cannot do alone.
@@ -29,6 +29,17 @@ pub enum Ask {
     /// Read the bars on screen (the window knows which).
     ReadScreen,
     Zoom(f32),
+    /// Open the help window at this page.
+    Help(HelpPage),
+}
+
+/// The pages of the help window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelpPage {
+    /// The keyboard shortcuts, from the key table.
+    Keys,
+    /// The command line's commands.
+    Commands,
 }
 
 pub struct Editor {
@@ -172,7 +183,7 @@ impl Editor {
         Some(a.union(self.caret_box()?))
     }
 
-    fn say(&mut self, text: String) {
+    pub fn say(&mut self, text: String) {
         self.said = text;
         self.said_count += 1;
     }
@@ -214,11 +225,7 @@ impl Editor {
             Action::SaveAs => return Ask::Save(None),
             Action::Export => return Ask::Export(None),
             Action::Close => return Ask::Close,
-            Action::Keys => {
-                let list = keys::list();
-                self.output.push(list.clone());
-                self.say(list);
-            }
+            Action::Keys => return Ask::Help(HelpPage::Keys),
             Action::ToggleEntry => self.toggle_entry(),
             Action::Entry(key) => {
                 let said = self.work.enter(key);
@@ -407,11 +414,7 @@ impl Editor {
                 self.answer(Ok(playford_session::entry::TYPE_HELP.to_string()));
             }
             "help" | "?" => {
-                let text = format!(
-                    "Commands:\n{}\n  open [FILE], save [FILE], export [FILE], new, recent [N], keys, close\n\n{}",
-                    self.work.command_help(),
-                    look::NAV_HELP
-                );
+                let text = self.help_text();
                 self.answer(Ok(text));
             }
             "apply" => {
@@ -436,6 +439,15 @@ impl Editor {
             _ => self.run(line),
         }
         Ask::Done
+    }
+
+    /// The command line's commands, as `help` lists them.
+    pub fn help_text(&self) -> String {
+        format!(
+            "Commands:\n{}\n  open [FILE], save [FILE], export [FILE], new, recent [N], keys, close\n\n{}",
+            self.work.command_help(),
+            look::NAV_HELP
+        )
     }
 
     /// A shell command, its answer said and kept in the output.
