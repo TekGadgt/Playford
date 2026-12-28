@@ -124,3 +124,39 @@ proptest! {
         let _ = svg(&d, &font, 8.0);
     }
 }
+
+#[test]
+fn an_event_s_box_holds_only_what_is_drawn_for_it() {
+    // The first eighth of a beamed group, and a tied note: neither box reaches over
+    // the beam or the tie to the next note.
+    let doc = playford_io::ptf::load(
+        "ptf 1\npart fl \"Flute\" clefs treble\nglobal 1-2: | time 2/4 | |\nfl 1-2: | D4:8 A4:8 C5:8 G5:8~ | G5:2 |\n",
+    )
+    .unwrap();
+    let font = Font::bravura();
+    let d = layout(doc.score(), &font);
+    let score = doc.score();
+    let staff = score.staves().next().unwrap().id;
+    let m = score.measure_id_at(0).unwrap();
+    let events: Vec<_> = score.voice(staff, m, 1).unwrap().iter().copied().collect();
+    let first = d.event_bounds(events[0]).unwrap();
+    let second = d.event_bounds(events[1]).unwrap();
+    assert!(first.x1 < second.x0, "{first:?} reaches over {second:?}");
+    let last = d.event_bounds(events[3]).unwrap();
+    let beam = d
+        .items
+        .iter()
+        .find(|i| matches!(i.owner, Owner::Beam(e) if e == events[0]))
+        .expect("the group's beam");
+    assert!(beam.bounds.width() > first.width() * 2.0);
+    let tie = d
+        .items
+        .iter()
+        .find(|i| matches!(i.owner, Owner::Tie(e, _) if e == events[3]))
+        .expect("the tie");
+    assert!(
+        tie.bounds.x1 > last.x1,
+        "{last:?} holds its tie {:?}",
+        tie.bounds
+    );
+}

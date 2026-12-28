@@ -185,6 +185,8 @@ fn id_attr(owner: Owner) -> String {
         Owner::Measure(m) => format!("m{}", m.0),
         Owner::Event(e) => format!("e{}", e.0),
         Owner::Note(_, n) => format!("n{}", n.0),
+        Owner::Tie(_, n) => format!("tie-n{}", n.0),
+        Owner::Beam(e) => format!("beam-e{}", e.0),
         Owner::Slur(s) => format!("sp{}", s.0),
         Owner::Tuplet(t) => format!("t{}", t.0),
         Owner::Annotation(a) => format!("a{}", a.0),

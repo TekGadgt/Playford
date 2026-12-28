@@ -241,7 +241,14 @@ impl Editor {
         let Some(owner) = self.display.hit(x, y, 0.2) else {
             return;
         };
-        let Some(e) = owner.event() else { return };
+        // A tie goes to the note it starts from; a beam is shared, so it goes nowhere.
+        let e = match owner {
+            playford_render::Owner::Tie(e, _) => e,
+            o => match o.event() {
+                Some(e) => e,
+                None => return,
+            },
+        };
         self.anchor = None;
         if let Some(text) = self.work.focus_on(e) {
             self.here = text.clone();

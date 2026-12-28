@@ -765,7 +765,7 @@ impl<'a> Layout<'a> {
             })
             .collect();
         let step = self.d.beam + self.d.beam_spacing;
-        let owner = Owner::Event(preps[members[0]].id);
+        let owner = Owner::Beam(preps[members[0]].id);
         let half = self.d.stem / 2.0;
         for level in 1..=levels {
             let y = if up {
@@ -1053,7 +1053,7 @@ impl<'a> Layout<'a> {
             let start = (from.x1 + 0.1, from.y + 0.5 * dir);
             let end = (to.x0 - 0.1, to.y + 0.5 * dir);
             let bow = dir * (0.5 + ((end.0 - start.0) * 0.04).min(0.5));
-            self.curve(start, end, bow, self.d.tie_midpoint, Owner::Note(e, n));
+            self.curve(start, end, bow, self.d.tie_midpoint, Owner::Tie(e, n));
         }
     }
 

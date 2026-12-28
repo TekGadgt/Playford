@@ -80,15 +80,22 @@ pub enum Owner {
     Measure(MeasureId),
     /// A rest, or a note's or chord's stem, flag, dots, ledger lines and accidentals.
     Event(EventId),
-    /// One notehead (and its tie), with the event it is in.
+    /// One notehead and its accidental, with the event it is in.
     Note(EventId, NoteId),
+    /// A tie from a note, with the event it is in. Not part of the note's box, since
+    /// it reaches over to the next note.
+    Tie(EventId, NoteId),
+    /// A beam (or a hook) over a group, named by the group's first event. Shared by
+    /// the group, so not part of any one event's box.
+    Beam(EventId),
     Slur(SlurId),
     Tuplet(TupletId),
     Annotation(AnnotationId),
 }
 
 impl Owner {
-    /// The event this shape belongs to, if any.
+    /// The event this shape is drawn for alone, if any: not a tie or beam, which
+    /// reach to other events.
     pub fn event(self) -> Option<EventId> {
         match self {
             Owner::Event(e) | Owner::Note(e, _) => Some(e),
@@ -210,6 +217,8 @@ impl Display {
                 Owner::Measure(m) => format!("bar m{}", m.0),
                 Owner::Event(e) => format!("e{}", e.0),
                 Owner::Note(e, n) => format!("e{} n{}", e.0, n.0),
+                Owner::Tie(e, n) => format!("tie e{} n{}", e.0, n.0),
+                Owner::Beam(e) => format!("beam e{}", e.0),
                 Owner::Slur(s) => format!("slur sp{}", s.0),
                 Owner::Tuplet(t) => format!("tuplet t{}", t.0),
                 Owner::Annotation(a) => format!("annotation a{}", a.0),
