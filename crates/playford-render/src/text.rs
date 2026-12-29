@@ -259,6 +259,12 @@ impl TextFont {
         })
     }
 
+    /// The font file's bytes, shared, and which face of it this is, for handing
+    /// the font to something else that draws text.
+    pub fn shared(&self) -> (Arc<Vec<u8>>, u32) {
+        (self.data.clone(), self.index)
+    }
+
     fn face(&self) -> ttf_parser::Face<'_> {
         ttf_parser::Face::parse(&self.data, self.index).expect("checked when made")
     }

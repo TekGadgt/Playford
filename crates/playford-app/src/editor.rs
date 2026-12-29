@@ -83,6 +83,12 @@ pub struct Editor {
     bars: BTreeMap<i64, Rect>,
     /// Whether the score is laid out on pages, rather than as one long line.
     pages: bool,
+    /// Fonts on the computer for text the toolkit's fonts are not trusted with,
+    /// and the characters they were looked for.
+    text_fonts: Vec<playford_render::TextFont>,
+    text_searched: std::collections::BTreeSet<char>,
+    /// How many times the text fonts have changed.
+    pub text_fonts_changed: u64,
     /// The part shown on its own, or none for the full score.
     pub part: Option<PartId>,
     /// The other end of the selection, when there is one.
@@ -130,6 +136,9 @@ impl Editor {
             removed: Vec::new(),
             bars: BTreeMap::new(),
             pages: false,
+            text_fonts: Vec::new(),
+            text_searched: std::collections::BTreeSet::new(),
+            text_fonts_changed: 0,
             part: None,
             anchor: None,
             said: String::new(),
@@ -208,11 +217,14 @@ impl Editor {
             part: self.part,
         };
         self.display = playford_render::layout_view(score, &self.font, &view);
+        if find_text_fonts(&self.display, &mut self.text_fonts, &mut self.text_searched) {
+            self.text_fonts_changed += 1;
+        }
         self.removed.clear();
         match shown.and_then(|id| doc.diff_preview(id)) {
             Some(diff) => {
                 let marks = marks(&diff);
-                self.mesh = ScoreMesh::marked(&self.display, &self.font, &|o| {
+                self.mesh = ScoreMesh::marked(&self.display, &self.font, &self.text_fonts, &|o| {
                     owner_key(o)
                         .and_then(|k| marks.get(&k).copied())
                         .unwrap_or_default()
@@ -232,7 +244,7 @@ impl Editor {
                     }
                 }
             }
-            None => self.mesh = ScoreMesh::build(&self.display, &self.font),
+            None => self.mesh = ScoreMesh::build(&self.display, &self.font, &self.text_fonts),
         }
         self.bars.clear();
         for item in &self.display.items {
@@ -880,6 +892,11 @@ impl Editor {
         }
     }
 
+    /// The fonts found for text outside Windows Latin 1.
+    pub fn text_fonts(&self) -> &[playford_render::TextFont] {
+        &self.text_fonts
+    }
+
     /// The score's paper, for pages and PDFs.
     pub fn paper(&self) -> playford_render::PageSize {
         playford_render::PageSize::of(self.doc().score().metadata().paper)
@@ -1138,6 +1155,33 @@ fn marks(diff: &playford_core::ScoreDiff) -> HashMap<Key, Mark> {
         out.insert(k, m);
     }
     out
+}
+
+/// Looks for fonts on the computer for the display's text outside Windows Latin 1,
+/// when it has characters not looked for yet: the search takes a moment, so it is
+/// not made again for what has been. Says whether it looked.
+fn find_text_fonts(
+    display: &playford_render::Display,
+    fonts: &mut Vec<playford_render::TextFont>,
+    searched: &mut std::collections::BTreeSet<char>,
+) -> bool {
+    let wanted: std::collections::BTreeSet<char> = display
+        .items
+        .iter()
+        .filter_map(|i| match &i.shape {
+            playford_render::Shape::Text { text, .. } if !crate::mesh::latin1(text) => {
+                Some(text.chars())
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if wanted.is_subset(searched) {
+        return false;
+    }
+    searched.extend(wanted);
+    *fonts = playford_render::TextFont::for_chars(searched);
+    true
 }
 
 #[cfg(test)]

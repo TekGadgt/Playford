@@ -9,7 +9,7 @@ use lyon_tessellation::path::Path;
 use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers,
 };
-use playford_render::{Anchor, Cmd, Display, Font, Owner, Rect, Shape};
+use playford_render::{Anchor, Cmd, Display, Font, Owner, Piece, Rect, Shape, TextFont, set_text};
 
 /// How wide a strip is, in staff spaces.
 const STRIP: f32 = 48.0;
@@ -41,7 +41,8 @@ impl Tris {
     }
 }
 
-/// Text to draw with the toolkit's own fonts.
+/// Text to draw with the toolkit's own fonts: text in Windows Latin 1. Anything
+/// else is shaped and drawn from the outlines of the text fonts, as glyphs are.
 #[derive(Clone, Debug)]
 pub struct Text {
     pub text: String,
@@ -84,13 +85,20 @@ pub struct ScoreMesh {
 }
 
 impl ScoreMesh {
-    pub fn build(display: &Display, font: &Font) -> ScoreMesh {
-        ScoreMesh::marked(display, font, &|_| Mark::Ink)
+    pub fn build(display: &Display, font: &Font, text: &[TextFont]) -> ScoreMesh {
+        ScoreMesh::marked(display, font, text, &|_| Mark::Ink)
     }
 
-    /// Built with each shape marked by `mark`, from what it draws.
-    pub fn marked(display: &Display, font: &Font, mark: &dyn Fn(Owner) -> Mark) -> ScoreMesh {
+    /// Built with each shape marked by `mark`, from what it draws, and text the
+    /// toolkit's fonts are not trusted with drawn from `text`.
+    pub fn marked(
+        display: &Display,
+        font: &Font,
+        text_fonts: &[TextFont],
+        mark: &dyn Fn(Owner) -> Mark,
+    ) -> ScoreMesh {
         let mut glyphs: HashMap<char, Tris> = HashMap::new();
+        let mut letters: HashMap<(usize, u16), Tris> = HashMap::new();
         // Tiles a strip wide and a strip high, so a tall page of systems is cut
         // across as well as along.
         let across = (display.width / STRIP).ceil().max(1.0) as usize;
@@ -171,6 +179,37 @@ impl ScoreMesh {
                     y,
                     size,
                     anchor,
+                    ..
+                } if !text_fonts.is_empty() && !latin1(text) => {
+                    let set = set_text(text, text_fonts, false);
+                    let width = set.width * size;
+                    let x0 = match anchor {
+                        Anchor::Start => *x,
+                        Anchor::Middle => x - width / 2.0,
+                        Anchor::End => x - width,
+                    };
+                    for piece in &set.pieces {
+                        if let Piece::Glyph {
+                            font: k,
+                            id,
+                            x: px,
+                            y: py,
+                            ..
+                        } = piece
+                        {
+                            let g = letters
+                                .entry((*k, *id))
+                                .or_insert_with(|| tris(&text_fonts[*k].glyph(*id).outline));
+                            s.tris.add(g, x0 + px * size, y + py * size, *size);
+                        }
+                    }
+                }
+                Shape::Text {
+                    text,
+                    x,
+                    y,
+                    size,
+                    anchor,
                     italic,
                 } => s.texts.push(Text {
                     text: text.clone(),
@@ -197,11 +236,22 @@ impl ScoreMesh {
     }
 }
 
+/// Whether text is all in Windows Latin 1, which the toolkit's fonts draw.
+pub fn latin1(text: &str) -> bool {
+    text.chars()
+        .all(|c| matches!(c as u32, 0x20..=0x7E | 0xA0..=0xFF) || "€‚„…‘’“”•–—™".contains(c))
+}
+
 /// One glyph as triangles, in staff spaces from its origin.
 pub fn glyph(font: &Font, ch: char) -> Tris {
+    tris(font.glyph(ch).map(|g| g.outline.as_slice()).unwrap_or(&[]))
+}
+
+/// An outline as triangles.
+fn tris(outline: &[Cmd]) -> Tris {
     let mut b = Path::builder();
     let mut open = false;
-    for c in font.glyph(ch).map(|g| g.outline.as_slice()).unwrap_or(&[]) {
+    for c in outline {
         match *c {
             Cmd::Move(x, y) => {
                 if open {
@@ -250,6 +300,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn text_outside_latin_1_is_drawn_from_the_text_fonts() {
+        let doc = playford_io::ptf::load(
+            "ptf 1\ntitle \"Clef \u{E050}\"\npart fl \"Flute\" clefs treble\nglobal 1: | time 4/4 |\nfl 1: | C5:1 |\n",
+        )
+        .unwrap();
+        let font = Font::bravura();
+        let display =
+            playford_render::layout_pages(doc.score(), &font, &playford_render::PageSize::letter());
+        let texts = |m: &ScoreMesh| -> Vec<String> {
+            m.strips
+                .iter()
+                .flat_map(|s| &s.texts)
+                .map(|t| t.text.clone())
+                .collect()
+        };
+        let tris = |m: &ScoreMesh| {
+            m.strips
+                .iter()
+                .map(|s| s.tris.vertices.len())
+                .sum::<usize>()
+        };
+        // With no text fonts, the toolkit draws it all, as best it can.
+        let plain = ScoreMesh::build(&display, &font, &[]);
+        assert!(texts(&plain).contains(&"Clef \u{E050}".to_string()));
+        // With one, the title is triangles; Latin 1 text stays the toolkit's.
+        let bravura = TextFont::new(
+            include_bytes!("../../playford-render/assets/Bravura.otf").to_vec(),
+            0,
+        )
+        .unwrap();
+        let drawn = ScoreMesh::build(&display, &font, &[bravura]);
+        assert!(!texts(&drawn).iter().any(|t| t.starts_with("Clef")));
+        assert!(texts(&drawn).contains(&"Flute".to_string()));
+        assert!(tris(&drawn) > tris(&plain));
+        assert!(latin1("Études — “Op. 1”") && !latin1("Ω"));
+    }
+
+    #[test]
     fn every_drawn_thing_lands_in_a_strip() {
         let doc = playford_io::ptf::load(
             "ptf 1\npart fl \"Flute\" clefs treble\nglobal 1-3: | time 4/4 tempo 4=60 | | |\nfl 1-3: | C5:4 D5:4( E5:4 F5:4) | G5:1~ | G5:2 r:2 |\n",
@@ -257,7 +345,7 @@ mod tests {
         .unwrap();
         let font = Font::bravura();
         let display = playford_render::layout(doc.score(), &font);
-        let mesh = ScoreMesh::build(&display, &font);
+        let mesh = ScoreMesh::build(&display, &font, &[]);
         assert!(!mesh.strips.is_empty());
         let tris: usize = mesh.strips.iter().map(|s| s.tris.indices.len()).sum();
         assert!(tris > 100, "{tris}");
@@ -313,7 +401,7 @@ fn timing_a_thousand_bars() {
     let t = std::time::Instant::now();
     let display = playford_render::layout(doc.score(), &font);
     let laid = t.elapsed();
-    let mesh = ScoreMesh::build(&display, &font);
+    let mesh = ScoreMesh::build(&display, &font, &[]);
     let tris: usize = mesh.strips.iter().map(|s| s.tris.indices.len() / 3).sum();
     println!(
         "{n} bars: layout {laid:?}, tessellation {:?}, {} items, {tris} triangles in {} strips",

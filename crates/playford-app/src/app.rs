@@ -33,6 +33,8 @@ const REMOVED: Color32 = Color32::from_rgb(207, 34, 46);
 
 pub struct App {
     editor: Editor,
+    /// Which change of the editor's text fonts egui has been given.
+    fonts_installed: u64,
     zoom: f32,
     cmd: String,
     /// Where keys go next frame.
@@ -87,6 +89,7 @@ impl App {
         editor.set_pages(view.pages);
         App {
             editor,
+            fonts_installed: 0,
             zoom: ZOOM,
             cmd: String::new(),
             focus: Focus::Score,
@@ -1165,6 +1168,10 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.editor.refresh();
+        if self.fonts_installed != self.editor.text_fonts_changed {
+            self.fonts_installed = self.editor.text_fonts_changed;
+            install_text_fonts(&ctx, self.editor.text_fonts());
+        }
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
             if self.may_close() {
@@ -1556,6 +1563,25 @@ fn new_window(path: Option<&Path>) {
         cmd.arg(p);
     }
     let _ = cmd.spawn();
+}
+
+/// Gives egui the text fonts found for the score, after its own, so names in the
+/// panels and menus in scripts its fonts lack show too (unshaped: egui sets one
+/// character after another).
+fn install_text_fonts(ctx: &egui::Context, fonts: &[playford_render::TextFont]) {
+    let mut defs = egui::FontDefinitions::default();
+    for (i, f) in fonts.iter().enumerate() {
+        let name = format!("playford-text-{i}");
+        let (data, index) = f.shared();
+        defs.font_data.insert(
+            name.clone(),
+            std::sync::Arc::new(egui::FontData::from_blob(data, index)),
+        );
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            defs.families.entry(family).or_default().push(name.clone());
+        }
+    }
+    ctx.set_fonts(defs);
 }
 
 #[cfg(test)]
@@ -2182,6 +2208,42 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
         h.run_ok();
         h.run_ok();
         assert_eq!(said(&h), "Piano part");
+    }
+
+    #[test]
+    fn text_in_any_script_is_drawn_with_the_score() {
+        let doc = playford_io::ptf::load(
+            "ptf 1\ntitle \"موسيقى الليل — 春の海\"\ncomposer \"संगीत\"\npart q \"春の海\" clefs treble\npart p \"Скрипка\" clefs treble\nglobal 1-2: | time 4/4 | |\nq 1-2: | C5:1 | D5:1 |\np 1-2: | C5:1 | D5:1 |\n",
+        )
+        .unwrap();
+        let editor = Editor::new(doc, None, "test.ptf".into());
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(1500.0, 600.0))
+            .build_eframe(|_| App::new(editor));
+        h.run_ok();
+        h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::ALT, Key::P);
+        h.run_ok();
+        h.run_ok();
+        // Text the toolkit's fonts are not trusted with is not left to them, when
+        // the computer has a font for it.
+        let texts: Vec<String> = h
+            .state()
+            .editor
+            .mesh
+            .strips
+            .iter()
+            .flat_map(|s| &s.texts)
+            .map(|t| t.text.clone())
+            .collect();
+        if !h.state().editor.text_fonts().is_empty() {
+            assert!(texts.iter().all(|t| crate::mesh::latin1(t)), "{texts:?}");
+        }
+        if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+            let image = h.render().expect("renders");
+            image
+                .save(std::path::Path::new(&dir).join("scripts.png"))
+                .unwrap();
+        }
     }
 
     #[test]

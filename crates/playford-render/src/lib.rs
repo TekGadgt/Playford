@@ -41,7 +41,7 @@ pub use font::{Cmd, Defaults, Font, FontError, Glyph};
 pub use layout::{PAGE_GAP, PageSize, SPACE_MM, View, layout, layout_pages, layout_view};
 pub use pdf::pdf;
 pub use svg::{DEFAULT_SCALE, svg};
-pub use text::TextFont;
+pub use text::{Piece, SetText, TextFont, TextGlyph, set_text};
 
 /// The README's examples, compiled and run as doctests.
 #[doc = include_str!("../README.md")]
