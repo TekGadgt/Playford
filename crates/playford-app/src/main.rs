@@ -35,6 +35,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Playford")
             .with_inner_size([1100.0, 700.0])
+            .with_app_id(logo::APP_ID)
             .with_icon(
                 eframe::icon_data::from_png_bytes(logo::ICON_PNG).expect("the icon is a PNG"),
             ),

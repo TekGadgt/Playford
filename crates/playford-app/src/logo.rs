@@ -29,8 +29,12 @@ const FILES: [(&str, &str); 3] = [
     ),
 ];
 
-/// The app's icon, the full logo on ivory.
-pub const ICON_PNG: &[u8] = include_bytes!("../assets/logo/icon-512.png");
+/// The window's icon, the full logo on ivory (made by `assets/icons/make.py`,
+/// with the icons for each platform).
+pub const ICON_PNG: &[u8] = include_bytes!("../assets/icons/window.png");
+
+/// The app's ID, which names its icon and desktop file on Linux.
+pub const APP_ID: &str = "app.playford.Playford";
 
 /// One version of the logo in one theme: filled shapes in a unit square.
 struct Drawn {

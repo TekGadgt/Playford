@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Playford
+GenericName=Scorewriter
+Comment=Write music from the keyboard, hear it, and read it with a screen reader
+Exec=playford-app %f
+Icon=app.playford.Playford
+Terminal=false
+Categories=AudioVideo;Audio;Music;Education;
+Keywords=music;notation;score;sheet music;MusicXML;accessibility;
+MimeType=application/vnd.recordare.musicxml+xml;application/vnd.recordare.musicxml;
+StartupWMClass=app.playford.Playford

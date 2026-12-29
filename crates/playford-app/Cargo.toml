@@ -35,6 +35,10 @@ dirs = "7"
 ureq = "3"
 sha2 = "0.10"
 
+[build-dependencies]
+# The Windows program's icon; does nothing when building for other systems.
+winresource = "0.1"
+
 [dev-dependencies]
 # Drives the window in tests through its accessibility tree, and draws it to a picture.
 egui_kittest = { version = "0.38", features = ["eframe", "wgpu", "snapshot"] }
