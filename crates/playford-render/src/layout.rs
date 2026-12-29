@@ -44,9 +44,79 @@ fn spring(d: Fraction) -> f32 {
     1.4 + 1.8 * (frac(d).max(0.0) * 4.0).sqrt()
 }
 
-/// A rough width for text in the text font, for spacing and hit boxes.
+/// A width for text in the text font (a serif, as Times), for spacing and hit
+/// boxes: each character's width in ems, by its kind, a little generous so text
+/// set in a wider font still fits.
 fn text_width(text: &str, size: f32) -> f32 {
-    text.chars().count() as f32 * size * 0.5
+    text.chars()
+        .map(|c| match c {
+            'i' | 'j' | 'l' | 'I' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 0.3,
+            'f' | 't' | 'r' | '(' | ')' | '[' | ']' | '/' | ' ' | '-' => 0.36,
+            'm' | 'w' => 0.8,
+            'M' | 'W' => 0.95,
+            c if c.is_ascii_uppercase() => 0.7,
+            _ => 0.52,
+        })
+        .sum::<f32>()
+        * size
+}
+
+/// How big a chord symbol's accidentals are drawn: about the height of its
+/// capitals.
+const CSYM_SCALE: f32 = 0.5;
+
+/// A piece of a chord symbol: text, or an accidental drawn from the music font.
+#[derive(Clone, Debug, PartialEq)]
+enum Piece {
+    Text(String),
+    Glyph(char),
+}
+
+/// A chord symbol as it is drawn: "Bb7b9/Ab" is B, a flat, "7", a flat, "9/A" and
+/// a flat. A `b` is a flat after a note letter (the root, or the bass after `/`)
+/// or before a number (an altered degree); `#` is always a sharp.
+fn symbol_pieces(symbol: &str) -> Vec<Piece> {
+    let chars: Vec<char> = symbol.chars().collect();
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut k = 0;
+    while k < chars.len() {
+        let c = chars[k];
+        let after_letter =
+            k > 0 && ('A'..='G').contains(&chars[k - 1]) && (k == 1 || chars[k - 2] == '/');
+        let before_number = chars.get(k + 1).is_some_and(|n| n.is_ascii_digit());
+        let double = chars.get(k + 1) == Some(&c);
+        let glyph = match c {
+            '#' if double => Some(g::CSYM_DOUBLE_SHARP),
+            '#' => Some(g::CSYM_SHARP),
+            'b' if (after_letter || before_number) && double && after_letter => {
+                Some(g::CSYM_DOUBLE_FLAT)
+            }
+            'b' if after_letter || before_number => Some(g::CSYM_FLAT),
+            _ => None,
+        };
+        match glyph {
+            Some(ch) => {
+                if !text.is_empty() {
+                    out.push(Piece::Text(std::mem::take(&mut text)));
+                }
+                out.push(Piece::Glyph(ch));
+                k += if matches!(ch, g::CSYM_DOUBLE_SHARP | g::CSYM_DOUBLE_FLAT) {
+                    2
+                } else {
+                    1
+                };
+            }
+            None => {
+                text.push(c);
+                k += 1;
+            }
+        }
+    }
+    if !text.is_empty() {
+        out.push(Piece::Text(text));
+    }
+    out
 }
 
 /// A bar's columns (offset, x) and its end (length, x).
@@ -113,7 +183,11 @@ struct Layout<'a> {
     bar_tops: Vec<f32>,
     bar_starts: Vec<f32>,
     head_w: f32,
-    acc_w: f32,
+    /// Each bar's chord symbols: where each starts and how wide it is drawn.
+    symbols: Vec<Vec<(Fraction, f32)>>,
+    /// Where the last chord symbol placed ends, with room after it: the next may
+    /// not start before.
+    symbol_end: f32,
 }
 
 impl<'a> Layout<'a> {
@@ -134,7 +208,16 @@ impl<'a> Layout<'a> {
                 top += 4.0 + GAP_IN_PART;
             }
         }
+        let mut symbols = vec![Vec::new(); score.measure_count()];
+        for (_, h) in score.harmony_spans() {
+            if let Some(m) = score.measure_index(h.start.measure) {
+                let pieces = symbol_pieces(&h.harmony.symbol);
+                symbols[m].push((h.start.offset, pieces_width(font, &pieces)));
+            }
+        }
         Layout {
+            symbols,
+            symbol_end: f32::MIN,
             score,
             font,
             d: font.defaults,
@@ -146,7 +229,6 @@ impl<'a> Layout<'a> {
             bar_tops: Vec::new(),
             bar_starts: Vec::new(),
             head_w: font.width(g::NOTEHEAD_BLACK).max(1.0),
-            acc_w: font.width(g::SHARP).max(font.width(g::FLAT)).max(0.8),
         }
     }
 
@@ -561,8 +643,15 @@ impl<'a> Layout<'a> {
             }
         }
 
-        // Columns: every offset where something starts, on any staff.
-        let mut offsets: Vec<Fraction> = preps.iter().map(|p| p.offset).collect();
+        // Columns: every offset where something starts, on any staff, or a chord
+        // symbol does.
+        let symbols = self.symbols.get(m).cloned().unwrap_or_default();
+        let mut offsets: Vec<Fraction> = preps
+            .iter()
+            .map(|p| p.offset)
+            .chain(symbols.iter().map(|s| s.0))
+            .filter(|o| *o < len)
+            .collect();
         offsets.sort();
         offsets.dedup();
         let mut columns: Vec<(Fraction, f32)> = Vec::new();
@@ -586,6 +675,11 @@ impl<'a> Layout<'a> {
                 let gap = o - offsets[k - 1];
                 (x + spring(gap)).max(x + prev_right + 0.5 + left)
             };
+            // A chord symbol starts after the one before it ends.
+            if let Some(&(_, w)) = symbols.iter().find(|s| s.0 == o) {
+                x = x.max(self.symbol_end);
+                self.symbol_end = x + w + 0.8;
+            }
             columns.push((o, x));
             prev_right = preps
                 .iter()
@@ -708,24 +802,30 @@ impl<'a> Layout<'a> {
                 p.notes[i].accidental = Some((a, col));
             }
         }
-        let cols = placed.iter().map(|(_, c)| c + 1).max().unwrap_or(0);
         let left_heads = if p.notes.iter().any(|n| n.displaced < 0) {
             head_w
         } else {
             0.0
         };
+        let widths = self.accidental_columns(&p.notes);
         p.left = left_heads
-            + if cols > 0 {
-                0.2 + cols as f32 * (self.acc_w + 0.15)
-            } else {
+            + if widths.is_empty() {
                 0.0
+            } else {
+                0.2 + widths.iter().map(|w| w + 0.15).sum::<f32>()
             };
+        // Ledger lines reach past the heads, and must not meet a neighbour's.
+        let ledgers = p.notes.iter().any(|n| n.pos >= 6 || n.pos <= -6);
+        if ledgers {
+            let ext = self.d.leger_extension + 0.1;
+            p.left = p.left.max(left_heads + ext);
+        }
         let right_heads = if p.notes.iter().any(|n| n.displaced > 0) {
             2.0 * head_w
         } else {
             head_w
         };
-        let flag = if has_stem
+        let flag: f32 = if has_stem
             && p.stem_up
             && notation::flags(playford_core::NoteValue::new(p.base, 0)) > 0
         {
@@ -733,7 +833,27 @@ impl<'a> Layout<'a> {
         } else {
             0.0
         };
-        p.right = (right_heads + dots_room(p.dots)).max(head_w + flag);
+        let ledger = if ledgers {
+            self.d.leger_extension + 0.1
+        } else {
+            0.0
+        };
+        p.right = (right_heads + dots_room(p.dots)).max(head_w + flag.max(ledger));
+    }
+
+    /// The width of each column of an event's accidentals, nearest the heads
+    /// first: as wide as the widest accidental in it.
+    fn accidental_columns(&self, notes: &[NotePrep]) -> Vec<f32> {
+        let mut widths: Vec<f32> = Vec::new();
+        for n in notes {
+            if let Some((alter, col)) = n.accidental {
+                if widths.len() <= col {
+                    widths.resize(col + 1, 0.0);
+                }
+                widths[col] = widths[col].max(self.font.width(g::accidental(alter)));
+            }
+        }
+        widths
     }
 
     /// Stem ends for a beamed group, and its beams.
@@ -921,12 +1041,13 @@ impl<'a> Layout<'a> {
             );
             l -= 2;
         }
-        // Accidentals.
+        // Accidentals, each column right-aligned to the one nearer the heads.
+        let widths = self.accidental_columns(&p.notes);
         for n in &p.notes {
             if let Some((alter, col)) = n.accidental {
                 let ch = g::accidental(alter);
-                let ax = hx0 - 0.2 - (col + 1) as f32 * (self.acc_w + 0.15)
-                    + (self.acc_w - self.font.width(ch));
+                let right = hx0 - 0.2 - widths[..col].iter().map(|w| w + 0.15).sum::<f32>();
+                let ax = right - self.font.width(ch);
                 let y = self.y(r, n.pos);
                 self.glyph(ch, ax, y, 1.0, Owner::Note(p.id, n.id));
             }
@@ -1123,14 +1244,21 @@ impl<'a> Layout<'a> {
                 continue;
             };
             let y = (top - 2.0).min(self.bar_tops[m] - 0.8);
-            self.text(
-                symbol,
-                x,
-                y,
-                TEXT_SIZE,
-                Anchor::Start,
-                Owner::Annotation(id),
-            );
+            let owner = Owner::Annotation(id);
+            let mut x = x;
+            for piece in symbol_pieces(&symbol) {
+                match piece {
+                    Piece::Text(t) => {
+                        let w = text_width(&t, TEXT_SIZE);
+                        self.text(t, x, y, TEXT_SIZE, Anchor::Start, owner);
+                        x += w;
+                    }
+                    Piece::Glyph(ch) => {
+                        self.glyph(ch, x + 0.05, y, CSYM_SCALE, owner);
+                        x += self.font.width(ch) * CSYM_SCALE + 0.1;
+                    }
+                }
+            }
         }
     }
 
@@ -1168,6 +1296,17 @@ impl<'a> Layout<'a> {
             );
         }
     }
+}
+
+/// How wide a chord symbol's pieces are drawn.
+fn pieces_width(font: &Font, pieces: &[Piece]) -> f32 {
+    pieces
+        .iter()
+        .map(|p| match p {
+            Piece::Text(t) => text_width(t, TEXT_SIZE),
+            Piece::Glyph(ch) => font.width(*ch) * CSYM_SCALE + 0.1,
+        })
+        .sum()
 }
 
 fn dots_room(dots: u8) -> f32 {
@@ -1250,6 +1389,87 @@ mod tests {
         assert_eq!(pos(-7, Clef::Bass), [-2, 1, -3, 0, -4, -1, -5]);
         // Alto sharps: F4 C4 G4 D4 A3 E4 B3.
         assert_eq!(pos(7, Clef::Alto), [3, 0, 4, 1, -2, 2, -1]);
+    }
+
+    #[test]
+    fn chord_symbols_draw_their_accidentals_from_the_music_font() {
+        use Piece::{Glyph, Text};
+        let t = |s: &str| Text(s.into());
+        assert_eq!(symbol_pieces("Dm7"), vec![t("Dm7")]);
+        assert_eq!(
+            symbol_pieces("Bb7b9/Ab"),
+            vec![
+                t("B"),
+                Glyph(g::CSYM_FLAT),
+                t("7"),
+                Glyph(g::CSYM_FLAT),
+                t("9/A"),
+                Glyph(g::CSYM_FLAT)
+            ]
+        );
+        assert_eq!(
+            symbol_pieces("F#m7b5"),
+            vec![
+                t("F"),
+                Glyph(g::CSYM_SHARP),
+                t("m7"),
+                Glyph(g::CSYM_FLAT),
+                t("5")
+            ]
+        );
+        // A b that is a letter stays one: "sus", "dim", "add" have none, but "b"
+        // after a quality is text unless a number follows.
+        assert_eq!(
+            symbol_pieces("Cmaj7#11"),
+            vec![t("Cmaj7"), Glyph(g::CSYM_SHARP), t("11")]
+        );
+        assert_eq!(
+            symbol_pieces("Ebb"),
+            vec![t("E"), Glyph(g::CSYM_DOUBLE_FLAT)]
+        );
+    }
+
+    #[test]
+    fn chord_symbols_have_room_and_ledger_lines_do_not_meet() {
+        let font = Font::bravura();
+        let doc = playford_io::ptf::load(
+            "ptf 1\npart p \"P\" clefs treble\nglobal 1: | time 4/4 |\nharmony 1: | Ab7sus4:8 Dbmaj7#11:8 G:4 C:2 |\np 1: | A5:16 B5:16 C6:16 D6:16 E6:4 r:2 |\n",
+        )
+        .unwrap();
+        let d = layout(doc.score(), &font);
+        let mut symbols: Vec<Rect> = Vec::new();
+        for i in &d.items {
+            if let Owner::Annotation(_) = i.owner {
+                match symbols.last_mut() {
+                    Some(b) if (i.bounds.x0 - b.x1) < 0.3 && i.bounds.y1 > b.y0 => {
+                        *b = b.union(i.bounds)
+                    }
+                    _ => symbols.push(i.bounds),
+                }
+            }
+        }
+        assert_eq!(symbols.len(), 4, "{symbols:?}");
+        for w in symbols.windows(2) {
+            assert!(w[1].x0 >= w[0].x1 + 0.5, "chord symbols meet: {w:?}");
+        }
+        let mut ledgers: Vec<Rect> = d
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(i.owner, Owner::Event(_))
+                    && matches!(i.shape, Shape::Line { y0, y1, .. } if y0 == y1)
+            })
+            .map(|i| i.bounds)
+            .collect();
+        ledgers.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        assert!(ledgers.len() >= 4);
+        for (k, a) in ledgers.iter().enumerate() {
+            for b in &ledgers[k + 1..] {
+                if (a.y0 - b.y0).abs() < 0.01 && b.x0 > a.x0 + 0.5 {
+                    assert!(b.x0 > a.x1 + 0.1, "ledger lines meet: {a:?} {b:?}");
+                }
+            }
+        }
     }
 
     #[test]

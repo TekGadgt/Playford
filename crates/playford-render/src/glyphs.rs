@@ -79,6 +79,11 @@ glyphs! {
     TUPLET_7 = "tuplet7", '\u{E887}';
     TUPLET_8 = "tuplet8", '\u{E888}';
     TUPLET_9 = "tuplet9", '\u{E889}';
+    CSYM_FLAT = "csymAccidentalFlat", '\u{ED60}';
+    CSYM_NATURAL = "csymAccidentalNatural", '\u{ED61}';
+    CSYM_SHARP = "csymAccidentalSharp", '\u{ED62}';
+    CSYM_DOUBLE_SHARP = "csymAccidentalDoubleSharp", '\u{ED63}';
+    CSYM_DOUBLE_FLAT = "csymAccidentalDoubleFlat", '\u{ED64}';
     ARROW_UP = "arrowBlackUp", '\u{EB60}';
     ARROW_RIGHT = "arrowBlackRight", '\u{EB62}';
     ARROW_DOWN = "arrowBlackDown", '\u{EB64}';
