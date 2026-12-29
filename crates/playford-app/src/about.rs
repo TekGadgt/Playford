@@ -47,9 +47,10 @@ pub fn ui(ctx: &egui::Context, open: &mut bool, logo: &Logo) -> bool {
                         "Playford is free software under the MIT or Apache 2.0 \
                          license. Its music font is Bravura, © Steinberg Media \
                          Technologies; its type is Atkinson Hyperlegible, © the \
-                         Braille Institute of America, and IM Fell English, © Igino \
-                         Marini; text in other scripts may use Noto fonts. All \
-                         four are under the SIL Open Font License.",
+                         Braille Institute of America, IM Fell English, © Igino \
+                         Marini, and, in the score, Liberation Serif, © Google and \
+                         Red Hat; text in other scripts may use Noto fonts. All \
+                         are under the SIL Open Font License.",
                     )
                     .small()
                     .color(ui.visuals().weak_text_color()),

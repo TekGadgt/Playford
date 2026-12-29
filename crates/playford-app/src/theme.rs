@@ -196,6 +196,15 @@ const REGULAR: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegible-Regu
 const BOLD: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegible-Bold.ttf");
 const MONO: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegibleMono-Regular.ttf");
 const FELL: &[u8] = include_bytes!("../assets/fonts/IMFeENrm28P.ttf");
+/// The score's text, as PDFs print it: Liberation Serif has Times's widths, so
+/// names, chord symbols and tempo marks take the room on screen they take on
+/// paper, where Times sets them.
+const SERIF: &[u8] = include_bytes!("../assets/fonts/LiberationSerif-Regular.ttf");
+
+/// The family for the score's text.
+pub fn score_text() -> egui::FontFamily {
+    egui::FontFamily::Name("score".into())
+}
 
 /// The family for bold text.
 pub fn bold() -> egui::FontFamily {
@@ -218,6 +227,7 @@ pub fn fonts(text: &[playford_render::TextFont]) -> egui::FontDefinitions {
         ("atkinson-bold", BOLD),
         ("atkinson-mono", MONO),
         ("fell", FELL),
+        ("serif", SERIF),
     ] {
         defs.font_data
             .insert(name.into(), Arc::new(FontData::from_static(bytes)));
@@ -255,6 +265,8 @@ pub fn fonts(text: &[playford_render::TextFont]) -> egui::FontDefinitions {
     defs.families
         .insert(bold(), family("atkinson-bold", &fallbacks));
     defs.families.insert(heading(), family("fell", &fallbacks));
+    defs.families
+        .insert(score_text(), family("serif", &fallbacks));
     defs
 }
 
@@ -310,6 +322,18 @@ fn contrast(a: Color32, b: Color32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_score_s_text_is_set_as_the_pdf_sets_it() {
+        let defs = fonts(&[]);
+        assert_eq!(defs.families[&score_text()][0], "serif");
+        // Liberation Serif's widths are Times's, which the layout measures with.
+        let serif = playford_render::TextFont::new(SERIF.to_vec(), 0).unwrap();
+        for (text, times) in [("W", 0.944), ("i", 0.278), ("m", 0.778), ("Flute", 2.056)] {
+            let w = playford_render::set_text(text, std::slice::from_ref(&serif), false).width;
+            assert!((w - times).abs() < 0.003, "{text}: {w}, Times {times}");
+        }
+    }
 
     /// Text needs 4.5:1 (WCAG AA), and the edges of controls and of marks such as
     /// the caret 3:1 against what they sit on.

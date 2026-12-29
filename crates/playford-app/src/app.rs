@@ -1233,7 +1233,8 @@ impl App {
                     };
                     // Text sits on its baseline; the bottom of egui's text box is a
                     // little below it.
-                    let font = FontId::proportional(t.size * sp);
+                    // In the PDF's typeface, at the PDF's widths.
+                    let font = FontId::new(t.size * sp, theme::score_text());
                     let pos = at(t.x, t.y + t.size * 0.22);
                     let ink = mark(t.mark);
                     if t.italic {
