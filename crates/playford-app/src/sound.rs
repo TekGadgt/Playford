@@ -68,8 +68,9 @@ pub fn soundfont_name(p: &Path) -> String {
 
 /// The SoundFont to play with: `PLAYFORD_SOUNDFONT`, else the one chosen in the app,
 /// else the first `.sf2` or `.sf3` in the app's data folder
-/// (`~/Library/Application Support/playford` on macOS), else one shipped beside the
-/// program (in a macOS bundle, its Resources).
+/// (`~/Library/Application Support/playford` on macOS), else one shipped with the
+/// program: beside it (Windows), in a macOS bundle's Resources, or in
+/// `share/playford` beside the `bin` it is in (Linux).
 pub fn find_soundfont() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("PLAYFORD_SOUNDFONT") {
         return Some(PathBuf::from(p));
@@ -83,7 +84,8 @@ pub fn find_soundfont() -> Option<PathBuf> {
     let dirs = [
         soundfont_dir(),
         exe_dir.clone(),
-        exe_dir.map(|d| d.join("../Resources")),
+        exe_dir.as_ref().map(|d| d.join("../Resources")),
+        exe_dir.map(|d| d.join("../share/playford")),
     ];
     dirs.into_iter().flatten().find_map(|dir| {
         let mut fonts: Vec<PathBuf> = std::fs::read_dir(dir)

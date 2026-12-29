@@ -2,6 +2,9 @@
 //!
 //! `playford-app [FILE]` opens a score (PTF, or MusicXML to import), or a new one.
 
+// A release build on Windows opens no console window beside its own.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod about;
 mod ai;
 mod app;

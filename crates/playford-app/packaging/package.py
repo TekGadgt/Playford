@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Packages the Playford app for the system it runs on (M4 phase K).
+
+    python3 crates/playford-app/packaging/package.py [--target TRIPLE ...] [--out DIR]
+
+Builds the app in release, downloads MuseScore General (the default SoundFont)
+from Playford's mirror and checks it against the size and SHA-256 the app
+itself knows (`src/soundfonts.rs`), gathers the licenses (Playford's, the
+bundled fonts', the SoundFont's and every Rust crate built into the program),
+and makes:
+
+- macOS: `Playford.app`, signed ad hoc (not notarized), in a disk image. Two
+  targets (`--target aarch64-apple-darwin --target x86_64-apple-darwin`) are
+  joined into one universal program.
+- Windows: a zip of a `Playford` folder: `Playford.exe`, the SoundFont beside
+  it, and the licenses.
+- Linux: a tarball laid out as a prefix (`bin`, `share/applications`,
+  `share/icons`, `share/playford` with the SoundFont and licenses), with an
+  `install.sh` that copies it into `~/.local` or any prefix.
+
+Only the standard library is used, so it runs wherever Python 3.9+ does. The
+SoundFont is kept in `target/packaging` and downloaded once.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+APP = Path(__file__).resolve().parent.parent
+ROOT = APP.parent.parent
+ID = "app.playford.Playford"
+SOUNDFONT = "MuseScore_General"
+
+
+def run(*cmd, **kw):
+    print("+", " ".join(str(c) for c in cmd), flush=True)
+    return subprocess.run([str(c) for c in cmd], check=True, **kw)
+
+
+def system():
+    return {"Darwin": "macos", "Windows": "windows", "Linux": "linux"}[platform.system()]
+
+
+def arch(target):
+    if target:
+        return target.split("-")[0]
+    m = platform.machine().lower()
+    return {"amd64": "x86_64", "arm64": "aarch64"}.get(m, m)
+
+
+def version():
+    meta = json.loads(
+        run("cargo", "metadata", "--format-version", "1", "--no-deps",
+            cwd=ROOT, capture_output=True).stdout)
+    return next(p["version"] for p in meta["packages"] if p["name"] == "playford-app")
+
+
+def build(targets):
+    """Builds the app; returns the program for each target."""
+    out = []
+    for t in targets or [None]:
+        cmd = ["cargo", "build", "--release", "--locked", "-p", "playford-app"]
+        if t:
+            cmd += ["--target", t]
+        run(*cmd, cwd=ROOT)
+        exe = "playford-app.exe" if system() == "windows" else "playford-app"
+        out.append(ROOT / "target" / (t or "") / "release" / exe)
+    return out
+
+
+def soundfont():
+    """MuseScore General, downloaded once and checked as the app checks it."""
+    src = (APP / "src" / "soundfonts.rs").read_text(encoding="utf-8")
+    entry = src[src.index(f'file: "{SOUNDFONT}.sf3"'):]
+    url = re.search(r'url: mirror!\("([^"]+)"\)', entry).group(1)
+    url = "https://sounds.playford.app/" + url
+    sha = re.search(r'sha256: "([0-9a-f]{64})"', entry).group(1)
+    size = int(re.search(r"bytes: ([0-9_]+)", entry).group(1).replace("_", ""))
+    cache = ROOT / "target" / "packaging"
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / f"{SOUNDFONT}.sf3"
+
+    def good():
+        if not path.is_file() or path.stat().st_size != size:
+            return False
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        return h.hexdigest() == sha
+
+    if not good():
+        print(f"downloading {url}", flush=True)
+        part = path.with_suffix(".part")
+        req = urllib.request.Request(url, headers={"User-Agent": "playford-packaging"})
+        with urllib.request.urlopen(req) as r, open(part, "wb") as f:
+            shutil.copyfileobj(r, f, 1 << 20)
+        part.replace(path)
+        if not good():
+            path.unlink()
+            sys.exit(f"{url} is not the SoundFont the app expects (size or SHA-256)")
+    return path
+
+
+def third_party(target):
+    """Every crate built into the program (not build tools), with its license
+    text where the crate ships one."""
+    cmd = ["cargo", "metadata", "--format-version", "1", "--locked",
+           "--filter-platform", target or host()]
+    meta = json.loads(run(*cmd, cwd=ROOT, capture_output=True).stdout)
+    packages = {p["id"]: p for p in meta["packages"]}
+    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+    root = next(p["id"] for p in meta["packages"] if p["name"] == "playford-app")
+    seen, todo = set(), [root]
+    while todo:
+        pid = todo.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        for d in nodes[pid]["deps"]:
+            if any(k["kind"] is None for k in d["dep_kinds"]):
+                todo.append(d["pkg"])
+    ours = {p["id"] for p in meta["packages"] if p["source"] is None}
+    named = re.compile(r"(?i)(licen[sc]e|copying|notice|ofl|ufl)")
+    text = [
+        "Rust crates built into Playford, with their licenses. Each license text",
+        "is given in full the first time it appears; a crate that ships none is",
+        "under the standard texts at the end, for the licenses it names.",
+        "",
+    ]
+    shown = {}
+    for pid in sorted(seen - ours, key=lambda i: (packages[i]["name"], packages[i]["version"])):
+        p = packages[pid]
+        who = f"{p['name']} {p['version']}"
+        text.append("-" * 78)
+        text.append(f"{who}: {p['license'] or 'see below'}")
+        if p.get("repository"):
+            text.append(p["repository"])
+        folder = Path(p["manifest_path"]).parent
+        # At the top, or a folder down (a crate's fonts, say).
+        files = [f for f in folder.iterdir() if f.is_file() and named.match(f.name)]
+        for sub in (d for d in folder.iterdir() if d.is_dir() and d.name not in ("src", "tests", "benches", "examples", "target")):
+            files += [f for f in sub.iterdir() if f.is_file() and f.suffix in ("", ".txt", ".md")
+                      and (named.search(f.name) or (sub.name == "fonts" and f.suffix == ".txt"))]
+        if p.get("license_file"):
+            lf = folder / p["license_file"]
+            if lf.is_file() and lf not in files:
+                files.append(lf)
+        for f in sorted(set(files)):
+            body = f.read_text(encoding="utf-8", errors="replace").strip()
+            key = re.sub(r"\s+", " ", body)
+            text.append(f"--- {f.relative_to(folder)}")
+            if key in shown:
+                text.append(f"(the same text as {shown[key]})")
+            else:
+                shown[key] = f"{who}'s {f.relative_to(folder)}"
+                text.append(body)
+        text.append("")
+    mit = (ROOT / "LICENSE-MIT").read_text(encoding="utf-8")
+    mit = mit[mit.index("Permission is hereby granted"):]
+    text += [
+        "=" * 78,
+        "The standard texts",
+        "=" * 78,
+        "",
+        "--- MIT License",
+        "",
+        "Copyright (c) the crate's authors",
+        "",
+        mit.strip(),
+        "",
+        "--- Apache License 2.0",
+        "",
+        (ROOT / "LICENSE-APACHE").read_text(encoding="utf-8").strip(),
+        "",
+    ]
+    return "\n".join(text) + "\n"
+
+
+def host():
+    out = run("rustc", "-vV", capture_output=True, text=True).stdout
+    return re.search(r"host: (\S+)", out).group(1)
+
+
+def licenses(dest, sf, target):
+    """Playford's licenses, the fonts', the SoundFont's and the crates'."""
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in ["LICENSE-MIT", "LICENSE-APACHE"]:
+        shutil.copy(ROOT / name, dest / f"Playford-{name}.txt")
+    shutil.copy(ROOT / "crates/playford-render/assets/OFL.txt", dest / "Bravura-OFL.txt")
+    for f in (APP / "licenses").iterdir():
+        # The SoundFont's license goes beside it; those not shipped come with
+        # their SoundFonts when the app downloads them.
+        if f.name.startswith(("GeneralUser", "MuseScore")):
+            continue
+        name = f.name if f.suffix == ".txt" else f.stem + ".txt"
+        shutil.copy(f, dest / name)
+    shutil.copy(APP / "licenses" / f"{SOUNDFONT}.md", dest.parent / f"{sf.name}.license.txt")
+    (dest / "Third-party-Rust-crates.txt").write_text(third_party(target), encoding="utf-8")
+
+
+def macos(programs, sf, out, ver, targets):
+    app = out / "Playford.app"
+    if app.exists():
+        shutil.rmtree(app)
+    (app / "Contents/MacOS").mkdir(parents=True)
+    res = app / "Contents/Resources"
+    res.mkdir()
+    exe = app / "Contents/MacOS/playford-app"
+    if len(programs) > 1:
+        run("lipo", "-create", "-output", exe, *programs)
+    else:
+        shutil.copy(programs[0], exe)
+    shutil.copy(APP / "assets/icons/macos/Playford.icns", res / "Playford.icns")
+    shutil.copy(sf, res / sf.name)
+    licenses(res / "licenses", res / sf.name, targets[0] if targets else None)
+    (app / "Contents/Info.plist").write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Playford</string>
+  <key>CFBundleDisplayName</key><string>Playford</string>
+  <key>CFBundleIdentifier</key><string>{ID}</string>
+  <key>CFBundleExecutable</key><string>playford-app</string>
+  <key>CFBundleIconFile</key><string>Playford</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>{ver}</string>
+  <key>CFBundleShortVersionString</key><string>{ver}</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSHumanReadableCopyright</key><string>Playford: MIT OR Apache-2.0</string>
+</dict>
+</plist>
+""", encoding="utf-8")
+    # Signed ad hoc, as Apple silicon runs nothing unsigned; not notarized, so
+    # the first open is from the Finder's Open menu (see the README).
+    run("codesign", "--force", "--deep", "--sign", "-", app)
+    name = f"Playford-{ver}-macos-{'universal' if len(programs) > 1 else arch(targets[0] if targets else None)}.dmg"
+    stage = out / "dmg"
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir()
+    shutil.copytree(app, stage / "Playford.app", symlinks=True)
+    os.symlink("/Applications", stage / "Applications")
+    dmg = out / name
+    dmg.unlink(missing_ok=True)
+    run("hdiutil", "create", "-volname", "Playford", "-srcfolder", stage,
+        "-ov", "-format", "UDZO", dmg)
+    shutil.rmtree(stage)
+    return dmg
+
+
+def windows(programs, sf, out, ver, targets):
+    folder = out / "Playford"
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    shutil.copy(programs[0], folder / "Playford.exe")
+    shutil.copy(sf, folder / sf.name)
+    licenses(folder / "licenses", folder / sf.name, targets[0] if targets else None)
+    z = out / f"Playford-{ver}-windows-{arch(targets[0] if targets else None)}.zip"
+    with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as f:
+        for p in sorted(folder.rglob("*")):
+            f.write(p, p.relative_to(out))
+    return z
+
+
+INSTALL = """#!/bin/sh
+# Installs Playford into a prefix: ~/.local unless one is given.
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+prefix=${1:-$HOME/.local}
+mkdir -p "$prefix"
+cp -R "$here/bin" "$here/share" "$prefix/"
+command -v update-desktop-database >/dev/null && update-desktop-database "$prefix/share/applications" || true
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q "$prefix/share/icons/hicolor" || true
+echo "Playford is installed in $prefix: run playford-app, or open it from your applications."
+"""
+
+
+def linux(programs, sf, out, ver, targets):
+    name = f"playford-{ver}-linux-{arch(targets[0] if targets else None)}"
+    folder = out / name
+    if folder.exists():
+        shutil.rmtree(folder)
+    (folder / "bin").mkdir(parents=True)
+    shutil.copy(programs[0], folder / "bin/playford-app")
+    os.chmod(folder / "bin/playford-app", 0o755)
+    share = folder / "share"
+    (share / "applications").mkdir(parents=True)
+    shutil.copy(APP / f"assets/icons/linux/{ID}.desktop", share / "applications")
+    shutil.copytree(APP / "assets/icons/linux/hicolor", share / "icons/hicolor")
+    data = share / "playford"
+    data.mkdir()
+    shutil.copy(sf, data / sf.name)
+    licenses(data / "licenses", data / sf.name, targets[0] if targets else None)
+    (folder / "install.sh").write_text(INSTALL, encoding="utf-8")
+    os.chmod(folder / "install.sh", 0o755)
+    t = out / f"{name}.tar.gz"
+    with tarfile.open(t, "w:gz") as f:
+        f.add(folder, arcname=name)
+    return t
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    a.add_argument("--target", action="append", default=[],
+                   help="a Rust target to build for (twice on macOS for a universal app)")
+    a.add_argument("--out", default=str(ROOT / "target/dist"), help="where the package goes")
+    args = a.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    if len(args.target) > 1 and system() != "macos":
+        sys.exit("more than one target only makes a universal macOS app")
+    programs = build(args.target)
+    sf = soundfont()
+    ver = version()
+    made = {"macos": macos, "windows": windows, "linux": linux}[system()](
+        programs, sf, out, ver, args.target)
+    print(f"made {made}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,57 @@
+# Builds the app's packages for macOS, Windows and Linux (DESIGN M4 phase K),
+# with crates/playford-app/packaging/package.py, and keeps them as the run's
+# artifacts. Run it from the Actions tab, or push a tag such as v0.2.0. Nothing
+# is published or released: download the artifacts from the run.
+name: Package
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # One universal app, for Apple silicon and Intel Macs.
+          - os: macos-14
+            targets: --target aarch64-apple-darwin --target x86_64-apple-darwin
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            pattern: "*.dmg"
+          - os: windows-latest
+            targets: ""
+            rust-targets: ""
+            pattern: "*.zip"
+          # An older Ubuntu, so the program runs on systems with an older glibc.
+          - os: ubuntu-22.04
+            targets: ""
+            rust-targets: ""
+            pattern: "*.tar.gz"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries (ALSA for sound and MIDI, D-Bus for the key store)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev pkg-config
+      - name: NASM (for aws-lc-sys)
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Package
+        run: python crates/playford-app/packaging/package.py ${{ matrix.targets }} --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playford-${{ runner.os }}
+          path: dist/${{ matrix.pattern }}
+          if-no-files-found: error
