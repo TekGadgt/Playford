@@ -85,6 +85,7 @@ impl App {
         let (keys_tx, keys_rx) = std::sync::mpsc::channel();
         let view = crate::files::view();
         editor.set_pages(view.pages);
+        editor.set_paper(view.paper.size());
         App {
             editor,
             zoom: ZOOM,
@@ -209,6 +210,14 @@ impl App {
         crate::files::remember_view(&self.view);
     }
 
+    /// Chooses the paper for pages and PDFs, remembered between runs.
+    fn set_paper(&mut self, paper: crate::files::Paper) {
+        self.view.paper = paper;
+        self.editor.set_paper(paper.size());
+        crate::files::remember_view(&self.view);
+        self.editor.say(format!("{} paper", paper.name()));
+    }
+
     /// Shows or hides a panel, or (Score Only) all of them, and says what changed.
     /// A panel that goes takes the keyboard back to the score.
     fn toggle_panel(&mut self, action: Action, ctx: &egui::Context) {
@@ -238,11 +247,18 @@ impl App {
                     ai: false,
                     bottom: false,
                     pages: self.view.pages,
+                    paper: self.view.paper,
                 };
                 self.view = match self.hidden.take() {
-                    Some(v) => v,
+                    // The panels come back; how the score is shown stays.
+                    Some(v) => View {
+                        pages: self.view.pages,
+                        paper: self.view.paper,
+                        ..v
+                    },
                     None if self.view == none => View {
                         pages: self.view.pages,
+                        paper: self.view.paper,
                         ..View::default()
                     },
                     None => {
@@ -805,6 +821,15 @@ impl App {
                     for (view, name) in views {
                         if ui.radio(self.editor.part == view, name).clicked() {
                             self.editor.set_part_view(view);
+                            ui.close();
+                        }
+                    }
+                });
+                // The paper for pages and PDFs.
+                ui.menu_button("Paper", |ui| {
+                    for paper in crate::files::Paper::ALL {
+                        if ui.radio(self.view.paper == paper, paper.name()).clicked() {
+                            self.set_paper(paper);
                             ui.close();
                         }
                     }
@@ -2187,6 +2212,24 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
                 .save(std::path::Path::new(&dir).join("pages.png"))
                 .unwrap();
         }
+        // Letter to start with; View → Paper → A4 makes the page narrower and taller.
+        let page = |h: &Harness<'_, App>| h.state().editor.display.pages[0];
+        let letter = page(&h);
+        let size = playford_render::PageSize::letter();
+        assert!((letter.x1 - letter.x0 - size.width).abs() < 0.01);
+        h.get_by_label("View").click();
+        h.run_ok();
+        h.get_by_label("Paper").click();
+        h.run_ok();
+        h.get_by_label("A4").click();
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "A4 paper");
+        assert_eq!(h.state().view.paper, crate::files::Paper::A4);
+        let a4 = page(&h);
+        let size = playford_render::PageSize::a4();
+        assert!((a4.x1 - a4.x0 - size.width).abs() < 0.01);
+        assert!((a4.y1 - a4.y0 - size.height).abs() < 0.01);
         // The caret is where it was, and moves on, in either view.
         h.key_press(Key::ArrowRight);
         h.run_ok();

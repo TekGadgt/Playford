@@ -97,8 +97,13 @@ pub fn save(doc: &Document, path: &Path) -> Result<(), Failure> {
 
 /// Writes the score as MusicXML, MIDI, SVG or PDF, by the path's extension. SVG
 /// follows the view (the full score or a part, on pages or as one long line); PDF
-/// is always on pages, Letter if the view has none.
-pub fn export(doc: &Document, path: &Path, view: playford_render::View) -> Result<(), Failure> {
+/// is always on pages, on `paper` when the view has none.
+pub fn export(
+    doc: &Document,
+    path: &Path,
+    view: playford_render::View,
+    paper: playford_render::PageSize,
+) -> Result<(), Failure> {
     let name = path.display().to_string();
     let bytes = match Kind::of(path) {
         Some(Kind::Musicxml) => playford_session::musicxml(doc.score(), &name)?.into_bytes(),
@@ -111,7 +116,7 @@ pub fn export(doc: &Document, path: &Path, view: playford_render::View) -> Resul
         Some(Kind::Pdf) => {
             let font = playford_render::Font::bravura();
             let view = playford_render::View {
-                page: Some(view.page.unwrap_or_else(playford_render::PageSize::letter)),
+                page: Some(view.page.unwrap_or(paper)),
                 ..view
             };
             let display = playford_render::layout_view(doc.score(), &font, &view);
@@ -199,6 +204,37 @@ pub struct View {
     pub bottom: bool,
     /// The score on pages, rather than as one long line.
     pub pages: bool,
+    /// The paper for pages and PDFs.
+    pub paper: Paper,
+}
+
+/// The paper sizes the app offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Paper {
+    /// US Letter, the default.
+    #[default]
+    Letter,
+    /// ISO A4.
+    A4,
+}
+
+impl Paper {
+    pub const ALL: [Paper; 2] = [Paper::Letter, Paper::A4];
+
+    pub fn size(self) -> playford_render::PageSize {
+        match self {
+            Paper::Letter => playford_render::PageSize::letter(),
+            Paper::A4 => playford_render::PageSize::a4(),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Paper::Letter => "Letter",
+            Paper::A4 => "A4",
+        }
+    }
 }
 
 impl Default for View {
@@ -208,6 +244,7 @@ impl Default for View {
             ai: false,
             bottom: true,
             pages: false,
+            paper: Paper::Letter,
         }
     }
 }
@@ -299,11 +336,15 @@ mod tests {
                 &doc,
                 &dir.path().join(format!("a.{ext}")),
                 playford_render::View::default(),
+                playford_render::PageSize::a4(),
             )
             .unwrap();
         }
         let pdf = fs::read(dir.path().join("a.pdf")).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
+        // On the paper chosen, though the view is one long line.
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/MediaBox [0 0 595.276 841.89]"));
         assert!(open(&dir.path().join("a.pdf")).is_err());
         let back = open(&dir.path().join("a.musicxml")).unwrap();
         assert!(back.imported);
@@ -313,7 +354,8 @@ mod tests {
             export(
                 &doc,
                 &dir.path().join("a.txt"),
-                playford_render::View::default()
+                playford_render::View::default(),
+                playford_render::PageSize::letter(),
             )
             .is_err()
         );

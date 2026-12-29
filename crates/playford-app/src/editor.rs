@@ -81,8 +81,10 @@ pub struct Editor {
     pub removed: Vec<Rect>,
     /// Bar number to its left and right edges.
     bars: BTreeMap<i64, Rect>,
-    /// The paper the score is laid out on, or none for one long line.
-    pages: Option<playford_render::PageSize>,
+    /// Whether the score is laid out on pages, rather than as one long line.
+    pages: bool,
+    /// The paper the pages are, and PDFs are written on.
+    paper: playford_render::PageSize,
     /// The part shown on its own, or none for the full score.
     pub part: Option<PartId>,
     /// The other end of the selection, when there is one.
@@ -129,7 +131,8 @@ impl Editor {
             offer: None,
             removed: Vec::new(),
             bars: BTreeMap::new(),
-            pages: None,
+            pages: false,
+            paper: playford_render::PageSize::letter(),
             part: None,
             anchor: None,
             said: String::new(),
@@ -808,7 +811,7 @@ impl Editor {
     /// What is laid out: the full score or a part, as a line or on pages.
     pub fn view(&self) -> playford_render::View {
         playford_render::View {
-            page: self.pages,
+            page: self.pages.then_some(self.paper),
             part: self.part,
         }
     }
@@ -866,9 +869,17 @@ impl Editor {
 
     /// Lays the score out on pages, or (`false`) as one long line.
     pub fn set_pages(&mut self, on: bool) {
-        let pages = on.then(playford_render::PageSize::letter);
-        if pages != self.pages {
-            self.pages = pages;
+        if on != self.pages {
+            self.pages = on;
+            self.laid_out = None;
+            self.follow = true;
+        }
+    }
+
+    /// The paper for pages and PDFs.
+    pub fn set_paper(&mut self, paper: playford_render::PageSize) {
+        if paper != self.paper {
+            self.paper = paper;
             self.laid_out = None;
             self.follow = true;
         }
@@ -1055,7 +1066,7 @@ impl Editor {
     }
 
     pub fn export(&mut self, path: &Path) -> Result<(), Failure> {
-        files::export(self.work.doc(), path, self.view())?;
+        files::export(self.work.doc(), path, self.view(), self.paper)?;
         self.answer(Ok(format!("wrote {}", path.display())));
         Ok(())
     }
