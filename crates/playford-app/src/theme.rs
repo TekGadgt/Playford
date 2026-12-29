@@ -279,6 +279,9 @@ pub fn text_sizes(style: &mut egui::Style) {
         (TextStyle::Heading, FontId::new(18.0, bold())),
     ]
     .into();
+    // No fading at the edges of what scrolls: the brand has no gradients, and
+    // the score's paper should end where it ends.
+    style.spacing.scroll.fade.strength = 0.0;
 }
 
 /// The WCAG contrast ratio of two colours, from 1 to 21.

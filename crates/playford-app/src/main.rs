@@ -38,6 +38,10 @@ fn main() -> eframe::Result {
             .with_icon(
                 eframe::icon_data::from_png_bytes(logo::ICON_PNG).expect("the icon is a PNG"),
             ),
+        // Anti-aliased edges for the score, which is drawn as triangles: without
+        // it a line thinner than a pixel (a stem when zoomed out to a page)
+        // comes and goes with where it falls.
+        multisampling: 4,
         ..Default::default()
     };
     eframe::run_native(
