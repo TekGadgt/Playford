@@ -14,7 +14,7 @@ use std::fmt::Write;
 use crate::display::{Anchor, Display, Rect, Shape};
 use crate::font::{Cmd, Font};
 use crate::layout::SPACE_MM;
-use crate::text::{TextFont, TextGlyph};
+use crate::text::{Piece, SetText, TextFont, set_text};
 
 /// Points (1/72 inch) to the staff space.
 const PT: f32 = SPACE_MM / 25.4 * 72.0;
@@ -36,15 +36,31 @@ pub fn pdf(display: &Display, font: &Font, title: &str, text_fonts: &[TextFont])
             glyphs.entry(ch).or_insert(n);
         }
     }
-    // Each character of text Times cannot show, from the first text font that has
-    // it, numbered: number n is code n % 256 in Type 3 font n / 256.
-    let mut letters: BTreeMap<char, (usize, TextGlyph)> = BTreeMap::new();
-    for ch in TextFont::needed(display) {
-        if let Some(g) = text_fonts.iter().find_map(|f| f.glyph(ch)) {
+    // Each text set, in Times where it can be.
+    let sets: Vec<Option<SetText>> = display
+        .items
+        .iter()
+        .map(|i| match &i.shape {
+            Shape::Text { text, .. } => Some(set_text(text, text_fonts, true)),
+            _ => None,
+        })
+        .collect();
+    // Each glyph of the text fonts used, by font and ID, with the text it stands
+    // for, numbered: number n is code n % 256 in Type 3 font n / 256.
+    let mut letters: BTreeMap<(usize, u16), (usize, String)> = BTreeMap::new();
+    for piece in sets.iter().flatten().flat_map(|s| &s.pieces) {
+        if let Piece::Glyph { font, id, text, .. } = piece {
             let n = letters.len();
-            letters.insert(ch, (n, g));
+            let e = letters.entry((*font, *id)).or_insert((n, String::new()));
+            if e.1.is_empty() {
+                e.1.clone_from(text);
+            }
         }
     }
+    // Numbered in the order first met, so the Type 3 fonts fill in that order.
+    let mut by_number: Vec<((usize, u16), &str)> =
+        letters.iter().map(|(k, (_, t))| (*k, t.as_str())).collect();
+    by_number.sort_by_key(|(k, _)| letters[k].0);
 
     let mut w = Writer::default();
     // Objects: 1 catalog, 2 page tree, 3 font, 4 info, then a form per glyph, then
@@ -92,10 +108,9 @@ pub fn pdf(display: &Display, font: &Font, title: &str, text_fonts: &[TextFont])
             .map_or(String::from("f\n"), |g| outline(&g.outline));
         form(&mut w, forms[*n], [b.x0, b.y0, b.x1, b.y1], 1.0, &path);
     }
-    let by_number: Vec<(char, &TextGlyph)> = letters.iter().map(|(c, (_, g))| (*c, g)).collect();
     for (k, (font_id, map_id, procs)) in type3.iter().enumerate() {
         let chunk = &by_number[k * 256..(k * 256 + 256).min(by_number.len())];
-        type3_font(&mut w, (*font_id, *map_id, procs), chunk);
+        type3_font(&mut w, (*font_id, *map_id, procs), chunk, text_fonts);
     }
     let resources = {
         let xs: Vec<String> = glyphs
@@ -128,7 +143,7 @@ pub fn pdf(display: &Display, font: &Font, title: &str, text_fonts: &[TextFont])
         );
         c.push_str("0 g 0 G 0 J\n");
         let last = k + 1 == pages.len();
-        for item in &display.items {
+        for (n, item) in display.items.iter().enumerate() {
             let (cx, cy) = (
                 (item.bounds.x0 + item.bounds.x1) / 2.0,
                 (item.bounds.y0 + item.bounds.y1) / 2.0,
@@ -139,7 +154,7 @@ pub fn pdf(display: &Display, font: &Font, title: &str, text_fonts: &[TextFont])
             if !here && !(last && !pages.iter().any(|p| p.contains(cx, cy))) {
                 continue;
             }
-            draw(&mut c, &item.shape, &glyphs, &letters);
+            draw(&mut c, &item.shape, &glyphs, sets[n].as_ref(), &letters);
         }
         w.stream(cid, "", c.as_bytes());
         w.object(
@@ -200,13 +215,15 @@ fn outline(cmds: &[Cmd]) -> String {
 fn type3_font(
     w: &mut Writer,
     (font, map, procs): (usize, usize, &[usize]),
-    chunk: &[(char, &TextGlyph)],
+    chunk: &[((usize, u16), &str)],
+    fonts: &[TextFont],
 ) {
     let mut bbox = [0.0f32; 4];
     let mut names = String::new();
     let mut widths = String::new();
     let mut cmap = String::new();
-    for (code, ((ch, g), proc_id)) in chunk.iter().zip(procs).enumerate() {
+    for (code, (((font, id), text), proc_id)) in chunk.iter().zip(procs).enumerate() {
+        let g = fonts[*font].glyph(*id);
         let up: Vec<Cmd> = g
             .outline
             .iter()
@@ -233,10 +250,10 @@ fn type3_font(
         w.stream(*proc_id, "", body.as_bytes());
         let _ = write!(names, " /g{code} {proc_id} 0 R");
         let _ = write!(widths, " {}", num(wx));
-        let mut utf16 = String::new();
-        for u in ch.encode_utf16(&mut [0; 2]) {
-            let _ = write!(utf16, "{u:04X}");
-        }
+        // A glyph that is the rest of a cluster (its text went with the first) maps
+        // to a zero-width space, so it is copied as nothing.
+        let text = if text.is_empty() { "\u{200B}" } else { text };
+        let utf16: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
         let _ = writeln!(cmap, "<{code:02X}> <{utf16}>");
     }
     let differences: String = (0..chunk.len()).map(|c| format!(" /g{c}")).collect();
@@ -285,18 +302,12 @@ fn form(w: &mut Writer, id: usize, [x0, y0, x1, y1]: [f32; 4], pad: f32, path: &
     );
 }
 
-/// A stretch of text set in one font: Times, or Type 3 font `k` (each code with
-/// its advance, in ems).
-enum Run {
-    Times(Vec<u8>),
-    Letters(usize, Vec<(u8, f32)>),
-}
-
 fn draw(
     c: &mut String,
     shape: &Shape,
     glyphs: &BTreeMap<char, usize>,
-    letters: &BTreeMap<char, (usize, TextGlyph)>,
+    set: Option<&SetText>,
+    letters: &BTreeMap<(usize, u16), (usize, String)>,
 ) {
     let _ = match shape {
         Shape::Glyph { ch, x, y, scale } => writeln!(
@@ -370,49 +381,26 @@ fn draw(
             )
         }
         Shape::Text {
-            text,
-            x,
-            y,
-            size,
-            anchor,
-            ..
+            x, y, size, anchor, ..
         } => {
-            let mut runs: Vec<Run> = Vec::new();
-            for ch in text.chars() {
-                match (win_ansi_byte(ch), letters.get(&ch)) {
-                    (None, Some((n, g))) => {
-                        let (k, code) = (n / 256, (n % 256) as u8);
-                        match runs.last_mut() {
-                            Some(Run::Letters(rk, ls)) if *rk == k => ls.push((code, g.advance)),
-                            _ => runs.push(Run::Letters(k, vec![(code, g.advance)])),
-                        }
-                    }
-                    (b, _) => {
-                        let b = b.unwrap_or(b'?');
-                        match runs.last_mut() {
-                            Some(Run::Times(bs)) => bs.push(b),
-                            _ => runs.push(Run::Times(vec![b])),
-                        }
-                    }
-                }
-            }
-            let ems = |r: &Run| match r {
-                Run::Times(bs) => times_width(bs),
-                Run::Letters(_, ls) => ls.iter().map(|l| l.1).sum(),
-            };
-            let width = runs.iter().map(ems).sum::<f32>() * size;
-            let mut x = match anchor {
+            let Some(set) = set else { return };
+            let width = set.width * size;
+            let x0 = match anchor {
                 Anchor::Start => *x,
                 Anchor::Middle => x - width / 2.0,
                 Anchor::End => x - width,
             };
-            for r in &runs {
-                let (font, string) = match r {
-                    Run::Times(bytes) => ("F1".to_string(), byte_string(bytes)),
-                    Run::Letters(k, ls) => {
-                        let hex: String =
-                            ls.iter().map(|(code, _)| format!("{code:02X}")).collect();
-                        (format!("L{k}"), format!("<{hex}>"))
+            for piece in &set.pieces {
+                let (font, string, px, py) = match piece {
+                    Piece::Times { bytes, x } => ("F1".to_string(), byte_string(bytes), *x, 0.0),
+                    Piece::Glyph { font, id, x, y, .. } => {
+                        let n = letters[&(*font, *id)].0;
+                        (
+                            format!("L{}", n / 256),
+                            format!("<{:02X}>", n % 256),
+                            *x,
+                            *y,
+                        )
                     }
                 };
                 // Text is set upright again in the page's flipped space.
@@ -420,10 +408,9 @@ fn draw(
                     c,
                     "BT /{font} {} Tf 1 0 0 -1 {} {} Tm {string} Tj ET",
                     num(*size),
-                    num(x),
-                    num(*y),
+                    num(x0 + px * size),
+                    num(y + py * size),
                 );
-                x += ems(r) * size;
             }
             Ok(())
         }
@@ -485,7 +472,7 @@ pub(crate) fn win_ansi_byte(ch: char) -> Option<u8> {
 
 /// How wide text is in Times-Roman, in ems: the font's own widths for ASCII,
 /// and an average for the rest.
-fn times_width(bytes: &[u8]) -> f32 {
+pub(crate) fn times_width(bytes: &[u8]) -> f32 {
     // Times-Roman's advance widths, in thousandths of an em, for 32 to 126.
     const ASCII: [u16; 95] = [
         250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278, 500, 500,
@@ -690,7 +677,7 @@ mod tests {
         // a ? for the snowman.
         assert!(s.contains("(Clefs ) Tj"));
         assert!(s.contains("/L0 4 Tf"), "{s}");
-        assert!(s.contains("<0001> Tj"));
+        assert!(s.contains("<00> Tj") && s.contains("<01> Tj"));
         assert!(s.contains("( ?) Tj"));
     }
 

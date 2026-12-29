@@ -26,8 +26,10 @@ system-fonts = ["dep:fontdb"]
 [dependencies]
 fontdb = { version = "0.24", optional = true }
 playford-core.workspace = true
+rustybuzz = "0.20.1"
 serde_json.workspace = true
 ttf-parser = "0.25"
+unicode-bidi = "0.3.18"
 
 [dev-dependencies]
 playford-io.workspace = true
