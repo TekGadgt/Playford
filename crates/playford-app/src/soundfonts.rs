@@ -39,10 +39,7 @@ pub struct Known {
 /// found (<https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/>).
 macro_rules! mirror {
     ($file:literal) => {
-        concat!(
-            "https://sounds.playford.app/",
-            $file
-        )
+        concat!("https://sounds.playford.app/", $file)
     };
 }
 

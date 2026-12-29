@@ -49,11 +49,16 @@ pub struct App {
     inputs: Option<(std::time::Instant, Vec<String>)>,
     /// A known SoundFont being downloaded.
     download: Option<Download>,
+    /// Whether the sidebar is shown.
+    tools: bool,
+    /// The sidebar's tools as of the last frame, to know when it has the keyboard.
+    tool_ids: Vec<egui::Id>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Score,
+    Sidebar,
     CommandLine,
     Unchanged,
 }
@@ -77,7 +82,36 @@ impl App {
             held: Default::default(),
             inputs: None,
             download: None,
+            tools: true,
+            tool_ids: Vec::new(),
         }
+    }
+
+    /// The pane that has the keyboard: the score when nothing else has.
+    fn pane(&self, ctx: &egui::Context) -> Focus {
+        match ctx.memory(|m| m.focused()) {
+            Some(id) if id == command_line_id() => Focus::CommandLine,
+            Some(id) if self.tool_ids.contains(&id) => Focus::Sidebar,
+            _ => Focus::Score,
+        }
+    }
+
+    /// Gives the keyboard to the next pane, or the one before: the score, the
+    /// sidebar (when shown) and the command line, round.
+    fn next_pane(&mut self, ctx: &egui::Context, forward: bool) {
+        let mut panes = vec![Focus::Score];
+        if self.tools {
+            panes.push(Focus::Sidebar);
+        }
+        panes.push(Focus::CommandLine);
+        let now = self.pane(ctx);
+        let i = panes.iter().position(|p| *p == now).unwrap_or(0);
+        let n = panes.len();
+        self.focus = panes[if forward {
+            (i + 1) % n
+        } else {
+            (i + n - 1) % n
+        }];
     }
 
     fn handle(&mut self, ask: Ask, ctx: &egui::Context) {
@@ -119,6 +153,7 @@ impl App {
                 self.focus = Focus::Score;
             }
             Ask::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Ask::Pane(forward) => self.next_pane(ctx, forward),
             Ask::CommandLine => self.focus = Focus::CommandLine,
             Ask::Play => self.play_or_stop(),
             Ask::Mute | Ask::Solo => {
@@ -474,15 +509,15 @@ impl App {
         let mut chosen = None;
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                for (label, action) in [
-                    ("New", Action::New),
-                    ("Open…", Action::Open),
-                    ("Save", Action::Save),
-                    ("Save As…", Action::SaveAs),
-                    ("Export…", Action::Export),
-                    ("Close", Action::Close),
+                for action in [
+                    Action::New,
+                    Action::Open,
+                    Action::Save,
+                    Action::SaveAs,
+                    Action::Export,
+                    Action::Close,
                 ] {
-                    if menu_item(ui, label, action) {
+                    if menu_item(ui, action) {
                         chosen = Some(action);
                     }
                 }
@@ -499,29 +534,39 @@ impl App {
                 });
             });
             ui.menu_button("Edit", |ui| {
-                for (label, action) in [("Undo", Action::Undo), ("Redo", Action::Redo)] {
-                    if menu_item(ui, label, action) {
+                for action in [Action::Undo, Action::Redo] {
+                    if menu_item(ui, action) {
                         chosen = Some(action);
                     }
                 }
             });
             ui.menu_button("View", |ui| {
-                for (label, action) in [
-                    ("Zoom In", Action::ZoomIn),
-                    ("Zoom Out", Action::ZoomOut),
-                    ("Actual Size", Action::ZoomReset),
-                    ("Read the Screen", Action::ReadScreen),
-                    ("Read to the End", Action::SayAll),
-                    ("Command Line", Action::CommandLine),
+                for action in [
+                    Action::ZoomIn,
+                    Action::ZoomOut,
+                    Action::ZoomReset,
+                    Action::ReadScreen,
+                    Action::SayAll,
+                    Action::CommandLine,
+                    Action::NextPane,
                 ] {
-                    if menu_item(ui, label, action) {
+                    if menu_item(ui, action) {
                         chosen = Some(action);
                     }
                 }
+                ui.separator();
+                if ui.checkbox(&mut self.tools, "Tools").changed() {
+                    let shown = if self.tools { "shown" } else { "hidden" };
+                    self.editor.say(format!("tools {shown}"));
+                }
             });
             ui.menu_button("Play", |ui| {
-                let label = if self.sound.playing() { "Stop" } else { "Play" };
-                if menu_item(ui, label, Action::Play) {
+                let label = if self.sound.playing() {
+                    "Stop".to_string()
+                } else {
+                    keys::name(Action::Play)
+                };
+                if menu_item_named(ui, label, Action::Play) {
                     chosen = Some(Action::Play);
                 }
                 ui.menu_button("Output", |ui| {
@@ -611,7 +656,7 @@ impl App {
                 }
             });
             ui.menu_button("Help", |ui| {
-                if menu_item(ui, "Keyboard Shortcuts", Action::Keys) {
+                if menu_item(ui, Action::Keys) {
                     chosen = Some(Action::Keys);
                 }
                 if ui.button("Commands").clicked() {
@@ -840,7 +885,7 @@ impl eframe::App for App {
             self.editor.say("help closed".into());
         }
 
-        let cmd_id = egui::Id::unique("command line");
+        let cmd_id = command_line_id();
         // The score has the keys when it has focus, or when nothing has.
         let score_focused = ctx.memory(|m| m.focused().is_none_or(|f| f == score_id()));
         actions.extend(self.keys(ui, score_focused));
@@ -908,6 +953,39 @@ impl eframe::App for App {
             });
         });
 
+        let mut ids = Vec::new();
+        if self.tools {
+            egui::Panel::right("tools")
+                .resizable(true)
+                .default_size(230.0)
+                .show(ui, |ui| {
+                    let entry = self.editor.entry();
+                    let state = crate::sidebar::State {
+                        entry_on: self.editor.entry_on,
+                        entry,
+                        voice: entry.caret().map_or(1, |c| c.voice),
+                    };
+                    if let Some(a) = crate::sidebar::ui(ui, &state, &mut ids) {
+                        // A tool of entry turns entry on first; either way the
+                        // keyboard goes back to the score.
+                        if matches!(a, Action::Entry(_)) && !self.editor.entry_on {
+                            actions.push(Action::ToggleEntry);
+                        }
+                        actions.push(a);
+                        self.focus = Focus::Score;
+                    }
+                });
+            if self.focus == Focus::Sidebar {
+                if let Some(first) = ids.first() {
+                    ctx.memory_mut(|m| m.request_focus(*first));
+                }
+                self.focus = Focus::Unchanged;
+            }
+        } else if self.focus == Focus::Sidebar {
+            self.focus = Focus::Score;
+        }
+        self.tool_ids = ids;
+
         egui::CentralPanel::default().show(ui, |ui| self.score(ui));
 
         let commands = if self.help.page == HelpPage::Commands {
@@ -940,8 +1018,14 @@ impl eframe::App for App {
     }
 }
 
-/// A menu item showing its action's first key. Returns whether it was chosen.
-fn menu_item(ui: &mut egui::Ui, label: &str, action: Action) -> bool {
+/// A menu item, named and showing its first key from the action list. Returns
+/// whether it was chosen.
+fn menu_item(ui: &mut egui::Ui, action: Action) -> bool {
+    menu_item_named(ui, keys::name(action), action)
+}
+
+/// A menu item under another name (Stop for Play while playing).
+fn menu_item_named(ui: &mut egui::Ui, label: String, action: Action) -> bool {
     let button = egui::Button::new(label);
     let button = match keys::shortcut_for(action) {
         Some(k) => button.shortcut_text(k),
@@ -963,6 +1047,10 @@ fn one_line(text: &str) -> String {
 
 fn score_id() -> egui::Id {
     egui::Id::unique("score")
+}
+
+fn command_line_id() -> egui::Id {
+    egui::Id::unique("command line")
 }
 
 /// Opens a score (or a new one) in a window of its own: a new process, so each
@@ -1367,6 +1455,92 @@ mod tests {
             .unwrap();
         h.run_ok();
         assert_eq!(said(&h), "note entry off");
+    }
+
+    #[test]
+    fn the_sidebar_s_tools_turn_entry_on_write_and_give_the_keyboard_back() {
+        let mut h = harness();
+        let toggled =
+            |h: &Harness<'_, App>, name: &str| h.get_by_label(name).accesskit_node().toggled();
+        let off = Some(accesskit::Toggled::False);
+        let on = Some(accesskit::Toggled::True);
+        assert_eq!(toggled(&h, "Note Entry"), off);
+        assert_eq!(toggled(&h, "Quarter"), on, "the value entry would use");
+        let eighth = h.get_by_label("Eighth");
+        assert_eq!(eighth.accesskit_node().role(), accesskit::Role::RadioButton);
+        assert_eq!(
+            eighth.accesskit_node().description().as_deref(),
+            Some("eighth")
+        );
+        eighth.click();
+        h.run_ok();
+        assert!(said(&h).starts_with("eighth"), "{}", said(&h));
+        assert_eq!(toggled(&h, "Note Entry"), on, "a tool turns entry on");
+        assert_eq!(toggled(&h, "Eighth"), on);
+        assert_eq!(toggled(&h, "Quarter"), off);
+        h.run_ok();
+        assert!(
+            h.get_by_label("Score: test.ptf, note entry").is_focused(),
+            "the keyboard is back in the score"
+        );
+        h.get_by_label("Dot").click();
+        h.run_ok();
+        assert_eq!(toggled(&h, "Dot"), on);
+        h.get_by_label("C").click();
+        h.run_ok();
+        assert!(said(&h).starts_with("C "), "{}", said(&h));
+        h.get_by_label("Sharp").click();
+        h.run_ok();
+        assert!(said(&h).starts_with("C sharp"), "{}", said(&h));
+        // The key does what the tool does.
+        h.key_press(Key::Period);
+        h.run_ok();
+        assert_eq!(toggled(&h, "Dot"), off);
+        let ptf = playford_io::ptf::write(h.state().editor.doc().score(), &Default::default());
+        assert!(ptf.contains("C#5:8."), "{ptf}");
+        if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+            let image = h.render().expect("renders");
+            image
+                .save(std::path::Path::new(&dir).join("sidebar.png"))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn f6_goes_round_the_score_the_sidebar_and_the_command_line() {
+        let mut h = harness();
+        let score = |h: &Harness<'_, App>| h.get_by_label("Score: test.ptf").is_focused();
+        assert!(score(&h));
+        let f6 = |h: &mut Harness<'_, App>, shift: bool| {
+            let m = if shift {
+                egui::Modifiers::SHIFT
+            } else {
+                egui::Modifiers::NONE
+            };
+            h.key_press_modifiers(m, Key::F6);
+            h.run_ok();
+            h.run_ok();
+        };
+        f6(&mut h, false);
+        assert!(h.get_by_label("Note Entry").is_focused(), "the first tool");
+        // In the sidebar, the score's keys are not the score's: Space uses the tool.
+        h.key_press(Key::Space);
+        h.run_ok();
+        h.run_ok();
+        assert!(said(&h).starts_with("note entry, quarter"), "{}", said(&h));
+        assert!(h.get_by_label("Score: test.ptf, note entry").is_focused());
+        f6(&mut h, false);
+        f6(&mut h, false);
+        assert!(h.get_by_role(accesskit::Role::TextInput).is_focused());
+        f6(&mut h, false);
+        assert!(h.get_by_label("Score: test.ptf, note entry").is_focused());
+        f6(&mut h, true);
+        assert!(h.get_by_role(accesskit::Role::TextInput).is_focused());
+        // Hidden, the sidebar is passed over.
+        h.state_mut().tools = false;
+        f6(&mut h, false);
+        f6(&mut h, false);
+        assert!(h.get_by_role(accesskit::Role::TextInput).is_focused());
     }
 
     #[test]

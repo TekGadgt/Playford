@@ -37,6 +37,8 @@ pub enum Ask {
     /// Mute or solo the caret's part.
     Mute,
     Solo,
+    /// Give the keyboard to the next pane (`true`) or the one before.
+    Pane(bool),
 }
 
 /// The pages of the help window.
@@ -321,6 +323,8 @@ impl Editor {
             Action::Play => return Ask::Play,
             Action::Mute => return Ask::Mute,
             Action::Solo => return Ask::Solo,
+            Action::NextPane => return Ask::Pane(true),
+            Action::PrevPane => return Ask::Pane(false),
             Action::ToggleEntry => self.toggle_entry(),
             Action::Entry(key) => {
                 let said = self.work.enter(key);
@@ -380,6 +384,11 @@ impl Editor {
         let x = self.display.x_at(index, c.offset)?;
         let top = self.display.staff_top(c.staff)?;
         Some((x - 0.6, top - 1.0, top + 5.0))
+    }
+
+    /// Note entry's state: the value, the dot and the modes, kept while entry is off.
+    pub fn entry(&self) -> &playford_session::entry::Entry {
+        self.work.entry()
     }
 
     /// The input state, for the status line.

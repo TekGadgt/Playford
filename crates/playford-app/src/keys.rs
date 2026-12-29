@@ -1,6 +1,8 @@
-//! The key map, as data: which key does what, so it can be listed and, later,
-//! changed. Moves are the shell's own commands (`playford shell`'s `next`, `up`, ...),
-//! so a key does exactly what typing its command does.
+//! The actions, and the key map, as data: what each action is called and what it
+//! does ([`name`], [`what`]), and which key does it, so the menus, the sidebar, the
+//! shortcuts guide and the keys cannot disagree. Moves are the shell's own commands
+//! (`playford shell`'s `next`, `up`, ...), so a key does exactly what typing its
+//! command does.
 
 use eframe::egui::{Key, Modifiers};
 use playford_core::{BaseValue, Step};
@@ -39,6 +41,10 @@ pub enum Action {
     ToggleEntry,
     /// A key of note entry (only while entry is on).
     Entry(E),
+    /// Give the keyboard to the next pane (the score, the sidebar, the command
+    /// line), or the one before.
+    NextPane,
+    PrevPane,
 }
 
 /// Which modifiers a binding needs. `command` is ⌘ on macOS and Ctrl elsewhere.
@@ -67,241 +73,112 @@ pub struct Binding {
     pub key: Key,
     pub mods: Mods,
     pub action: Action,
-    pub what: &'static str,
 }
 
-const fn b(key: Key, mods: Mods, action: Action, what: &'static str) -> Binding {
-    Binding {
-        key,
-        mods,
-        action,
-        what,
-    }
+const fn b(key: Key, mods: Mods, action: Action) -> Binding {
+    Binding { key, mods, action }
 }
 
 use Action::*;
 
 /// Every key, in the order the key list shows them.
 pub const KEYS: &[Binding] = &[
-    b(
-        Key::ArrowRight,
-        NONE,
-        Move("next", ""),
-        "next event in this voice",
-    ),
-    b(
-        Key::ArrowLeft,
-        NONE,
-        Move("prev", ""),
-        "previous event in this voice",
-    ),
-    b(Key::ArrowRight, CMD, Move("next", "bar"), "next bar"),
-    b(Key::ArrowLeft, CMD, Move("prev", "bar"), "previous bar"),
-    b(Key::Home, NONE, Move("start", ""), "start of the bar"),
-    b(Key::End, NONE, Move("end", ""), "end of the bar"),
-    b(Key::Home, CMD, Move("first", ""), "start of the score"),
-    b(Key::End, CMD, Move("last", ""), "end of the score"),
-    b(Key::ArrowUp, NONE, Move("up", ""), "staff above"),
-    b(Key::ArrowDown, NONE, Move("down", ""), "staff below"),
-    b(Key::ArrowUp, CMD, Move("prev", "part"), "part above"),
-    b(Key::ArrowDown, CMD, Move("next", "part"), "part below"),
-    b(Key::ArrowUp, ALT, Move("prev", "voice"), "previous voice"),
-    b(Key::ArrowDown, ALT, Move("next", "voice"), "next voice"),
-    b(
-        Key::ArrowRight,
-        SHIFT,
-        Extend("next", ""),
-        "select to the next event",
-    ),
-    b(
-        Key::ArrowLeft,
-        SHIFT,
-        Extend("prev", ""),
-        "select to the previous event",
-    ),
-    b(
-        Key::ArrowRight,
-        CMD_SHIFT,
-        Extend("next", "bar"),
-        "select to the next bar",
-    ),
-    b(
-        Key::ArrowLeft,
-        CMD_SHIFT,
-        Extend("prev", "bar"),
-        "select to the previous bar",
-    ),
-    b(
-        Key::Home,
-        SHIFT,
-        Extend("start", ""),
-        "select to the start of the bar",
-    ),
-    b(
-        Key::End,
-        SHIFT,
-        Extend("end", ""),
-        "select to the end of the bar",
-    ),
-    b(
-        Key::ArrowUp,
-        SHIFT,
-        Extend("up", ""),
-        "select to the staff above",
-    ),
-    b(
-        Key::ArrowDown,
-        SHIFT,
-        Extend("down", ""),
-        "select to the staff below",
-    ),
-    b(Key::Escape, NONE, ClearSelection, "clear the selection"),
-    b(
-        Key::W,
-        NONE,
-        Where,
-        "say everything about where the caret is",
-    ),
-    b(Key::R, CMD, ReadScreen, "read the bars on screen"),
-    b(Key::R, CMD_SHIFT, SayAll, "read from the caret to the end"),
-    b(Key::Z, CMD, Undo, "undo"),
-    b(Key::Z, CMD_SHIFT, Redo, "redo"),
-    b(Key::Y, CMD, Redo, "redo"),
-    b(
-        Key::L,
-        CMD,
-        CommandLine,
-        "go to the command line (Escape comes back)",
-    ),
-    b(Key::Equals, CMD, ZoomIn, "zoom in"),
-    b(Key::Plus, CMD, ZoomIn, "zoom in"),
-    b(Key::Minus, CMD, ZoomOut, "zoom out"),
-    b(Key::Num0, CMD, ZoomReset, "actual size"),
-    b(Key::N, CMD, New, "new score, in a new window"),
-    b(Key::O, CMD, Open, "open a score"),
-    b(Key::S, CMD, Save, "save"),
-    b(Key::S, CMD_SHIFT, SaveAs, "save as"),
-    b(Key::E, CMD, Export, "export as MusicXML, MIDI or SVG"),
-    b(Key::W, CMD, Close, "close the window"),
-    b(Key::Slash, CMD, Keys, "keyboard shortcuts (this list)"),
-    b(Key::N, NONE, ToggleEntry, "note entry on or off"),
-    b(
-        Key::Space,
-        NONE,
-        Play,
-        "play from the caret or the selection, or stop",
-    ),
-    b(Key::P, NONE, Play, "play or stop (also in note entry)"),
-    b(Key::M, NONE, Mute, "mute or unmute the caret's part"),
-    b(Key::S, NONE, Solo, "solo the caret's part, or end its solo"),
+    b(Key::ArrowRight, NONE, Move("next", "")),
+    b(Key::ArrowLeft, NONE, Move("prev", "")),
+    b(Key::ArrowRight, CMD, Move("next", "bar")),
+    b(Key::ArrowLeft, CMD, Move("prev", "bar")),
+    b(Key::Home, NONE, Move("start", "")),
+    b(Key::End, NONE, Move("end", "")),
+    b(Key::Home, CMD, Move("first", "")),
+    b(Key::End, CMD, Move("last", "")),
+    b(Key::ArrowUp, NONE, Move("up", "")),
+    b(Key::ArrowDown, NONE, Move("down", "")),
+    b(Key::ArrowUp, CMD, Move("prev", "part")),
+    b(Key::ArrowDown, CMD, Move("next", "part")),
+    b(Key::ArrowUp, ALT, Move("prev", "voice")),
+    b(Key::ArrowDown, ALT, Move("next", "voice")),
+    b(Key::ArrowRight, SHIFT, Extend("next", "")),
+    b(Key::ArrowLeft, SHIFT, Extend("prev", "")),
+    b(Key::ArrowRight, CMD_SHIFT, Extend("next", "bar")),
+    b(Key::ArrowLeft, CMD_SHIFT, Extend("prev", "bar")),
+    b(Key::Home, SHIFT, Extend("start", "")),
+    b(Key::End, SHIFT, Extend("end", "")),
+    b(Key::ArrowUp, SHIFT, Extend("up", "")),
+    b(Key::ArrowDown, SHIFT, Extend("down", "")),
+    b(Key::Escape, NONE, ClearSelection),
+    b(Key::W, NONE, Where),
+    b(Key::R, CMD, ReadScreen),
+    b(Key::R, CMD_SHIFT, SayAll),
+    b(Key::Z, CMD, Undo),
+    b(Key::Z, CMD_SHIFT, Redo),
+    b(Key::Y, CMD, Redo),
+    b(Key::L, CMD, CommandLine),
+    b(Key::Equals, CMD, ZoomIn),
+    b(Key::Plus, CMD, ZoomIn),
+    b(Key::Minus, CMD, ZoomOut),
+    b(Key::Num0, CMD, ZoomReset),
+    b(Key::N, CMD, New),
+    b(Key::O, CMD, Open),
+    b(Key::S, CMD, Save),
+    b(Key::S, CMD_SHIFT, SaveAs),
+    b(Key::E, CMD, Export),
+    b(Key::W, CMD, Close),
+    b(Key::Slash, CMD, Keys),
+    b(Key::F6, NONE, NextPane),
+    b(Key::F6, SHIFT, PrevPane),
+    b(Key::N, NONE, ToggleEntry),
+    b(Key::Space, NONE, Play),
+    b(Key::P, NONE, Play),
+    b(Key::M, NONE, Mute),
+    b(Key::S, NONE, Solo),
 ];
 
 /// Keys that work only while note entry is on, ahead of the others: letters write
 /// notes rather than doing anything else.
 pub const ENTRY_KEYS: &[Binding] = &[
-    b(Key::Escape, NONE, ToggleEntry, "leave note entry"),
-    b(Key::A, NONE, Entry(E::Letter(Step::A)), "write A"),
-    b(Key::B, NONE, Entry(E::Letter(Step::B)), "write B"),
-    b(Key::C, NONE, Entry(E::Letter(Step::C)), "write C"),
-    b(Key::D, NONE, Entry(E::Letter(Step::D)), "write D"),
-    b(Key::E, NONE, Entry(E::Letter(Step::E)), "write E"),
-    b(Key::F, NONE, Entry(E::Letter(Step::F)), "write F"),
-    b(Key::G, NONE, Entry(E::Letter(Step::G)), "write G"),
-    b(Key::R, NONE, Entry(E::Rest), "write a rest"),
-    b(
-        Key::Num1,
-        NONE,
-        Entry(E::Value(BaseValue::SixtyFourth)),
-        "64th",
-    ),
-    b(
-        Key::Num2,
-        NONE,
-        Entry(E::Value(BaseValue::ThirtySecond)),
-        "32nd",
-    ),
-    b(
-        Key::Num3,
-        NONE,
-        Entry(E::Value(BaseValue::Sixteenth)),
-        "16th",
-    ),
-    b(
-        Key::Num4,
-        NONE,
-        Entry(E::Value(BaseValue::Eighth)),
-        "eighth",
-    ),
-    b(
-        Key::Num5,
-        NONE,
-        Entry(E::Value(BaseValue::Quarter)),
-        "quarter",
-    ),
-    b(Key::Num6, NONE, Entry(E::Value(BaseValue::Half)), "half"),
-    b(Key::Num7, NONE, Entry(E::Value(BaseValue::Whole)), "whole"),
-    b(Key::Num8, NONE, Entry(E::Value(BaseValue::Breve)), "breve"),
-    b(Key::Period, NONE, Entry(E::Dot), "dot on or off"),
-    b(
-        Key::Equals,
-        NONE,
-        Entry(E::Sharp),
-        "make the last note sharp",
-    ),
-    b(Key::Minus, NONE, Entry(E::Flat), "make the last note flat"),
-    b(
-        Key::Num0,
-        NONE,
-        Entry(E::Natural),
-        "make the last note natural",
-    ),
-    b(
-        Key::Quote,
-        NONE,
-        Entry(E::OctaveUp),
-        "the last note an octave up",
-    ),
-    b(
-        Key::Comma,
-        NONE,
-        Entry(E::OctaveDown),
-        "the last note an octave down",
-    ),
-    b(
-        Key::T,
-        NONE,
-        Entry(E::Tie),
-        "tie: the last notes again, tied",
-    ),
-    b(Key::Num2, SHIFT, Entry(E::Tuplet(2)), "duplet"),
-    b(Key::Num3, SHIFT, Entry(E::Tuplet(3)), "triplet"),
-    b(Key::Num4, SHIFT, Entry(E::Tuplet(4)), "quadruplet"),
-    b(Key::Num5, SHIFT, Entry(E::Tuplet(5)), "quintuplet"),
-    b(Key::Num6, SHIFT, Entry(E::Tuplet(6)), "sextuplet"),
-    b(Key::Num7, SHIFT, Entry(E::Tuplet(7)), "septuplet"),
-    b(Key::Num9, SHIFT, Entry(E::Tuplet(9)), "nonuplet"),
-    b(Key::Num2, ALT, Entry(E::Interval(2)), "add a second above"),
-    b(Key::Num3, ALT, Entry(E::Interval(3)), "add a third above"),
-    b(Key::Num4, ALT, Entry(E::Interval(4)), "add a fourth above"),
-    b(Key::Num5, ALT, Entry(E::Interval(5)), "add a fifth above"),
-    b(Key::Num6, ALT, Entry(E::Interval(6)), "add a sixth above"),
-    b(Key::Num7, ALT, Entry(E::Interval(7)), "add a seventh above"),
-    b(Key::Num8, ALT, Entry(E::Interval(8)), "add an octave above"),
-    b(Key::Q, NONE, Entry(E::Chord), "chord mode on or off"),
-    b(Key::I, NONE, Entry(E::Insert), "insert or overwrite"),
-    b(Key::V, NONE, Entry(E::Voice), "the next voice"),
-    b(
-        Key::Backspace,
-        NONE,
-        Entry(E::Back),
-        "remove what is before the caret",
-    ),
-    b(
-        Key::Space,
-        NONE,
-        Entry(E::Skip),
-        "move on by the current value",
-    ),
+    b(Key::Escape, NONE, ToggleEntry),
+    b(Key::A, NONE, Entry(E::Letter(Step::A))),
+    b(Key::B, NONE, Entry(E::Letter(Step::B))),
+    b(Key::C, NONE, Entry(E::Letter(Step::C))),
+    b(Key::D, NONE, Entry(E::Letter(Step::D))),
+    b(Key::E, NONE, Entry(E::Letter(Step::E))),
+    b(Key::F, NONE, Entry(E::Letter(Step::F))),
+    b(Key::G, NONE, Entry(E::Letter(Step::G))),
+    b(Key::R, NONE, Entry(E::Rest)),
+    b(Key::Num1, NONE, Entry(E::Value(BaseValue::SixtyFourth))),
+    b(Key::Num2, NONE, Entry(E::Value(BaseValue::ThirtySecond))),
+    b(Key::Num3, NONE, Entry(E::Value(BaseValue::Sixteenth))),
+    b(Key::Num4, NONE, Entry(E::Value(BaseValue::Eighth))),
+    b(Key::Num5, NONE, Entry(E::Value(BaseValue::Quarter))),
+    b(Key::Num6, NONE, Entry(E::Value(BaseValue::Half))),
+    b(Key::Num7, NONE, Entry(E::Value(BaseValue::Whole))),
+    b(Key::Num8, NONE, Entry(E::Value(BaseValue::Breve))),
+    b(Key::Period, NONE, Entry(E::Dot)),
+    b(Key::Equals, NONE, Entry(E::Sharp)),
+    b(Key::Minus, NONE, Entry(E::Flat)),
+    b(Key::Num0, NONE, Entry(E::Natural)),
+    b(Key::Quote, NONE, Entry(E::OctaveUp)),
+    b(Key::Comma, NONE, Entry(E::OctaveDown)),
+    b(Key::T, NONE, Entry(E::Tie)),
+    b(Key::Num2, SHIFT, Entry(E::Tuplet(2))),
+    b(Key::Num3, SHIFT, Entry(E::Tuplet(3))),
+    b(Key::Num4, SHIFT, Entry(E::Tuplet(4))),
+    b(Key::Num5, SHIFT, Entry(E::Tuplet(5))),
+    b(Key::Num6, SHIFT, Entry(E::Tuplet(6))),
+    b(Key::Num7, SHIFT, Entry(E::Tuplet(7))),
+    b(Key::Num9, SHIFT, Entry(E::Tuplet(9))),
+    b(Key::Num2, ALT, Entry(E::Interval(2))),
+    b(Key::Num3, ALT, Entry(E::Interval(3))),
+    b(Key::Num4, ALT, Entry(E::Interval(4))),
+    b(Key::Num5, ALT, Entry(E::Interval(5))),
+    b(Key::Num6, ALT, Entry(E::Interval(6))),
+    b(Key::Num7, ALT, Entry(E::Interval(7))),
+    b(Key::Num8, ALT, Entry(E::Interval(8))),
+    b(Key::Q, NONE, Entry(E::Chord)),
+    b(Key::I, NONE, Entry(E::Insert)),
+    b(Key::V, NONE, Entry(E::Voice)),
+    b(Key::Backspace, NONE, Entry(E::Back)),
+    b(Key::Space, NONE, Entry(E::Skip)),
 ];
 
 /// Whether a binding works while another control (the command line, a menu) has
@@ -351,7 +228,7 @@ pub fn group(action: Action) -> &'static str {
         Extend(..) | ClearSelection => "Selecting",
         Where | ReadScreen | SayAll => "Reading",
         Undo | Redo | CommandLine => "Editing",
-        ZoomIn | ZoomOut | ZoomReset => "View",
+        ZoomIn | ZoomOut | ZoomReset | NextPane | PrevPane => "View",
         New | Open | Save | SaveAs | Export | Close => "Files",
         Keys => "Help",
         Play | Mute | Solo => "Playback",
@@ -369,10 +246,172 @@ pub fn group(action: Action) -> &'static str {
     }
 }
 
+/// Where a move goes, in words: "next bar", "staff above".
+fn target(verb: &str, arg: &str) -> &'static str {
+    match (verb, arg) {
+        ("next", "") => "next event",
+        ("prev", "") => "previous event",
+        ("next", "bar") => "next bar",
+        ("prev", "bar") => "previous bar",
+        ("start", _) => "start of the bar",
+        ("end", _) => "end of the bar",
+        ("first", _) => "start of the score",
+        ("last", _) => "end of the score",
+        ("up", _) => "staff above",
+        ("down", _) => "staff below",
+        ("prev", "part") => "part above",
+        ("next", "part") => "part below",
+        ("prev", "voice") => "previous voice",
+        ("next", "voice") => "next voice",
+        _ => "somewhere else",
+    }
+}
+
+/// A number's tuplet name: 3 is a triplet.
+fn tuplet(n: u8) -> &'static str {
+    match n {
+        2 => "duplet",
+        3 => "triplet",
+        4 => "quadruplet",
+        5 => "quintuplet",
+        6 => "sextuplet",
+        7 => "septuplet",
+        8 => "octuplet",
+        9 => "nonuplet",
+        _ => "tuplet",
+    }
+}
+
+/// A diatonic interval's name: 3 is a third.
+fn interval(n: u8) -> &'static str {
+    match n {
+        2 => "second",
+        3 => "third",
+        4 => "fourth",
+        5 => "fifth",
+        6 => "sixth",
+        7 => "seventh",
+        8 => "octave",
+        _ => "interval",
+    }
+}
+
+pub fn capital(words: &str) -> String {
+    let mut c = words.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+/// What an action is called on a menu or a button: "Save As…", "Triplet".
+pub fn name(action: Action) -> String {
+    match action {
+        Move(v, a) => capital(target(v, a)),
+        Extend(v, a) => format!("Select to the {}", target(v, a)),
+        ClearSelection => "Clear Selection".into(),
+        Where => "Where Am I".into(),
+        ReadScreen => "Read the Screen".into(),
+        SayAll => "Read to the End".into(),
+        Undo => "Undo".into(),
+        Redo => "Redo".into(),
+        CommandLine => "Command Line".into(),
+        ZoomIn => "Zoom In".into(),
+        ZoomOut => "Zoom Out".into(),
+        ZoomReset => "Actual Size".into(),
+        New => "New".into(),
+        Open => "Open…".into(),
+        Save => "Save".into(),
+        SaveAs => "Save As…".into(),
+        Export => "Export…".into(),
+        Close => "Close".into(),
+        Keys => "Keyboard Shortcuts".into(),
+        Play => "Play".into(),
+        Mute => "Mute Part".into(),
+        Solo => "Solo Part".into(),
+        ToggleEntry => "Note Entry".into(),
+        NextPane => "Next Pane".into(),
+        PrevPane => "Previous Pane".into(),
+        Entry(key) => match key {
+            E::Letter(s) => s.letter().to_string(),
+            E::Rest => "Rest".into(),
+            E::Value(v) => capital(v.name()),
+            E::Dot => "Dot".into(),
+            E::Sharp => "Sharp".into(),
+            E::Flat => "Flat".into(),
+            E::Natural => "Natural".into(),
+            E::OctaveUp => "Octave Up".into(),
+            E::OctaveDown => "Octave Down".into(),
+            E::Tie => "Tie".into(),
+            E::Tuplet(n) => capital(tuplet(n)),
+            E::Interval(n) => capital(interval(n)),
+            E::Chord => "Chord".into(),
+            E::Insert => "Insert".into(),
+            E::Voice => "Next Voice".into(),
+            E::Back => "Remove Previous".into(),
+            E::Skip => "Move On".into(),
+        },
+    }
+}
+
+/// What an action does, in words: the shortcuts guide's rows and the sidebar's
+/// spoken descriptions.
+pub fn what(action: Action) -> String {
+    match action {
+        Move(v, a) => target(v, a).into(),
+        Extend(v, a) => format!("select to the {}", target(v, a)),
+        ClearSelection => "clear the selection".into(),
+        Where => "say everything about where the caret is".into(),
+        ReadScreen => "read the bars on screen".into(),
+        SayAll => "read from the caret to the end".into(),
+        Undo => "undo".into(),
+        Redo => "redo".into(),
+        CommandLine => "go to the command line (Escape comes back)".into(),
+        ZoomIn => "zoom in".into(),
+        ZoomOut => "zoom out".into(),
+        ZoomReset => "actual size".into(),
+        New => "new score, in a new window".into(),
+        Open => "open a score".into(),
+        Save => "save".into(),
+        SaveAs => "save as".into(),
+        Export => "export as MusicXML, MIDI or SVG".into(),
+        Close => "close the window".into(),
+        Keys => "keyboard shortcuts (this list)".into(),
+        Play => "play from the caret or the selection, or stop".into(),
+        Mute => "mute or unmute the caret's part".into(),
+        Solo => "solo the caret's part, or end its solo".into(),
+        ToggleEntry => "note entry on or off".into(),
+        NextPane => "the next pane: score, tools, command line".into(),
+        PrevPane => "the pane before".into(),
+        Entry(key) => match key {
+            E::Letter(s) => format!("write {}", s.letter()),
+            E::Rest => "write a rest".into(),
+            E::Value(v) => v.name().into(),
+            E::Dot => "dot on or off".into(),
+            E::Sharp => "make the last note sharp".into(),
+            E::Flat => "make the last note flat".into(),
+            E::Natural => "make the last note natural".into(),
+            E::OctaveUp => "the last note an octave up".into(),
+            E::OctaveDown => "the last note an octave down".into(),
+            E::Tie => "tie: the last notes again, tied".into(),
+            E::Tuplet(n) => tuplet(n).into(),
+            E::Interval(n) => format!(
+                "add {} {} above",
+                if n == 8 { "an" } else { "a" },
+                interval(n)
+            ),
+            E::Chord => "chord mode on or off".into(),
+            E::Insert => "insert or overwrite".into(),
+            E::Voice => "the next voice".into(),
+            E::Back => "remove what is before the caret".into(),
+            E::Skip => "move on by the current value".into(),
+        },
+    }
+}
+
 /// A group of the shortcuts guide: its name and its rows, a shortcut and what it does.
 pub struct Group {
     pub name: &'static str,
-    pub rows: Vec<(String, &'static str)>,
+    pub rows: Vec<(String, String)>,
 }
 
 /// Every binding, grouped, the groups in the order they first appear in the tables.
@@ -380,7 +419,7 @@ pub fn groups() -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     for b in KEYS.iter().chain(ENTRY_KEYS) {
         let name = group(b.action);
-        let row = (shortcut(b), b.what);
+        let row = (shortcut(b), what(b.action));
         match groups.iter_mut().find(|g| g.name == name) {
             Some(g) => g.rows.push(row),
             None => groups.push(Group {
@@ -392,9 +431,12 @@ pub fn groups() -> Vec<Group> {
     groups
 }
 
-/// The first key for an action, as menus show it.
+/// The first key for an action, as menus and the sidebar show it.
 pub fn shortcut_for(action: Action) -> Option<String> {
-    KEYS.iter().find(|b| b.action == action).map(shortcut)
+    KEYS.iter()
+        .chain(ENTRY_KEYS)
+        .find(|b| b.action == action)
+        .map(shortcut)
 }
 
 /// A binding's keys as words, e.g. `Cmd+Shift+S` (`Ctrl` off macOS).
@@ -477,6 +519,20 @@ mod tests {
                 "Ctrl+S"
             })
         );
+    }
+
+    #[test]
+    fn every_action_has_a_name_and_words() {
+        for b in KEYS.iter().chain(ENTRY_KEYS) {
+            assert!(!name(b.action).is_empty());
+            assert!(!what(b.action).is_empty());
+            if let Move(v, a) | Extend(v, a) = b.action {
+                assert_ne!(target(v, a), "somewhere else", "{v} {a}");
+            }
+        }
+        assert_eq!(name(Entry(E::Tuplet(3))), "Triplet");
+        assert_eq!(what(Entry(E::Interval(8))), "add an octave above");
+        assert_eq!(name(Entry(E::Value(BaseValue::Sixteenth))), "16th");
     }
 
     #[test]
