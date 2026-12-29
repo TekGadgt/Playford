@@ -167,6 +167,9 @@ def main():
 
     # The window's own icon, at run time.
     png(icon_svg(256), 256, os.path.join(HERE, "window.png"))
+    # On macOS the window's icon is the Dock's while the app runs outside a
+    # bundle, so it takes the macOS shape.
+    png(icon_svg(512, mac=True), 512, os.path.join(HERE, "window-macos.png"))
 
 
 if __name__ == "__main__":

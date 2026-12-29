@@ -31,7 +31,12 @@ const FILES: [(&str, &str); 3] = [
 
 /// The window's icon, the full logo on ivory (made by `assets/icons/make.py`,
 /// with the icons for each platform).
+#[cfg(not(target_os = "macos"))]
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/icons/window.png");
+/// On macOS, the icon in the macOS shape: a rounded square with room around it,
+/// as the Dock shows it.
+#[cfg(target_os = "macos")]
+pub const ICON_PNG: &[u8] = include_bytes!("../assets/icons/window-macos.png");
 
 /// The app's ID, which names its icon and desktop file on Linux.
 pub const APP_ID: &str = "app.playford.Playford";
