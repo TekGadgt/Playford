@@ -20,8 +20,8 @@ use crate::text::{Piece, SetText, TextFont, set_text};
 const PT: f32 = SPACE_MM / 25.4 * 72.0;
 
 /// The display as a PDF file, titled `title`, with text Times cannot show drawn
-/// from the first of `text_fonts` that has it ([`TextFont::for_display`] finds
-/// some on the computer, with the `system-fonts` feature).
+/// from the first of `text_fonts` that has it (the `playford-fonts` crate finds
+/// some).
 pub fn pdf(display: &Display, font: &Font, title: &str, text_fonts: &[TextFont]) -> Vec<u8> {
     let pages: Vec<Rect> = if display.pages.is_empty() {
         vec![Rect::new(0.0, 0.0, display.width, display.height)]

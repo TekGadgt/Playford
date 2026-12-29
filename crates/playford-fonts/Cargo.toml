@@ -1,0 +1,27 @@
+[package]
+name = "playford-fonts"
+description = "Fonts for Playford's text in any script: found on the computer, or downloaded once from Playford's font mirror and kept."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+categories = ["text-processing", "internationalization"]
+keywords = ["fonts", "noto", "music", "notation", "unicode"]
+
+[dependencies]
+playford-render.workspace = true
+dirs = "7"
+fontdb = "0.24"
+sha2 = "0.10"
+ttf-parser = "0.25"
+unicode-script = "0.5"
+ureq = "3"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

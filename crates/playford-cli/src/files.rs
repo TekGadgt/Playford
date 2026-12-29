@@ -168,10 +168,41 @@ pub fn render(
             if let Some(p) = part.and_then(|p| doc.score().part(p)) {
                 title = format!("{title} ({})", p.name);
             }
-            let text = playford_render::TextFont::for_display(&display);
+            let text = text_fonts(&display);
             playford_render::pdf(&display, &font, &title, &text)
         }
     })
+}
+
+/// Fonts for the display's text that Times cannot show: from the computer, or
+/// downloaded from Playford's font mirror and kept, saying so on stderr. What no
+/// font has is said too; it is printed as a question mark.
+fn text_fonts(display: &playford_render::Display) -> Vec<playford_render::TextFont> {
+    let chars = playford_fonts::needed(display);
+    if chars.is_empty() {
+        return Vec::new();
+    }
+    let found = playford_fonts::get(&chars, &playford_fonts::Options::default(), |s| {
+        eprintln!("playford: {s}")
+    });
+    if !found.missing.is_empty() {
+        // By code, as a terminal has no font for them either.
+        let mut shown: Vec<String> = found
+            .missing
+            .iter()
+            .take(8)
+            .map(|c| format!("U+{:04X}", *c as u32))
+            .collect();
+        if found.missing.len() > 8 {
+            shown.push("…".into());
+        }
+        eprintln!(
+            "playford: no font has {} of the text's characters ({}); they are printed as ?",
+            found.missing.len(),
+            shown.join(" "),
+        );
+    }
+    found.fonts
 }
 
 /// The part with this name (case aside).

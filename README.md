@@ -13,6 +13,7 @@ Status: early development. Milestone 1 (the core) is complete; milestone 2 (theo
 | `playford-io` | Text format, MusicXML, MIDI, native file format |
 | `playford-session` | A score being worked on, and what Playford says about it (shared by the CLI and the browser) |
 | `playford-render` | Engraving: a score laid out as positioned glyphs, lines and curves with the IDs they draw, and SVG |
+| `playford-fonts` | Fonts for text in any script: found on the computer, or downloaded once from Playford's font mirror |
 | `playford-wasm` | The engine as WebAssembly, for the demo on playford.app (not published) |
 | `playford-ai` | AI provider adapters and feature pipelines (M2) |
 | `playford` (in `crates/playford-cli`) | Command-line tool and MCP server |

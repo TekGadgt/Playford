@@ -89,6 +89,11 @@ pub struct Editor {
     text_searched: std::collections::BTreeSet<char>,
     /// How many times the text fonts have changed.
     pub text_fonts_changed: u64,
+    /// Fonts being downloaded from Playford's font mirror for text the computer
+    /// has no font for: what could not be fetched comes back when it is done.
+    font_download: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    /// The mirror's fonts asked for already, which are not asked for again.
+    fonts_asked: std::collections::BTreeSet<&'static str>,
     /// The part shown on its own, or none for the full score.
     pub part: Option<PartId>,
     /// The other end of the selection, when there is one.
@@ -139,6 +144,8 @@ impl Editor {
             text_fonts: Vec::new(),
             text_searched: std::collections::BTreeSet::new(),
             text_fonts_changed: 0,
+            font_download: None,
+            fonts_asked: std::collections::BTreeSet::new(),
             part: None,
             anchor: None,
             said: String::new(),
@@ -197,6 +204,20 @@ impl Editor {
             self.drop_offer();
             self.say("the AI's changes were set aside: the score changed".into());
         }
+        if let Some(failed) = self
+            .font_download
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        {
+            self.font_download = None;
+            // Looked for again, with what has come.
+            self.text_searched.clear();
+            self.laid_out = None;
+            match failed.first() {
+                None => self.say("fonts for the text downloaded".into()),
+                Some(e) => self.say(format!("could not download a font: {e}")),
+            }
+        }
         let version = self.work.doc().version();
         let shown = self.offer.as_ref().map(|o| o.choices[o.at].1);
         if self.laid_out == Some((version, shown)) {
@@ -217,7 +238,8 @@ impl Editor {
             part: self.part,
         };
         self.display = playford_render::layout_view(score, &self.font, &view);
-        if find_text_fonts(&self.display, &mut self.text_fonts, &mut self.text_searched) {
+        let wanted = find_text_fonts(&self.display, &mut self.text_fonts, &mut self.text_searched);
+        if wanted.is_some() {
             self.text_fonts_changed += 1;
         }
         self.removed.clear();
@@ -260,6 +282,9 @@ impl Editor {
                 .or_insert(item.bounds);
         }
         self.laid_out = Some((version, shown));
+        if let Some(wanted) = wanted {
+            self.download_fonts(wanted);
+        }
         if self
             .anchor
             .is_some_and(|a| self.work.doc().score().event(a).is_none())
@@ -892,6 +917,40 @@ impl Editor {
         }
     }
 
+    /// Downloads, on a thread of its own, the mirror's fonts for text the computer
+    /// has no font for, unless they have been asked for already or downloads are
+    /// off (as they are in tests). The text is looked at again when they come.
+    fn download_fonts(&mut self, wanted: Vec<&'static playford_fonts::Known>) {
+        let options = playford_fonts::Options::default();
+        let wanted: Vec<_> = wanted
+            .into_iter()
+            .filter(|k| !self.fonts_asked.contains(k.file))
+            .collect();
+        let Some(folder) = options.folder else { return };
+        if wanted.is_empty() || !options.download || cfg!(test) || self.font_download.is_some() {
+            return;
+        }
+        self.fonts_asked.extend(wanted.iter().map(|k| k.file));
+        let names: Vec<String> = wanted
+            .iter()
+            .map(|k| format!("{} ({:.1} MB)", k.name, k.bytes as f64 / 1_000_000.0))
+            .collect();
+        self.say(format!(
+            "downloading fonts for the text: {}",
+            names.join(", ")
+        ));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(playford_fonts::fetch(&wanted, &folder, |_| {}));
+        });
+        self.font_download = Some(rx);
+    }
+
+    /// Whether fonts are being downloaded, to look again soon for when they come.
+    pub fn downloading_fonts(&self) -> bool {
+        self.font_download.is_some()
+    }
+
     /// The fonts found for text outside Windows Latin 1.
     pub fn text_fonts(&self) -> &[playford_render::TextFont] {
         &self.text_fonts
@@ -1157,14 +1216,15 @@ fn marks(diff: &playford_core::ScoreDiff) -> HashMap<Key, Mark> {
     out
 }
 
-/// Looks for fonts on the computer for the display's text outside Windows Latin 1,
-/// when it has characters not looked for yet: the search takes a moment, so it is
-/// not made again for what has been. Says whether it looked.
+/// Looks for fonts, on the computer and among those downloaded, for the display's
+/// text outside Windows Latin 1, when it has characters not looked for yet: the
+/// search takes a moment, so it is not made again for what has been. When it
+/// looked, gives the fonts on Playford's font mirror for what none has.
 fn find_text_fonts(
     display: &playford_render::Display,
     fonts: &mut Vec<playford_render::TextFont>,
     searched: &mut std::collections::BTreeSet<char>,
-) -> bool {
+) -> Option<Vec<&'static playford_fonts::Known>> {
     let wanted: std::collections::BTreeSet<char> = display
         .items
         .iter()
@@ -1177,11 +1237,13 @@ fn find_text_fonts(
         .flatten()
         .collect();
     if wanted.is_subset(searched) {
-        return false;
+        return None;
     }
     searched.extend(wanted);
-    *fonts = playford_render::TextFont::for_chars(searched);
-    true
+    let folder = playford_fonts::Options::default().folder;
+    let found = playford_fonts::find(searched, folder.as_deref());
+    *fonts = found.fonts;
+    Some(found.wanted)
 }
 
 #[cfg(test)]

@@ -21,10 +21,9 @@
 //! one feature at a time behind the same [`Display`].
 //!
 //! This crate reads no files: a font comes in as bytes ([`Font::new`]), or is the
-//! bundled Bravura ([`Font::bravura`], the default `bravura` feature). The one
-//! exception is the `system-fonts` feature, off by default, with which
-//! [`TextFont::for_display`] looks through the computer's fonts for text the PDF
-//! writer's Times cannot show.
+//! bundled Bravura ([`Font::bravura`], the default `bravura` feature). Fonts for
+//! text Times cannot show come in as bytes too ([`TextFont::new`]); the
+//! `playford-fonts` crate finds them on the computer or downloads them.
 //!
 //! [the design]: https://github.com/TekGadgt/playford/blob/main/docs/DESIGN.md
 

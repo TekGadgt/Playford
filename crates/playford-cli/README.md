@@ -38,7 +38,7 @@ playford shell prog.ptf                   # edit it interactively, with undo; ty
 playford --help                           # every command
 ```
 
-Commands that change a score also take `--dry-run` (show the change, save nothing) and `-o other.ptf` (save elsewhere). None of these call an AI model or cost anything.
+Commands that change a score also take `--dry-run` (show the change, save nothing) and `-o other.ptf` (save elsewhere). None of these call an AI model or cost anything. A PDF with text in a script the computer has no font for (Arabic, Devanagari, Chinese and so on) downloads the Noto font for it once from Playford's font mirror, says so, and keeps it; `PLAYFORD_FONT_DOWNLOADS=0` turns that off.
 
 ## More
 

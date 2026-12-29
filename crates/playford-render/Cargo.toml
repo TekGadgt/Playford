@@ -19,12 +19,8 @@ default = ["bravura"]
 # Bundles the Bravura font (SIL Open Font License, see assets/OFL.txt) for
 # `Font::bravura`. Without it, pass a SMuFL font and its metadata to `Font::new`.
 bravura = []
-# `TextFont::for_text` finds fonts on the computer for text the PDF writer's Times
-# cannot show (anything outside Windows Latin 1).
-system-fonts = ["dep:fontdb"]
 
 [dependencies]
-fontdb = { version = "0.24", optional = true }
 playford-core.workspace = true
 rustybuzz = "0.20.1"
 serde_json.workspace = true

@@ -18,6 +18,7 @@ playford-theory = { version = "0.2.0", path = "crates/playford-theory" }
 playford-io = { version = "0.2.0", path = "crates/playford-io" }
 playford-session = { version = "0.2.0", path = "crates/playford-session" }
 playford-render = { version = "0.2.0", path = "crates/playford-render" }
+playford-fonts = { version = "0.2.0", path = "crates/playford-fonts" }
 playford-ai = { version = "0.2.0", path = "crates/playford-ai" }
 playford-audio = { version = "0.2.0", path = "crates/playford-audio" }
 

@@ -1172,6 +1172,9 @@ impl eframe::App for App {
             self.fonts_installed = self.editor.text_fonts_changed;
             install_text_fonts(&ctx, self.editor.text_fonts());
         }
+        if self.editor.downloading_fonts() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
             if self.may_close() {

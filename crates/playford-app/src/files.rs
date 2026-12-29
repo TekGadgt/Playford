@@ -131,7 +131,11 @@ pub fn export(
             if let Some(p) = view.part.and_then(|p| doc.score().part(p)) {
                 title = format!("{title} ({})", p.name);
             }
-            let text = playford_render::TextFont::for_display(&display);
+            // The fonts on the computer or downloaded already: the editor fetches
+            // any others when the text is shown.
+            let folder = playford_fonts::Options::default().folder;
+            let text =
+                playford_fonts::find(&playford_fonts::needed(&display), folder.as_deref()).fonts;
             playford_render::pdf(&display, &font, &title, &text)
         }
         _ => {
