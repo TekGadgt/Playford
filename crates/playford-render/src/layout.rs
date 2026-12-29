@@ -868,35 +868,54 @@ impl<'a> Layout<'a> {
         let up = preps[members[0]].stem_up;
         let row = preps[members[0]].row;
         let middle = self.rows[row].top + 2.0;
-        let ys = |p: &Prep| -> Vec<f32> { p.notes.iter().map(|n| self.y(row, n.pos)).collect() };
         let levels = beams.iter().flatten().map(|(l, _)| *l).max().unwrap_or(1);
         let extra = (levels.saturating_sub(2)) as f32 * (self.d.beam + self.d.beam_spacing);
-        let end = if up {
-            members
-                .iter()
-                .map(|&i| ys(&preps[i]).into_iter().fold(f32::MAX, f32::min) - STEM - extra)
-                .fold(middle, f32::min)
-        } else {
-            members
-                .iter()
-                .map(|&i| ys(&preps[i]).into_iter().fold(f32::MIN, f32::max) + STEM + extra)
-                .fold(middle, f32::max)
-        };
         let stem_x: Vec<f32> = members
             .iter()
+            .map(|&i| self.stem_x(&preps[i], col_x(preps[i].offset)))
+            .collect();
+        // At each stem, the note nearest the beam: the highest under a beam above.
+        let near: Vec<f32> = members
+            .iter()
             .map(|&i| {
-                preps[i].beam_end = Some(end);
-                self.stem_x(&preps[i], col_x(preps[i].offset))
+                let ys = preps[i].notes.iter().map(|n| self.y(row, n.pos));
+                if up {
+                    ys.fold(f32::MAX, f32::min)
+                } else {
+                    ys.fold(f32::MIN, f32::max)
+                }
             })
             .collect();
+        let last = members.len() - 1;
+        let slope = beam_slope(&near, &stem_x, up);
+        // The beam as high (or low) as it needs to be for the shortest stem to be
+        // a full one, and for every stem to reach the middle line.
+        let at = |k: usize| stem_x[k] - stem_x[0];
+        let limit = |k: usize| {
+            if up {
+                (near[k] - STEM - extra).min(middle)
+            } else {
+                (near[k] + STEM + extra).max(middle)
+            }
+        };
+        let c = (0..=last).map(|k| limit(k) - slope * at(k)).fold(
+            if up { f32::MAX } else { f32::MIN },
+            |a, b| {
+                if up { a.min(b) } else { a.max(b) }
+            },
+        );
+        let line = |x: f32| c + slope * (x - stem_x[0]);
+        for (k, &i) in members.iter().enumerate() {
+            preps[i].beam_end = Some(line(stem_x[k]));
+        }
         let step = self.d.beam + self.d.beam_spacing;
         let owner = Owner::Beam(preps[members[0]].id);
         let half = self.d.stem / 2.0;
         for level in 1..=levels {
-            let y = if up {
-                end + (level - 1) as f32 * step
+            let off = if up {
+                (level - 1) as f32 * step
             } else {
-                end - self.d.beam - (level - 1) as f32 * step
+                -self.d.beam - (level - 1) as f32 * step
             };
             let mut start: Option<f32> = None;
             for (k, b) in beams.iter().enumerate() {
@@ -915,16 +934,17 @@ impl<'a> Layout<'a> {
                     Beam::BackwardHook => Some((x - 1.1, x + half)),
                 };
                 if let Some((x0, x1)) = seg {
+                    let (y0, y1) = (line(x0) + off, line(x1) + off);
                     out.push(Item {
                         shape: Shape::Beam {
                             x0,
-                            y0: y,
+                            y0,
                             x1,
-                            y1: y,
+                            y1,
                             thickness: self.d.beam,
                         },
                         owner,
-                        bounds: Rect::new(x0, y, x1, y + self.d.beam),
+                        bounds: Rect::new(x0, y0.min(y1), x1, y0.max(y1) + self.d.beam),
                     });
                 }
             }
@@ -1298,6 +1318,31 @@ impl<'a> Layout<'a> {
     }
 }
 
+/// A beam's slope, in staff spaces down per space across: following the first
+/// and last notes, half their distance and at most a space, and flat when they
+/// are level or a note between them comes nearer the beam than both.
+fn beam_slope(near: &[f32], stem_x: &[f32], up: bool) -> f32 {
+    let last = near.len().saturating_sub(1);
+    let span = stem_x.get(last).copied().unwrap_or(0.0) - stem_x.first().copied().unwrap_or(0.0);
+    if last == 0 || span <= 0.0 {
+        return 0.0;
+    }
+    let (first, end) = (near[0], near[last]);
+    let concave = near[1..last].iter().any(|&y| {
+        if up {
+            y < first.min(end) - 0.01
+        } else {
+            y > first.max(end) + 0.01
+        }
+    });
+    if concave {
+        return 0.0;
+    }
+    let dy = end - first;
+    let rise = (dy.abs() * 0.5).min(1.0).min(span * 0.25);
+    dy.signum() * rise / span
+}
+
 /// How wide a chord symbol's pieces are drawn.
 fn pieces_width(font: &Font, pieces: &[Piece]) -> f32 {
     pieces
@@ -1468,6 +1513,72 @@ mod tests {
                 if (a.y0 - b.y0).abs() < 0.01 && b.x0 > a.x0 + 0.5 {
                     assert!(b.x0 > a.x1 + 0.1, "ledger lines meet: {a:?} {b:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn beams_follow_the_first_and_last_notes_within_limits() {
+        let xs = [0.0, 2.0, 4.0, 6.0];
+        // Rising (y falls): the beam rises, half the distance, at most a space.
+        let rising = beam_slope(&[11.0, 10.5, 10.0, 9.5], &xs, true);
+        assert!((rising * 6.0 + 0.75).abs() < 1e-4, "{rising}");
+        let leap = beam_slope(&[12.0, 9.0, 8.0, 6.0], &xs, true);
+        assert!((leap * 6.0 + 1.0).abs() < 1e-4, "{leap}");
+        // Level ends, or a middle note nearer the beam than both: flat.
+        assert_eq!(beam_slope(&[10.0, 11.0, 10.0], &xs[..3], true), 0.0);
+        assert_eq!(beam_slope(&[11.0, 9.0, 10.5], &xs[..3], true), 0.0);
+        // Below the notes, a middle note lower than both ends flattens it.
+        assert_eq!(beam_slope(&[10.0, 12.0, 10.5], &xs[..3], false), 0.0);
+        assert!(beam_slope(&[10.0, 10.5, 11.0], &xs[..3], false) > 0.0);
+        // Two notes close together slant less than a space.
+        let close = beam_slope(&[12.0, 8.0], &[0.0, 2.0], true);
+        assert!((close * 2.0 + 0.5).abs() < 1e-4, "{close}");
+    }
+
+    #[test]
+    fn every_stem_of_a_beamed_group_meets_its_beam() {
+        let font = Font::bravura();
+        let doc = playford_io::ptf::load(
+            "ptf 1\npart p \"P\" clefs treble\nglobal 1: | time 4/4 |\np 1: | C4:16 E4:16 G4:16 C5:16 B5:8 G5:8 E5:8 D5:8 C5:4 |\n",
+        )
+        .unwrap();
+        let d = layout(doc.score(), &font);
+        let beams: Vec<(f32, f32, f32, f32)> = d
+            .items
+            .iter()
+            .filter_map(|i| match i.shape {
+                Shape::Beam { x0, y0, x1, y1, .. } => Some((x0, y0, x1, y1)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            beams.iter().any(|b| b.1 != b.3),
+            "some beam slopes: {beams:?}"
+        );
+        for i in &d.items {
+            let (Owner::Event(_), Shape::Line { x0, y0, x1, y1, .. }) = (i.owner, &i.shape) else {
+                continue;
+            };
+            if x0 != x1 {
+                continue;
+            }
+            // A stem under or over a beam ends on one of its lines.
+            if let Some(b) = beams
+                .iter()
+                .find(|b| *x0 >= b.0 - 0.01 && *x0 <= b.2 + 0.01)
+            {
+                let on = b.1 + (b.3 - b.1) * (x0 - b.0) / (b.2 - b.0);
+                let end = if (y0 - on).abs() < (y1 - on).abs() {
+                    *y0
+                } else {
+                    *y1
+                };
+                let thick = font.defaults.beam;
+                assert!(
+                    (end - on).abs() < 0.02 || (end - (on + thick)).abs() < 0.02,
+                    "stem at {x0} ends at {end}, beam there at {on}"
+                );
             }
         }
     }
