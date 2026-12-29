@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 # The library crates need 1.88 (let chains); playford-ai and playford need 1.94.1,
 # the anthropic crate's minimum.
@@ -13,13 +13,13 @@ repository = "https://github.com/TekGadgt/playford"
 homepage = "https://playford.app"
 
 [workspace.dependencies]
-playford-core = { version = "0.1.0", path = "crates/playford-core" }
-playford-theory = { version = "0.1.0", path = "crates/playford-theory" }
-playford-io = { version = "0.1.0", path = "crates/playford-io" }
-playford-session = { version = "0.1.0", path = "crates/playford-session" }
-playford-render = { version = "0.1.0", path = "crates/playford-render" }
-playford-ai = { version = "0.1.0", path = "crates/playford-ai" }
-playford-audio = { version = "0.1.0", path = "crates/playford-audio" }
+playford-core = { version = "0.2.0", path = "crates/playford-core" }
+playford-theory = { version = "0.2.0", path = "crates/playford-theory" }
+playford-io = { version = "0.2.0", path = "crates/playford-io" }
+playford-session = { version = "0.2.0", path = "crates/playford-session" }
+playford-render = { version = "0.2.0", path = "crates/playford-render" }
+playford-ai = { version = "0.2.0", path = "crates/playford-ai" }
+playford-audio = { version = "0.2.0", path = "crates/playford-audio" }
 
 clap = { version = "4.5", features = ["derive"] }
 imbl = "7.1"

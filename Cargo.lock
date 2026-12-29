@@ -3871,7 +3871,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "playford"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cap-std",
  "clap",
@@ -3889,7 +3889,7 @@ dependencies = [
 
 [[package]]
 name = "playford-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anthropic",
  "dirs",
@@ -3906,7 +3906,7 @@ dependencies = [
 
 [[package]]
 name = "playford-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs",
  "eframe",
@@ -3927,7 +3927,7 @@ dependencies = [
 
 [[package]]
 name = "playford-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "lewton",
@@ -3939,7 +3939,7 @@ dependencies = [
 
 [[package]]
 name = "playford-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "imbl",
  "insta",
@@ -3953,7 +3953,7 @@ dependencies = [
 
 [[package]]
 name = "playford-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "imbl",
  "insta",
@@ -3966,7 +3966,7 @@ dependencies = [
 
 [[package]]
 name = "playford-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "insta",
  "playford-core",
@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "playford-session"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "playford-core",
  "playford-io",
@@ -3989,7 +3989,7 @@ dependencies = [
 
 [[package]]
 name = "playford-theory"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "playford-core",
  "serde",
@@ -3998,7 +3998,7 @@ dependencies = [
 
 [[package]]
 name = "playford-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "playford-core",
  "playford-io",
