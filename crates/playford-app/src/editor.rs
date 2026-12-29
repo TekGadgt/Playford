@@ -456,12 +456,16 @@ impl Editor {
     /// An event's band: across the event, and down the whole of its staff, a
     /// space beyond the outer lines, or further for what reaches past them.
     fn band(&self, event: EventId) -> Option<Rect> {
-        let b = self.display.event_bounds(event)?;
         let score = self.work.doc().score();
         let loc = score.event_loc(event)?;
-        let top = self
-            .display
-            .staff_top(score.measure_index(loc.measure)?, loc.staff)?;
+        let bar = score.measure_index(loc.measure)?;
+        let top = self.display.staff_top(bar, loc.staff)?;
+        // A rest joined into a bar of several bars' rest is not drawn alone: its
+        // band is the joined bar.
+        let b = self.display.event_bounds(event).or_else(|| {
+            let b = self.display.bars.get(bar)?;
+            Some(Rect::new(b.start, top, b.end.1, top + 4.0))
+        })?;
         Some(Rect {
             x0: b.x0,
             x1: b.x1,
@@ -639,7 +643,21 @@ impl Editor {
     }
 
     fn go(&mut self, verb: &str, arg: &str, prefix: &str) {
+        let before = self.caret();
         match self.work.step(verb, arg) {
+            Some(Ok(_)) if self.outside_part() => {
+                // A part on its own keeps the caret: it stops at the part's edge.
+                if let Some(e) = before {
+                    self.work.focus_on(e);
+                }
+                let name = self.part_name().unwrap_or_default();
+                let edge = match verb {
+                    "up" => format!("the top of the {name} part"),
+                    "down" => format!("the bottom of the {name} part"),
+                    _ => format!("the edge of the {name} part"),
+                };
+                self.say(edge);
+            }
             Some(Ok(text)) => {
                 self.follow = true;
                 if let Some(e) = self.caret()
@@ -985,9 +1003,31 @@ impl Editor {
         let moved = said.is_ok();
         self.answer(said);
         if moved {
+            // A command that takes the caret out of the part shown shows the full
+            // score, so the caret is always on screen.
+            if self.outside_part() {
+                let name = self.part_name().unwrap_or_default();
+                self.part = None;
+                self.laid_out = None;
+                self.say(format!("full score: the caret left the {name} part"));
+            }
             self.refresh();
             self.follow = true;
         }
+    }
+
+    /// Whether a part is shown on its own and the caret is in another.
+    fn outside_part(&mut self) -> bool {
+        match self.part {
+            Some(p) => self.caret_part().is_some_and(|c| c != p),
+            None => false,
+        }
+    }
+
+    /// The name of the part shown on its own.
+    fn part_name(&self) -> Option<String> {
+        let p = self.part?;
+        Some(self.work.doc().score().part(p)?.name.clone())
     }
 
     fn answer(&mut self, said: Result<String, Failure>) {
@@ -1258,6 +1298,34 @@ mod tests {
         )
         .unwrap();
         Editor::new(doc, None, "test".into())
+    }
+
+    #[test]
+    fn a_rest_in_a_joined_bar_of_rest_is_highlighted_as_that_bar() {
+        let doc = playford_io::ptf::load(
+            "ptf 1\npart fl \"Flute\" clefs treble\npart vc \"Cello\" clefs bass\nglobal 1-4: | time 2/4 | | | |\nfl 1-4: | C5:2 | r:2 | r:2 | D5:2 |\nvc 1-4: | C3:2 | C3:2 | C3:2 | C3:2 |\n",
+        )
+        .unwrap();
+        let mut e = Editor::new(doc, None, "test".into());
+        e.set_pages(true);
+        let flute = e.doc().score().parts().next().unwrap().id;
+        e.set_part_view(Some(flute));
+        e.refresh();
+        e.act(Action::Move("next", ""));
+        let band = e.caret_band().expect("a band for the joined rest");
+        let bar2 = e.display.bars[1].clone();
+        assert_eq!(
+            bar2.end.1, e.display.bars[2].end.1,
+            "bars 2 and 3 are joined"
+        );
+        assert!(band.x0 >= bar2.start && band.x1 <= bar2.end.1 && band.width() > 5.0);
+        // The rest of the bar after it, drawn in no box of its own, has the same.
+        e.act(Action::Move("next", ""));
+        let again = e.caret_band().expect("a band for the second rest");
+        assert!(
+            again.x0 >= bar2.start && again.x1 <= bar2.end.1 + 0.01,
+            "{again:?}"
+        );
     }
 
     #[test]

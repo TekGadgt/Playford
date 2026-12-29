@@ -2131,6 +2131,34 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
         assert!(said(&h).starts_with("Piano part, chord"), "{}", said(&h));
         assert_eq!(staves(&h), 2);
         assert!(h.state_mut().editor.caret_band().is_some());
+        // Down from the piano's lower staff stays in the part; up from its upper
+        // staff would leave it, and does not.
+        h.key_press(Key::ArrowDown);
+        h.run_ok();
+        assert!(said(&h).contains("staff 2"), "{}", said(&h));
+        h.key_press(Key::ArrowUp);
+        h.run_ok();
+        h.key_press(Key::ArrowUp);
+        h.run_ok();
+        assert_eq!(said(&h), "the top of the Piano part");
+        assert_eq!(h.state_mut().editor.caret_part(), h.state().editor.part);
+        // Back in the flute's part, down would leave it.
+        h.key_press_modifiers(cmd_alt, Key::OpenBracket);
+        h.run_ok();
+        h.run_ok();
+        h.key_press(Key::ArrowDown);
+        h.run_ok();
+        assert_eq!(said(&h), "the bottom of the Flute part");
+        // A command that goes elsewhere brings back the full score.
+        h.state_mut().editor.command("down");
+        h.run_ok();
+        assert!(h.state().editor.part.is_none());
+        h.key_press_modifiers(cmd_alt, Key::CloseBracket);
+        h.run_ok();
+        h.key_press_modifiers(cmd_alt, Key::CloseBracket);
+        h.run_ok();
+        h.run_ok();
+        assert!(said(&h).starts_with("Piano part"), "{}", said(&h));
         h.key_press_modifiers(cmd_alt, Key::CloseBracket);
         h.run_ok();
         h.run_ok();
