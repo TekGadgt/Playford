@@ -116,6 +116,9 @@ pub fn palette(ctx: &egui::Context) -> Palette {
 pub fn install(ctx: &egui::Context, appearance: Appearance) {
     ctx.set_visuals_of(Theme::Light, visuals(&LIGHT, false));
     ctx.set_visuals_of(Theme::Dark, visuals(&DARK, true));
+    for theme in [Theme::Light, Theme::Dark] {
+        ctx.style_mut_of(theme, text_sizes);
+    }
     ctx.set_theme(match appearance {
         Appearance::System => ThemePreference::System,
         Appearance::Light => ThemePreference::Light,
@@ -183,6 +186,99 @@ fn visuals(p: &Palette, dark: bool) -> egui::Visuals {
     v.popup_shadow = Shadow::NONE;
     v.text_cursor.stroke = Stroke::new(2.0, p.accent);
     v
+}
+
+/// The brand's type, bundled (each under the SIL Open Font License; see
+/// `licenses/`): Atkinson Hyperlegible, made for low-vision readers, for
+/// everything; its mono for code and PTF; IM Fell English for headings of 32
+/// pixels and up only.
+const REGULAR: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegible-Regular.ttf");
+const BOLD: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegible-Bold.ttf");
+const MONO: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegibleMono-Regular.ttf");
+const FELL: &[u8] = include_bytes!("../assets/fonts/IMFeENrm28P.ttf");
+
+/// The family for bold text.
+pub fn bold() -> egui::FontFamily {
+    egui::FontFamily::Name("bold".into())
+}
+
+/// The family for large headings (32 pixels and up).
+pub fn heading() -> egui::FontFamily {
+    egui::FontFamily::Name("heading".into())
+}
+
+/// The window's fonts: the brand's first, then egui's own for the symbols they
+/// lack (⌘, ♯, arrows), then `text`, fonts found for text in other scripts.
+pub fn fonts(text: &[playford_render::TextFont]) -> egui::FontDefinitions {
+    use egui::{FontData, FontFamily};
+    use std::sync::Arc;
+    let mut defs = egui::FontDefinitions::default();
+    for (name, bytes) in [
+        ("atkinson", REGULAR),
+        ("atkinson-bold", BOLD),
+        ("atkinson-mono", MONO),
+        ("fell", FELL),
+    ] {
+        defs.font_data
+            .insert(name.into(), Arc::new(FontData::from_static(bytes)));
+    }
+    let fallbacks = defs
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mono_fallbacks = defs
+        .families
+        .get(&FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+    let mut found = Vec::new();
+    for (i, f) in text.iter().enumerate() {
+        let name = format!("playford-text-{i}");
+        let (data, index) = f.shared();
+        defs.font_data
+            .insert(name.clone(), Arc::new(FontData::from_blob(data, index)));
+        found.push(name);
+    }
+    let family = |first: &str, rest: &[String]| {
+        let mut v = vec![first.to_string()];
+        v.extend(rest.iter().cloned());
+        v.extend(found.iter().cloned());
+        v
+    };
+    defs.families
+        .insert(FontFamily::Proportional, family("atkinson", &fallbacks));
+    defs.families.insert(
+        FontFamily::Monospace,
+        family("atkinson-mono", &mono_fallbacks),
+    );
+    defs.families
+        .insert(bold(), family("atkinson-bold", &fallbacks));
+    defs.families.insert(heading(), family("fell", &fallbacks));
+    defs
+}
+
+/// Text a little larger than egui's, as Atkinson Hyperlegible is meant to be
+/// read.
+pub fn text_sizes(style: &mut egui::Style) {
+    use egui::{FontFamily, FontId, TextStyle};
+    style.text_styles = [
+        (
+            TextStyle::Small,
+            FontId::new(11.5, FontFamily::Proportional),
+        ),
+        (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+        (
+            TextStyle::Button,
+            FontId::new(14.0, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Monospace,
+            FontId::new(13.5, FontFamily::Monospace),
+        ),
+        (TextStyle::Heading, FontId::new(18.0, bold())),
+    ]
+    .into();
 }
 
 /// The WCAG contrast ratio of two colours, from 1 to 21.

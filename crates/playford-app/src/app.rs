@@ -31,7 +31,7 @@ pub struct App {
     /// The appearance egui has been given.
     themed: Option<theme::Appearance>,
     /// Which change of the editor's text fonts egui has been given.
-    fonts_installed: u64,
+    fonts_installed: Option<u64>,
     zoom: f32,
     cmd: String,
     /// Where keys go next frame.
@@ -87,7 +87,7 @@ impl App {
         App {
             editor,
             themed: None,
-            fonts_installed: 0,
+            fonts_installed: None,
             zoom: ZOOM,
             cmd: String::new(),
             focus: Focus::Score,
@@ -1189,9 +1189,9 @@ impl eframe::App for App {
             theme::install(&ctx, self.view.appearance);
         }
         self.editor.refresh();
-        if self.fonts_installed != self.editor.text_fonts_changed {
-            self.fonts_installed = self.editor.text_fonts_changed;
-            install_text_fonts(&ctx, self.editor.text_fonts());
+        if self.fonts_installed != Some(self.editor.text_fonts_changed) {
+            self.fonts_installed = Some(self.editor.text_fonts_changed);
+            ctx.set_fonts(theme::fonts(self.editor.text_fonts()));
         }
         if self.editor.downloading_fonts() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -1587,25 +1587,6 @@ fn new_window(path: Option<&Path>) {
         cmd.arg(p);
     }
     let _ = cmd.spawn();
-}
-
-/// Gives egui the text fonts found for the score, after its own, so names in the
-/// panels and menus in scripts its fonts lack show too (unshaped: egui sets one
-/// character after another).
-fn install_text_fonts(ctx: &egui::Context, fonts: &[playford_render::TextFont]) {
-    let mut defs = egui::FontDefinitions::default();
-    for (i, f) in fonts.iter().enumerate() {
-        let name = format!("playford-text-{i}");
-        let (data, index) = f.shared();
-        defs.font_data.insert(
-            name.clone(),
-            std::sync::Arc::new(egui::FontData::from_blob(data, index)),
-        );
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            defs.families.entry(family).or_default().push(name.clone());
-        }
-    }
-    ctx.set_fonts(defs);
 }
 
 #[cfg(test)]
