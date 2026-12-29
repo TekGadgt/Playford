@@ -526,6 +526,29 @@ impl Editor {
         self.band(e)
     }
 
+    /// Where the music is during playback: the event's band stretched over every
+    /// staff of its system, so it shows the moment in all the parts.
+    pub fn playhead_band(&mut self, event: EventId) -> Option<Rect> {
+        let b = self.band(event)?;
+        let score = self.work.doc().score();
+        let bar = score.measure_index(score.event_loc(event)?.measure)?;
+        let system = self
+            .display
+            .systems
+            .get(self.display.bars.get(bar)?.system)?;
+        let (top, bottom) = system
+            .staves
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(t, b), (_, y)| {
+                (t.min(*y), b.max(*y))
+            });
+        Some(Rect {
+            y0: b.y0.min(top - 1.0),
+            y1: b.y1.max(bottom + 5.0),
+            ..b
+        })
+    }
+
     /// The selection's box, when there is a selection: from the band of one end to
     /// the band of the other, so it covers every staff between.
     pub fn selection_box(&mut self) -> Option<Rect> {
@@ -1496,6 +1519,37 @@ mod tests {
         assert!(e.follow && e.here.starts_with("E 5"), "{}", e.here);
         assert_eq!(e.said_count, said);
         assert_eq!(e.act(Action::Play), Ask::Play);
+    }
+
+    #[test]
+    fn the_playhead_covers_every_part_of_the_system() {
+        let mut e = editor();
+        let (flute, cello) = {
+            let score = e.doc().score();
+            let mut parts = score.parts();
+            (
+                parts.next().unwrap().staves[0],
+                parts.next().unwrap().staves[0],
+            )
+        };
+        let d5 = {
+            let score = e.doc().score();
+            score
+                .voice(flute, score.measures().next().unwrap().id, 1)
+                .unwrap()[1]
+        };
+        let head = e.playhead_band(d5).unwrap();
+        let (top, bottom) = (
+            e.display.staff_top(0, flute).unwrap(),
+            e.display.staff_top(0, cello).unwrap(),
+        );
+        assert!(head.y0 <= top && head.y1 >= bottom + 4.0, "{head:?}");
+        e.act(Action::Move("next", ""));
+        let caret = e.caret_band().unwrap();
+        assert!(
+            (head.x0, head.x1) == (caret.x0, caret.x1),
+            "at the D's column"
+        );
     }
 
     #[test]

@@ -1253,9 +1253,12 @@ impl<'a> Layout<'a> {
         let mut groups: Vec<BeamGroup> = Vec::new();
         let mut clef_changes: Vec<(usize, Fraction, Clef)> = Vec::new();
         let mut springs = BarSprings::default();
-        for r in 0..self.rows.len() {
-            let staff = self.rows[r].staff;
-            let t = self.rows[r].transposition;
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .map(|row| (row.staff, row.transposition))
+            .collect();
+        for (r, (staff, t)) in rows.into_iter().enumerate() {
             let Some(sm) = score.staff_measure(staff, mid) else {
                 continue;
             };

@@ -43,35 +43,43 @@ macro_rules! id_type {
 
 id_type!(
     /// A part (one instrument or player).
-    PartId, "p"
+    PartId,
+    "p"
 );
 id_type!(
     /// One staff of a part.
-    StaffId, "s"
+    StaffId,
+    "s"
 );
 id_type!(
     /// A column of the shared measure grid.
-    MeasureId, "m"
+    MeasureId,
+    "m"
 );
 id_type!(
     /// A rest or a pitched event (one or more notes sounding together).
-    EventId, "e"
+    EventId,
+    "e"
 );
 id_type!(
     /// One note inside a pitched event.
-    NoteId, "n"
+    NoteId,
+    "n"
 );
 id_type!(
     /// A tuplet group.
-    TupletId, "t"
+    TupletId,
+    "t"
 );
 id_type!(
     /// A slur (DESIGN §3.7).
-    SlurId, "sp"
+    SlurId,
+    "sp"
 );
 id_type!(
     /// An annotation, such as a harmony span (DESIGN §3.9).
-    AnnotationId, "a"
+    AnnotationId,
+    "a"
 );
 
 /// An ID of any kind, used where a result or a location can refer to anything.

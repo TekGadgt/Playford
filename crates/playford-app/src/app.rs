@@ -73,6 +73,8 @@ pub struct App {
     logo: crate::logo::Logo,
     /// Whether the About window is open.
     about: bool,
+    /// The playback event last scrolled to, so the score scrolls once per move.
+    shown_head: Option<playford_core::EventId>,
     /// A fit asked for, made when the score is next drawn: two pages (`true`)
     /// or one.
     fit: Option<bool>,
@@ -121,6 +123,7 @@ impl App {
             ai_ids: Vec::new(),
             logo: crate::logo::Logo::new(),
             about: false,
+            shown_head: None,
             fit: None,
         }
     }
@@ -1194,6 +1197,23 @@ impl App {
                     ui.scroll_to_rect(r.expand(6.0 * sp), None);
                     self.editor.follow = false;
                 }
+            } else if let Some(b) = self.sound.head().and_then(|e| self.editor.playhead_band(e)) {
+                // Playing: one band over every part, where the music is; the
+                // caret moves quietly with its own part beneath and shows again
+                // when playback stops.
+                let r = to_screen(b);
+                painter.rect(
+                    r,
+                    3.0,
+                    tint,
+                    Stroke::new(1.5, tint_edge),
+                    egui::StrokeKind::Inside,
+                );
+                if self.sound.head() != self.shown_head {
+                    self.shown_head = self.sound.head();
+                    ui.scroll_to_rect(r.expand(4.0 * sp), None);
+                }
+                self.editor.follow = false;
             } else if let Some(b) = self.editor.caret_band() {
                 let r = to_screen(b);
                 painter.rect(

@@ -147,6 +147,39 @@ fn a_span_starts_from_zero_cuts_at_its_end_and_follows_a_voice() {
     assert_eq!(s.end, 1.5);
     let times: Vec<f64> = s.follow.iter().map(|(t, _)| *t).collect();
     assert_eq!(times, [0.0, 0.5], "the tied C and bar 2's first C");
+    // Every part's starts: the same here, as the clarinet starts with the flute.
+    let times: Vec<f64> = s.onsets.iter().map(|(t, _)| *t).collect();
+    assert_eq!(times, [0.0, 0.5]);
+}
+
+#[test]
+fn where_the_music_is_moves_with_the_quickest_part() {
+    let doc = playford_io::ptf::load(
+        "ptf 1\npart a \"Slow\" clefs treble\npart b \"Quick\" clefs bass\n\
+         global 1: | time 2/4 tempo 4=60 |\n\
+         a 1: | C5:2 |\n\
+         b 1: | C3:8 D3:8 r:4 |\n",
+    )
+    .unwrap();
+    let score = doc.score();
+    let s = Schedule::new(score, &whole(), &Mix::default());
+    let times: Vec<f64> = s.onsets.iter().map(|(t, _)| *t).collect();
+    assert_eq!(
+        times,
+        [0.0, 0.5, 1.0],
+        "the slow part's note, then the quick part's"
+    );
+    let first = score.event_loc(s.onsets[0].1).unwrap().staff;
+    assert_eq!(
+        first,
+        score.parts().next().unwrap().staves[0],
+        "the top part at a tie"
+    );
+    // Muted, the quick part no longer moves it.
+    let mut mix = Mix::default();
+    mix.muted.insert(score.parts().nth(1).unwrap().id);
+    let s = Schedule::new(score, &whole(), &mix);
+    assert_eq!(s.onsets.len(), 1);
 }
 
 #[test]

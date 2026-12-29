@@ -132,6 +132,9 @@ pub struct Sound {
     follow: Vec<(f64, EventId)>,
     /// The followed event playback is in, as an index into `follow`.
     at: Option<usize>,
+    /// Where the music is in every part heard (see `Schedule::onsets`).
+    onsets: Vec<(f64, EventId)>,
+    head: Option<EventId>,
     playing: bool,
     pub mix: Mix,
     output: Output,
@@ -154,6 +157,8 @@ impl Sound {
             player: None,
             follow: Vec::new(),
             at: None,
+            onsets: Vec::new(),
+            head: None,
             playing: false,
             mix: Mix::default(),
             output: Output::Synth,
@@ -297,9 +302,12 @@ impl Sound {
     pub fn play(&mut self, score: &Score, span: &Span) -> Result<(), String> {
         let schedule = Schedule::new(score, span, &self.mix);
         let follow = schedule.follow.clone();
+        let onsets = schedule.onsets.clone();
         self.player()?.play(schedule);
         self.follow = follow;
+        self.onsets = onsets;
         self.at = None;
+        self.head = None;
         self.playing = true;
         Ok(())
     }
@@ -348,6 +356,13 @@ impl Sound {
             p.stop();
         }
         self.playing = false;
+        self.head = None;
+    }
+
+    /// The event where the music is, across every part heard, while it plays:
+    /// it moves with whichever part has the quickest notes.
+    pub fn head(&self) -> Option<EventId> {
+        self.head
     }
 
     /// Where playback has got to, once a frame.
@@ -357,8 +372,14 @@ impl Sound {
         }
         let Some(now) = self.player.as_ref().and_then(Player::position) else {
             self.playing = false;
+            self.head = None;
             return Tick::Ended;
         };
+        self.head = self
+            .onsets
+            .partition_point(|(t, _)| *t <= now)
+            .checked_sub(1)
+            .map(|n| self.onsets[n].1);
         let i = self
             .follow
             .partition_point(|(t, _)| *t <= now)
