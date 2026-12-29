@@ -107,95 +107,6 @@ fn plain_words(what: &str, text: &str, ok: impl Fn(char) -> bool) -> Result<(), 
     Ok(())
 }
 
-/// Refuses a change from an AI feature that does more than rewrite chords and notes
-/// in the bars it was given. The features build their own commands, but where they
-/// land comes from the model's answer, and over MCP a change may be applied unseen.
-/// A score with no parts holds no music to lose, so a new piece (compose) may build
-/// it: bars, parts, signatures, tempo, title and check groups.
-fn within(
-    score: &Score,
-    tx: &playford_core::Transaction,
-    range: &Range<usize>,
-) -> Result<(), String> {
-    use playford_core::{Command, MeasureRef};
-    if score.parts().next().is_none() {
-        return match tx.commands.iter().find(|c| {
-            !matches!(
-                c,
-                Command::RemoveMeasures { .. }
-                    | Command::InsertMeasures { .. }
-                    | Command::AddPart { .. }
-                    | Command::SetTimeSignature { .. }
-                    | Command::SetKeySignature { .. }
-                    | Command::SetTempo { .. }
-                    | Command::SetMeasureKind { .. }
-                    | Command::SetMetadata { .. }
-                    | Command::SetCheckGroups { .. }
-                    | Command::ReplaceBars { .. }
-                    | Command::ReplaceClefs { .. }
-                    | Command::ReplaceSlurs { .. }
-                    | Command::ReplaceHarmony { .. }
-            )
-        }) {
-            Some(c) => Err(format!(
-                "the change includes a {} command, which AI features may not make",
-                c.name()
-            )),
-            None => Ok(()),
-        };
-    }
-    let reach = reaching(score, range);
-    for c in &tx.commands {
-        let reaches: Vec<(&MeasureRef, usize)> = match c {
-            Command::ReplaceHarmony { from, count, .. } => vec![(from, *count as usize)],
-            Command::ReplaceBars { from, bars, .. } => vec![(from, bars.len())],
-            Command::ReplaceClefs { from, count, .. } => vec![(from, *count as usize)],
-            Command::ReplaceSlurs { regions, .. } => regions
-                .iter()
-                .map(|r| (&r.from, r.count as usize))
-                .collect(),
-            // Adding a part changes nothing already there (compose's part scope).
-            Command::AddPart { .. } => Vec::new(),
-            other => {
-                return Err(format!(
-                    "the change includes a {} command, which AI features may not make",
-                    other.name()
-                ));
-            }
-        };
-        for (from, count) in reaches {
-            reach(from, count)?;
-        }
-    }
-    Ok(())
-}
-
-/// The part of [`within`] that checks one stretch of bars.
-fn reaching<'a>(
-    score: &'a Score,
-    range: &'a Range<usize>,
-) -> impl Fn(&playford_core::MeasureRef, usize) -> Result<(), String> + 'a {
-    use playford_core::MeasureRef;
-    let index = move |m: &MeasureRef| match m {
-        MeasureRef::Id { id } => score.measure_index(*id),
-        MeasureRef::Number { number } => score.measure_index_for_number(*number),
-    };
-    let shown = |i: usize| score.measure_number(i);
-    move |from, count| {
-        let start = index(from).ok_or("the change names a bar the score does not have")?;
-        if start < range.start || start + count > range.end {
-            return Err(format!(
-                "the change reaches bars {} to {}, outside bars {} to {} it was given",
-                shown(start),
-                shown(start + count.max(1) - 1),
-                shown(range.start),
-                shown(range.end.max(range.start + 1) - 1),
-            ));
-        }
-        Ok(())
-    }
-}
-
 /// The instrument table as text: ID, name, sounding range, comfortable range, and
 /// transposition, one instrument a line.
 pub fn instruments_text() -> String {
@@ -258,7 +169,7 @@ pub fn import(path: &str, bytes: &[u8], all: bool) -> Result<(Document, String, 
 
 /// Most tokens (in and out, every call together) one AI run may use, unless asked
 /// otherwise.
-pub const DEFAULT_BUDGET: u64 = 200_000;
+pub use playford_ai::DEFAULT_BUDGET;
 
 /// The AI features, one to a line.
 pub fn features_text() -> String {
@@ -341,120 +252,14 @@ pub fn ai_run(
     spent: &mut u64,
     verbose: bool,
 ) -> Result<(playford_ai::Outcome, String), Failure> {
-    let ai = |e: playford_ai::AiError| Failure(e.to_string());
-    let f = playford_ai::feature::find(feature).map_err(ai)?;
-    if !args.is_object() {
-        return Err(Failure(format!(
-            "{feature}: its arguments must be a JSON object"
-        )));
-    }
-    let log = playford_ai::Log::from_env();
-    let mut session = playford_ai::Session::new(provider, &log, feature, Some(budget));
-    if verbose {
-        session = session.watched(show_progress());
-    }
-    let cx = playford_ai::Context {
-        score,
-        bars,
-        args,
-        session: &session,
+    let options = playford_ai::RunOptions {
+        budget,
+        watch: verbose.then(|| Box::new(show_progress()) as playford_ai::Watcher),
+        cancel: None,
     };
-    let result = f.run(&cx);
-    *spent = session.used().total();
-    match &result {
-        Ok(o) => session.finish(Ok(&serde_json::to_value(o).expect("outcomes serialize"))),
-        Err(e) => session.finish(Err(e)),
-    }
-    let outcome = result.map_err(ai)?;
-    if let Some(tx) = &outcome.transaction {
-        let range = cx.bars.clone().unwrap_or(0..score.measure_count());
-        within(score, tx, &range)
-            .map_err(|m| Failure(format!("{feature}: {m}; nothing was changed")))?;
-    }
-    let used = session.used();
-    let calls = session.calls();
-    let usage = format!(
-        "({} {}: {calls} call{}, {} tokens in, {} out)",
-        provider.id(),
-        provider.model(),
-        if calls == 1 { "" } else { "s" },
-        used.input_tokens,
-        used.output_tokens
-    );
+    let ran = playford_ai::run(provider, score, feature, args, bars, options);
+    *spent = ran.used.total();
+    let usage = ran.usage_line();
+    let outcome = ran.result.map_err(|e| Failure(e.to_string()))?;
     Ok((outcome, usage))
-}
-
-#[cfg(test)]
-mod guard {
-    use super::*;
-    use playford_core::{Command, MeasureRef, Transaction};
-
-    #[test]
-    fn ai_changes_stay_in_their_bars() {
-        let doc = playford_io::ptf::load(
-            "ptf 1\npart p \"Piano\" clefs treble bass\nglobal 1-4: | time 4/4 | | | |\n",
-        )
-        .unwrap();
-        let s = doc.score();
-        let harmony = |n, count| Command::ReplaceHarmony {
-            from: MeasureRef::Number { number: n },
-            count,
-            spans: Vec::new(),
-        };
-        let tx = |c| Transaction::single(c);
-        assert!(within(s, &tx(harmony(2, 2)), &(1..3)).is_ok());
-        let err = within(s, &tx(harmony(2, 3)), &(1..3)).unwrap_err();
-        assert!(err.contains("bars 2 to 4, outside bars 2 to 3"), "{err}");
-        let err = within(
-            s,
-            &tx(Command::RemoveMeasures {
-                from: MeasureRef::Number { number: 1 },
-                count: 1,
-            }),
-            &(0..4),
-        )
-        .unwrap_err();
-        assert!(err.contains("remove_measures"), "{err}");
-
-        // Clef changes stay in the bars too; adding a part touches nothing there.
-        let clefs = |n, count| Command::ReplaceClefs {
-            staff: playford_core::StaffRef::InPart {
-                part: playford_core::PartRef::Name {
-                    name: "Piano".into(),
-                },
-                staff: None,
-            },
-            from: MeasureRef::Number { number: n },
-            count,
-            changes: Vec::new(),
-        };
-        assert!(within(s, &tx(clefs(2, 2)), &(1..3)).is_ok());
-        assert!(within(s, &tx(clefs(3, 2)), &(1..3)).is_err());
-        let add = Command::AddPart {
-            name: "Viola".into(),
-            instrument: Some("viola".into()),
-            staves: None,
-            transposition: None,
-            before: None,
-        };
-        assert!(within(s, &tx(add), &(1..3)).is_ok());
-
-        // A score with no parts may be built (compose), but nothing else.
-        let empty = playford_io::ptf::load("ptf 1\nglobal 1-4: | time 4/4 | | | |\n").unwrap();
-        let s = empty.score();
-        let remove = Command::RemoveMeasures {
-            from: MeasureRef::Number { number: 1 },
-            count: 4,
-        };
-        assert!(within(s, &tx(remove), &(0..4)).is_ok());
-        let err = within(
-            s,
-            &tx(Command::RemovePart {
-                part: playford_core::PartRef::Name { name: "x".into() },
-            }),
-            &(0..4),
-        )
-        .unwrap_err();
-        assert!(err.contains("remove_part"), "{err}");
-    }
 }

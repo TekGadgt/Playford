@@ -4,12 +4,13 @@
 //! Chat Completions rather than the Responses API because local servers implement it;
 //! everything Playford sends (text, images, PDFs, tools, a JSON schema) fits it.
 
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::provider::{
-    AiError, Delta, Message, Part, Provider, Request, Response, Role, Stop, Usage,
+    AiError, Delta, Message, OnDelta, Part, Provider, Request, Response, Role, Stop, Usage,
 };
 
 /// The default model: GPT-6.2 Sol.
@@ -274,18 +275,14 @@ impl Provider for OpenAi {
     fn complete_watched(
         &self,
         r: &Request,
-        watch: &mut dyn FnMut(Delta),
+        watch: &mut dyn FnMut(Delta) -> ControlFlow<()>,
     ) -> Result<Response, AiError> {
         self.send(r, Some(watch))
     }
 }
 
 impl OpenAi {
-    fn send(
-        &self,
-        r: &Request,
-        mut watch: Option<&mut dyn FnMut(Delta)>,
-    ) -> Result<Response, AiError> {
+    fn send(&self, r: &Request, mut watch: Option<&mut OnDelta<'_>>) -> Result<Response, AiError> {
         let url = format!("{}/chat/completions", self.base_url);
         let b = body(&self.model, r, self.official());
         let mut attempt = 0;
@@ -360,7 +357,7 @@ pub fn gather(input: impl std::io::BufRead) -> Result<Value, AiError> {
 /// [`gather`], giving `watch` the text and any reasoning as they arrive.
 fn gather_watched(
     input: impl std::io::BufRead,
-    mut watch: Option<&mut dyn FnMut(Delta)>,
+    mut watch: Option<&mut OnDelta<'_>>,
 ) -> Result<Value, AiError> {
     let mut model = String::new();
     let mut text = String::new();
@@ -403,8 +400,10 @@ fn gather_watched(
         let delta = &choice["delta"];
         if let Some(t) = delta["content"].as_str() {
             text.push_str(t);
-            if let Some(w) = watch.as_mut() {
-                w(Delta::Text(t));
+            if let Some(w) = watch.as_mut()
+                && w(Delta::Text(t)).is_break()
+            {
+                return Err(AiError::Cancelled);
             }
         }
         // Local servers often stream the model's reasoning beside its answer.
@@ -413,8 +412,9 @@ fn gather_watched(
             delta["reasoning_content"]
                 .as_str()
                 .or_else(|| delta["reasoning"].as_str()),
-        ) {
-            w(Delta::Thinking(t));
+        ) && w(Delta::Thinking(t)).is_break()
+        {
+            return Err(AiError::Cancelled);
         }
         if let Some(r) = delta["refusal"].as_str() {
             refusal.get_or_insert_with(String::new).push_str(r);
@@ -587,7 +587,10 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Let me see.\"}}]}\n\n\
              data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n"
                 .as_bytes(),
-            Some(&mut |d| seen.push(format!("{d:?}"))),
+            Some(&mut |d| {
+                seen.push(format!("{d:?}"));
+                ControlFlow::Continue(())
+            }),
         )
         .unwrap();
         assert_eq!(seen, ["Thinking(\"Let me see.\")", "Text(\"Hi\")"]);

@@ -95,13 +95,13 @@ impl Provider for Recorder {
     }
 
     fn complete(&self, r: &Request) -> Result<Response, AiError> {
-        self.complete_watched(r, &mut |_| {})
+        self.complete_watched(r, &mut |_| std::ops::ControlFlow::Continue(()))
     }
 
     fn complete_watched(
         &self,
         r: &Request,
-        watch: &mut dyn FnMut(crate::provider::Delta),
+        watch: &mut dyn FnMut(crate::provider::Delta) -> std::ops::ControlFlow<()>,
     ) -> Result<Response, AiError> {
         let resp = self.inner.complete_watched(r, watch)?;
         let entry = Entry {

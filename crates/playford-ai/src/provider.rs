@@ -6,6 +6,7 @@
 //! changing the features, which only see [`Provider::complete`].
 
 use std::fmt;
+use std::ops::ControlFlow;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -238,6 +239,8 @@ pub enum AiError {
     NotRecorded(String),
     /// The feature was asked for something it cannot do.
     Invalid(String),
+    /// The run was stopped before it finished.
+    Cancelled,
 }
 
 impl fmt::Display for AiError {
@@ -263,6 +266,7 @@ impl fmt::Display for AiError {
             ),
             AiError::NotRecorded(m) => write!(f, "nothing was recorded for this request: {m}"),
             AiError::Invalid(m) => write!(f, "{m}"),
+            AiError::Cancelled => write!(f, "stopped before it finished"),
         }
     }
 }
@@ -278,20 +282,26 @@ pub trait Provider {
     fn complete(&self, request: &Request) -> Result<Response, AiError>;
     /// Like `complete`, giving `watch` each piece of the reply as it arrives, with the
     /// model's thinking summarized where the provider can show it. A provider that
-    /// does not stream gives the whole text once it has it.
+    /// does not stream gives the whole text once it has it. When `watch` answers
+    /// `Break`, the reply is dropped (the connection closed, so no more of it is
+    /// made or billed) and the call ends in [`AiError::Cancelled`].
     fn complete_watched(
         &self,
         request: &Request,
-        watch: &mut dyn FnMut(Delta),
+        watch: &mut dyn FnMut(Delta) -> ControlFlow<()>,
     ) -> Result<Response, AiError> {
         let r = self.complete(request)?;
         let text = r.text();
-        if !text.is_empty() {
-            watch(Delta::Text(&text));
+        if !text.is_empty() && watch(Delta::Text(&text)).is_break() {
+            return Err(AiError::Cancelled);
         }
         Ok(r)
     }
 }
+
+/// What is given each piece of a reply as it streams in, and answers whether to go
+/// on.
+pub type OnDelta<'a> = dyn for<'d> FnMut(Delta<'d>) -> ControlFlow<()> + 'a;
 
 /// A piece of a reply as it streams in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

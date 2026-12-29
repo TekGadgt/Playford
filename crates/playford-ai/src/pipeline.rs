@@ -2,6 +2,9 @@
 //! budget, logs, and turns "ask for JSON" into generate → validate → repair.
 
 use std::cell::{Cell, RefCell};
+use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -25,6 +28,26 @@ pub enum Event<'e> {
 /// Something that watches a session.
 type Watch = RefCell<Box<dyn FnMut(Event)>>;
 
+/// A way to stop a run from another thread. Clones share one flag. A run told to
+/// stop makes no more calls, and drops the reply streaming in, which closes its
+/// connection: what the model had not yet written is neither made nor billed.
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn new() -> Cancel {
+        Cancel::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 pub struct Session<'a> {
     provider: &'a dyn Provider,
     log: &'a Log,
@@ -34,6 +57,7 @@ pub struct Session<'a> {
     used: Cell<Usage>,
     calls: Cell<u32>,
     watch: Option<Watch>,
+    cancel: Option<Cancel>,
 }
 
 /// How many times a bad answer is sent back for correction.
@@ -105,6 +129,7 @@ impl<'a> Session<'a> {
             used: Cell::new(Usage::default()),
             calls: Cell::new(0),
             watch: None,
+            cancel: None,
         }
     }
 
@@ -113,6 +138,16 @@ impl<'a> Session<'a> {
     pub fn watched(mut self, watch: impl FnMut(Event) + 'static) -> Self {
         self.watch = Some(RefCell::new(Box::new(watch)));
         self
+    }
+
+    /// The session, stopping when `cancel` is cancelled.
+    pub fn cancellable(mut self, cancel: Cancel) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(Cancel::is_cancelled)
     }
 
     fn tell(&self, e: Event) {
@@ -151,6 +186,9 @@ impl<'a> Session<'a> {
     /// token per four bytes) and its `max_tokens` cut to what the budget has left,
     /// so even a first call cannot run far past it.
     pub fn call(&self, r: &Request) -> Result<Response, AiError> {
+        if self.cancelled() {
+            return Err(AiError::Cancelled);
+        }
         let used = self.used.get().total();
         let mut clamped;
         let mut r = r;
@@ -167,21 +205,27 @@ impl<'a> Session<'a> {
                 r = &clamped;
             }
         }
-        let result = match &self.watch {
-            Some(w) => {
-                self.tell(Event::Call {
-                    number: self.calls.get() + 1,
-                    model: self.provider.model(),
-                });
-                let result = self
-                    .provider
-                    .complete_watched(r, &mut |d| (w.borrow_mut())(Event::Delta(d)));
-                if let Ok(resp) = &result {
-                    self.tell(Event::Done(resp.usage));
+        let result = if self.watch.is_some() || self.cancel.is_some() {
+            self.tell(Event::Call {
+                number: self.calls.get() + 1,
+                model: self.provider.model(),
+            });
+            let result = self.provider.complete_watched(r, &mut |d| {
+                if let Some(w) = &self.watch {
+                    (w.borrow_mut())(Event::Delta(d));
                 }
-                result
+                if self.cancelled() {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            });
+            if let Ok(resp) = &result {
+                self.tell(Event::Done(resp.usage));
             }
-            None => self.provider.complete(r),
+            result
+        } else {
+            self.provider.complete(r)
         };
         self.calls.set(self.calls.get() + 1);
         let mut e = self.entry("call");
@@ -338,6 +382,26 @@ mod tests {
         assert_eq!(last.role, Role::User);
         assert!(matches!(&last.content[0], Part::Text { text } if text.contains("3 is odd")));
         assert!(seen[0].output_schema.is_some());
+    }
+
+    #[test]
+    fn a_cancelled_run_drops_the_reply_and_makes_no_more_calls() {
+        let p = Scripted::texts(&["first", "never asked"]);
+        let log = Log::off();
+        let cancel = Cancel::new();
+        let stop = cancel.clone();
+        // Stopped while the first reply comes in: that reply is dropped.
+        let s = Session::new(&p, &log, "test", None)
+            .watched(move |e| {
+                if matches!(e, Event::Delta(_)) {
+                    stop.cancel();
+                }
+            })
+            .cancellable(cancel);
+        let r = Request::new("", vec![Message::user("n")]);
+        assert!(matches!(s.text(&r), Err(AiError::Cancelled)));
+        assert!(matches!(s.text(&r), Err(AiError::Cancelled)));
+        assert_eq!(p.requests().len(), 1, "a second call was made");
     }
 
     #[test]

@@ -9,11 +9,13 @@
 //! back unchanged, so conversations stay append-only as the API requires.
 
 use anthropic::types::beta::messages::MessageCreateParams;
+use std::ops::ControlFlow;
+
 use anthropic::{CallError, Client, ClientBuilder, StreamError};
 use serde_json::{Value, json};
 
 use crate::provider::{
-    AiError, Delta, Message, Part, Provider, Request, Response, Role, Stop, Usage,
+    AiError, Delta, Message, OnDelta, Part, Provider, Request, Response, Role, Stop, Usage,
 };
 use anthropic::types::beta::messages::{BetaContentBlockDelta, BetaMessageStreamEvent};
 
@@ -242,7 +244,7 @@ impl Provider for Anthropic {
     fn complete_watched(
         &self,
         r: &Request,
-        watch: &mut dyn FnMut(Delta),
+        watch: &mut dyn FnMut(Delta) -> ControlFlow<()>,
     ) -> Result<Response, AiError> {
         self.send(r, Some(watch))
     }
@@ -250,11 +252,7 @@ impl Provider for Anthropic {
 
 impl Anthropic {
     /// One call, its reply streamed: to `watch` as it arrives, if given.
-    fn send(
-        &self,
-        r: &Request,
-        mut watch: Option<&mut dyn FnMut(Delta)>,
-    ) -> Result<Response, AiError> {
+    fn send(&self, r: &Request, mut watch: Option<&mut OnDelta<'_>>) -> Result<Response, AiError> {
         let mut b = body(&self.model, r);
         // Thinking is shown only to someone watching: summarized rather than the
         // default omitted. It changes what is shown, not what is billed.
@@ -283,12 +281,16 @@ impl Anthropic {
                         if e.replayed == Some(true) {
                             continue;
                         }
-                        match &e.delta {
+                        let flow = match &e.delta {
                             BetaContentBlockDelta::Text(d) => watch(Delta::Text(&d.text)),
                             BetaContentBlockDelta::Thinking(d) if !d.thinking.is_empty() => {
                                 watch(Delta::Thinking(&d.thinking))
                             }
-                            _ => {}
+                            _ => ControlFlow::Continue(()),
+                        };
+                        // Dropping the stream closes the connection.
+                        if flow.is_break() {
+                            return Err(AiError::Cancelled);
                         }
                     }
                 }
@@ -470,7 +472,10 @@ mod tests {
         let p = Anthropic::with_client(client, DEFAULT_MODEL).unwrap();
         let mut seen = Vec::new();
         let r = p
-            .complete_watched(&request(), &mut |d| seen.push(format!("{d:?}")))
+            .complete_watched(&request(), &mut |d| {
+                seen.push(format!("{d:?}"));
+                ControlFlow::Continue(())
+            })
             .unwrap();
         assert_eq!(r.text(), "done");
         assert_eq!(seen, ["Thinking(\"Hmm.\")", "Text(\"done\")"]);
