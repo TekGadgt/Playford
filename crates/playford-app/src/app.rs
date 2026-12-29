@@ -1466,12 +1466,21 @@ impl eframe::App for App {
                 .resizable(true)
                 .default_size(372.0)
                 .show(ui, |ui| {
+                    let part = self.editor.caret_part();
+                    let mix = &self.sound.mix;
+                    let (muted, soloed) = part.map_or((false, false), |p| {
+                        (mix.muted.contains(&p), mix.solo.contains(&p))
+                    });
+                    let playing = self.sound.playing();
                     let props = self.editor.props();
                     let entry = self.editor.entry();
                     let state = crate::sidebar::State {
                         entry_on: self.editor.entry_on,
                         entry,
                         voice: entry.caret().map_or(1, |c| c.voice),
+                        playing,
+                        muted,
+                        soloed,
                     };
                     use crate::sidebar::Used;
                     match crate::sidebar::ui(

@@ -63,11 +63,15 @@ impl Fields {
     }
 }
 
-/// What the tools show: whether entry is on, its state, and the caret's voice.
+/// What the tools show: whether entry is on, its state, and the caret's voice;
+/// whether the music is playing, and whether the caret's part is muted or soloed.
 pub struct State<'a> {
     pub entry_on: bool,
     pub entry: &'a Entry,
     pub voice: u8,
+    pub playing: bool,
+    pub muted: bool,
+    pub soloed: bool,
 }
 
 /// How a tool reads to a screen reader.
@@ -89,15 +93,22 @@ pub fn kind(action: Action, s: &State) -> Kind {
         Action::Entry(E::Dot) => Kind::Mode(s.entry.dots > 0),
         Action::Entry(E::Chord) => Kind::Mode(s.entry.chord),
         Action::Entry(E::Insert) => Kind::Mode(s.entry.insert),
+        Action::Mute => Kind::Mode(s.muted),
+        Action::Solo => Kind::Mode(s.soloed),
         _ => Kind::Button,
     }
 }
 
-/// The sidebar's rows of tools: note entry itself, then one row for each of the
-/// shortcuts guide's groups, in the key table's order.
+/// The sidebar's rows of tools: note entry itself, playback, then one row for
+/// each of the shortcuts guide's groups of entry keys, in the key table's order.
 pub fn rows() -> Vec<(String, Vec<Action>)> {
-    let mut out: Vec<(String, Vec<Action>)> =
-        vec![("Note entry".into(), vec![Action::ToggleEntry])];
+    let mut out: Vec<(String, Vec<Action>)> = vec![
+        ("Note entry".into(), vec![Action::ToggleEntry]),
+        (
+            keys::group(Action::Play).into(),
+            vec![Action::Play, Action::Mute, Action::Solo],
+        ),
+    ];
     for b in keys::ENTRY_KEYS {
         if !matches!(b.action, Action::Entry(_)) {
             continue;
@@ -121,6 +132,9 @@ pub enum Icon {
     Text(String),
     /// Two quarter notes with a tie: the font's own tie is too small at this size.
     Tied,
+    /// A triangle, to play; a square, to stop.
+    Play,
+    Stop,
 }
 
 /// The tie icon's notes.
@@ -129,8 +143,13 @@ const TIED: [(char, f32, f32); 2] = [(g::MET_QUARTER, 0.0, -0.5), (g::MET_QUARTE
 /// The icon for a tool.
 pub fn icon(action: Action, s: &State) -> Icon {
     let one = |ch: char, size: f32| Icon::Glyphs(vec![(ch, 0.0, 0.0)], size);
-    let Action::Entry(key) = action else {
-        return Icon::Text("Note entry".into());
+    let key = match action {
+        Action::Entry(key) => key,
+        Action::Play if s.playing => return Icon::Stop,
+        Action::Play => return Icon::Play,
+        Action::Mute => return Icon::Text("Mute".into()),
+        Action::Solo => return Icon::Text("Solo".into()),
+        _ => return Icon::Text("Note entry".into()),
     };
     match key {
         E::Value(v) => one(g::note(v), 1.0),
@@ -499,14 +518,19 @@ fn tool(
     icons: &mut Icons,
     ids: &mut Vec<egui::Id>,
 ) -> bool {
-    let name = keys::name(action);
+    // Play stops while the music plays, and says so.
+    let name = if action == Action::Play && s.playing {
+        "Stop".to_string()
+    } else {
+        keys::name(action)
+    };
     let key = keys::shortcut_for(action);
     let kind = kind(action, s);
     let on = matches!(kind, Kind::Choice(true) | Kind::Mode(true));
     let icon = icon(action, s);
     let font = egui::FontId::proportional(15.0);
     let size = match &icon {
-        Icon::Glyphs(..) | Icon::Tied => Vec2::splat(TOOL),
+        Icon::Glyphs(..) | Icon::Tied | Icon::Play | Icon::Stop => Vec2::splat(TOOL),
         Icon::Text(t) if t.chars().count() == 1 => Vec2::splat(TOOL),
         Icon::Text(t) => {
             let w = ui.fonts_mut(|f| {
@@ -566,6 +590,23 @@ fn tool(
             Icon::Text(t) => {
                 painter.text(rect.center(), egui::Align2::CENTER_CENTER, t, font, ink);
             }
+            Icon::Play => {
+                let c = rect.center();
+                let h = TOOL * 0.2;
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        c + Vec2::new(-0.8 * h, -h),
+                        c + Vec2::new(1.1 * h, 0.0),
+                        c + Vec2::new(-0.8 * h, h),
+                    ],
+                    ink,
+                    egui::Stroke::NONE,
+                ));
+            }
+            Icon::Stop => {
+                let r = Rect::from_center_size(rect.center(), Vec2::splat(TOOL * 0.34));
+                painter.rect_filled(r, 1.5, ink);
+            }
         }
     }
     let hover = match &key {
@@ -617,12 +658,17 @@ mod tests {
             .iter()
             .filter(|b| matches!(b.action, Action::Entry(_)))
             .count();
-        assert_eq!(tools.len(), entry + 1, "every entry key, and entry itself");
+        assert_eq!(
+            tools.len(),
+            entry + 4,
+            "every entry key, entry itself, play, mute and solo"
+        );
         let headings: Vec<&str> = sections.iter().map(|(h, _)| h.as_str()).collect();
         assert_eq!(
             headings,
             [
                 "Note entry",
+                "Playback",
                 "Values",
                 "Writing notes",
                 "Changing the last note",
@@ -640,6 +686,9 @@ mod tests {
             entry_on: false,
             entry: &entry,
             voice: 1,
+            playing: false,
+            muted: true,
+            soloed: false,
         };
         assert_eq!(kind(Action::ToggleEntry, &s), Kind::Mode(false));
         assert_eq!(
@@ -651,6 +700,11 @@ mod tests {
         );
         assert_eq!(kind(Action::Entry(E::Dot), &s), Kind::Mode(false));
         assert_eq!(kind(Action::Entry(E::Tie), &s), Kind::Button);
+        assert_eq!(kind(Action::Mute, &s), Kind::Mode(true));
+        assert_eq!(kind(Action::Solo, &s), Kind::Mode(false));
+        assert_eq!(icon(Action::Play, &s), Icon::Play);
+        let playing = State { playing: true, ..s };
+        assert_eq!(icon(Action::Play, &playing), Icon::Stop);
     }
 
     #[test]
@@ -661,6 +715,9 @@ mod tests {
             entry_on: true,
             entry: &entry,
             voice: 2,
+            playing: false,
+            muted: false,
+            soloed: false,
         };
         for (_, tools) in rows() {
             for a in tools {
@@ -671,7 +728,7 @@ mod tests {
                         }
                     }
                     Icon::Text(t) => assert!(t.chars().count() <= 10, "{a:?}: {t}"),
-                    Icon::Tied => {}
+                    Icon::Tied | Icon::Play | Icon::Stop => {}
                 }
             }
         }
