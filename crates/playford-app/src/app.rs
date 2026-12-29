@@ -23,6 +23,9 @@ use playford_session::entry::Key as EntryKey;
 
 /// Pixels to a staff space at actual size.
 const ZOOM: f32 = 10.0;
+/// The smallest zoom, pixels to a staff space: a spread of pages on a small
+/// screen.
+const MIN_ZOOM: f32 = 1.0;
 /// Room around the score, in staff spaces.
 const MARGIN: f32 = 2.0;
 
@@ -70,6 +73,9 @@ pub struct App {
     logo: crate::logo::Logo,
     /// Whether the About window is open.
     about: bool,
+    /// A fit asked for, made when the score is next drawn: two pages (`true`)
+    /// or one.
+    fit: Option<bool>,
     /// The AI panel's controls as of the last frame.
     ai_ids: Vec<egui::Id>,
 }
@@ -115,6 +121,7 @@ impl App {
             ai_ids: Vec::new(),
             logo: crate::logo::Logo::new(),
             about: false,
+            fit: None,
         }
     }
 
@@ -417,9 +424,18 @@ impl App {
                 self.zoom = if f == 0.0 {
                     ZOOM
                 } else {
-                    (self.zoom * f).clamp(3.0, 60.0)
+                    (self.zoom * f).clamp(MIN_ZOOM, 60.0)
                 };
                 self.editor.follow = true;
+            }
+            Ask::Fit(spread) => {
+                // Pages first, if the score is on one long line.
+                if !self.view.pages {
+                    self.view.pages = true;
+                    self.editor.set_pages(true);
+                    crate::files::remember_view(&self.view);
+                }
+                self.fit = Some(spread);
             }
         }
     }
@@ -795,6 +811,8 @@ impl App {
                     Action::ZoomIn,
                     Action::ZoomOut,
                     Action::ZoomReset,
+                    Action::FitPage,
+                    Action::FitSpread,
                     Action::ReadScreen,
                     Action::SayAll,
                     Action::CommandLine,
@@ -1020,8 +1038,60 @@ impl App {
         })
     }
 
+    /// Makes a fit asked for, when the score is on pages: zooms so the page with
+    /// the caret, or the two pages of the opening it is in (the first page on
+    /// its own, then 2 and 3, 4 and 5, as a printed score opens), fit `area`,
+    /// and says so. Gives the pages to scroll to, in staff spaces.
+    fn fit_pages(&mut self, area: Vec2) -> Option<playford_render::Rect> {
+        let spread = self.fit?;
+        let pages = self.editor.display.pages.clone();
+        let first = *pages.first()?;
+        self.fit = None;
+        let x = self
+            .editor
+            .caret_band()
+            .map(|b| (b.x0 + b.x1) / 2.0)
+            .or_else(|| self.editor.entry_line().map(|l| l.0));
+        let at = x
+            .and_then(|x| pages.iter().position(|p| p.x0 <= x && x <= p.x1))
+            .unwrap_or(0);
+        let shown: Vec<usize> = if !spread {
+            vec![at]
+        } else if at == 0 {
+            vec![0]
+        } else {
+            let left = at - (1 - at % 2);
+            (left..=left + 1).filter(|i| *i < pages.len()).collect()
+        };
+        let mut r = pages[shown[0]];
+        for i in &shown[1..] {
+            r = r.union(pages[*i]);
+        }
+        let (w, h) = if spread {
+            (
+                2.0 * first.width() + playford_render::PAGE_GAP,
+                first.height(),
+            )
+        } else {
+            (first.width(), first.height())
+        };
+        // A little room for the scroll bars.
+        let room = area - Vec2::splat(16.0);
+        self.zoom = (room.x / (w + 2.0 * MARGIN))
+            .min(room.y / (h + 2.0 * MARGIN))
+            .clamp(MIN_ZOOM, 60.0);
+        self.editor.follow = false;
+        let numbers: Vec<String> = shown.iter().map(|i| (i + 1).to_string()).collect();
+        self.editor.say(match numbers.as_slice() {
+            [one] => format!("page {one} fits the window"),
+            _ => format!("pages {} fit the window", numbers.join(" and ")),
+        });
+        Some(r)
+    }
+
     fn score(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let fitted = self.fit_pages(ui.available_size());
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             let sp = self.zoom;
             let d = &self.editor.display;
@@ -1083,6 +1153,10 @@ impl App {
             );
             let painter = ui.painter_at(clip);
             let at = |x: f32, y: f32| origin + Vec2::new(x, y) * sp;
+            if let Some(r) = fitted {
+                let r = Rect::from_min_max(at(r.x0, r.y0), at(r.x1, r.y1));
+                ui.scroll_to_rect(r, Some(egui::Align::Center));
+            }
             // The score is black on white in either theme, edged in the theme's
             // secondary colour so white stands apart from ivory.
             let edge = Stroke::new(1.0, crate::theme::palette(&ctx).secondary);
@@ -1689,6 +1763,88 @@ mod tests {
         h.run_ok();
         assert_eq!(said(&h), "About closed");
         assert!(h.query_by_label("About Playford").is_none());
+    }
+
+    #[test]
+    fn a_page_or_two_pages_fit_the_window() {
+        // Enough bars for three pages.
+        let mut ptf =
+            String::from("ptf 1\npart fl \"Flute\" clefs treble\nglobal 1: | time 4/4 |\n");
+        for b in 1..=120 {
+            ptf.push_str(&format!(
+                "fl {b}: | C5:8 D5:8 E5:8 F5:8 G5:8 A5:8 B5:8 C6:8 |\n"
+            ));
+        }
+        let editor = Editor::new(
+            playford_io::ptf::load(&ptf).unwrap(),
+            None,
+            "fit.ptf".into(),
+        );
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(1000.0, 700.0))
+            .build_eframe(|_| App::new(editor));
+        h.run_ok();
+        let cmd = egui::Modifiers::COMMAND;
+        // Fit Page turns page view on, and the first page is seen whole.
+        h.key_press_modifiers(cmd, Key::Num9);
+        h.run_ok();
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "page 1 fits the window");
+        let pages = h.state().editor.display.pages.clone();
+        assert!(pages.len() >= 3, "{} pages", pages.len());
+        let seen = h.state().seen;
+        let whole = |r: playford_render::Rect| {
+            seen.x0 <= r.x0 + 0.01
+                && r.x1 <= seen.x1 + 0.01
+                && seen.y0 <= r.y0 + 0.01
+                && r.y1 <= seen.y1 + 0.01
+        };
+        assert!(whole(pages[0]), "{seen:?} shows {:?}", pages[0]);
+        assert!(!whole(pages[1]));
+        if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+            let image = h.render().expect("renders");
+            image
+                .save(std::path::Path::new(&dir).join("fit-page.png"))
+                .unwrap();
+        }
+        // On to the second page: the opening of pages 2 and 3 fits.
+        let head = h
+            .state()
+            .editor
+            .display
+            .items
+            .iter()
+            .find(|i| {
+                matches!(i.owner, playford_render::Owner::Note(..))
+                    && i.bounds.x0 > pages[1].x0
+                    && i.bounds.x1 < pages[1].x1
+            })
+            .map(|i| i.bounds)
+            .unwrap();
+        h.state_mut()
+            .editor
+            .click((head.x0 + head.x1) / 2.0, (head.y0 + head.y1) / 2.0);
+        h.run_ok();
+        h.key_press_modifiers(cmd, Key::Num8);
+        h.run_ok();
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "pages 2 and 3 fit the window");
+        let seen = h.state().seen;
+        let whole = |r: playford_render::Rect| {
+            seen.x0 <= r.x0 + 0.01
+                && r.x1 <= seen.x1 + 0.01
+                && seen.y0 <= r.y0 + 0.01
+                && r.y1 <= seen.y1 + 0.01
+        };
+        assert!(whole(pages[1]) && whole(pages[2]), "{seen:?}");
+        if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+            let image = h.render().expect("renders");
+            image
+                .save(std::path::Path::new(&dir).join("fit-spread.png"))
+                .unwrap();
+        }
     }
 
     fn said(h: &Harness<'_, App>) -> String {

@@ -33,6 +33,8 @@ pub enum Ask {
     /// Read the bars on screen (the window knows which).
     ReadScreen,
     Zoom(f32),
+    /// Zoom so a page (`false`) or two pages side by side (`true`) fit the window.
+    Fit(bool),
     /// Open the help window at this page.
     Help(HelpPage),
     /// Play, or stop playing.
@@ -651,6 +653,8 @@ impl Editor {
             Action::ZoomIn => return Ask::Zoom(1.25),
             Action::ZoomOut => return Ask::Zoom(0.8),
             Action::ZoomReset => return Ask::Zoom(0.0),
+            Action::FitPage => return Ask::Fit(false),
+            Action::FitSpread => return Ask::Fit(true),
             Action::New => return Ask::New,
             Action::Open => return Ask::Open(None),
             Action::Save => return Ask::Save(self.path.clone()),

@@ -24,6 +24,8 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    FitPage,
+    FitSpread,
     New,
     Open,
     Save,
@@ -143,6 +145,8 @@ pub const KEYS: &[Binding] = &[
     b(Key::Plus, CMD, ZoomIn),
     b(Key::Minus, CMD, ZoomOut),
     b(Key::Num0, CMD, ZoomReset),
+    b(Key::Num9, CMD, FitPage),
+    b(Key::Num8, CMD, FitSpread),
     b(Key::N, CMD, New),
     b(Key::O, CMD, Open),
     b(Key::S, CMD, Save),
@@ -272,8 +276,10 @@ pub fn group(action: Action) -> &'static str {
         Extend(..) | ClearSelection => "Selecting",
         Where | ReadScreen | SayAll => "Reading",
         Undo | Redo | CommandLine => "Editing",
-        ZoomIn | ZoomOut | ZoomReset | NextPane | PrevPane | ToggleTools | ToggleAiPanel
-        | ToggleBottom | ScoreOnly | PageView | NextPartView | PrevPartView => "View",
+        ZoomIn | ZoomOut | ZoomReset | FitPage | FitSpread | NextPane | PrevPane | ToggleTools
+        | ToggleAiPanel | ToggleBottom | ScoreOnly | PageView | NextPartView | PrevPartView => {
+            "View"
+        }
         New | Open | Save | SaveAs | Export | Close => "Files",
         Keys => "Help",
         Play | Mute | Solo => "Playback",
@@ -364,6 +370,8 @@ pub fn name(action: Action) -> String {
         ZoomIn => "Zoom In".into(),
         ZoomOut => "Zoom Out".into(),
         ZoomReset => "Actual Size".into(),
+        FitPage => "Fit Page".into(),
+        FitSpread => "Fit Two Pages".into(),
         New => "New".into(),
         Open => "Open…".into(),
         Save => "Save".into(),
@@ -429,6 +437,11 @@ pub fn what(action: Action) -> String {
         ZoomIn => "zoom in".into(),
         ZoomOut => "zoom out".into(),
         ZoomReset => "actual size".into(),
+        FitPage => "zoom so the page with the caret fits the window, in page view".into(),
+        FitSpread => {
+            "zoom so two pages side by side, as the score opens, fit the window, in page view"
+                .into()
+        }
         New => "new score, in a new window".into(),
         Open => "open a score".into(),
         Save => "save".into(),
