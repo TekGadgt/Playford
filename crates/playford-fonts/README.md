@@ -1,6 +1,6 @@
 # playford-fonts
 
-Fonts for [Playford](https://github.com/TekGadgt/playford)'s text in any script. `playford-render` sets text Times cannot show (Arabic, Hebrew, Devanagari, Chinese and so on) from fonts passed in as bytes; this crate finds them. It looks on the computer first, then among fonts it has downloaded, and for a script neither has a font for it downloads the Noto serif font for that script, once, from Playford's font mirror at `https://fonts.playford.app/`. Each font is checked against its size and SHA-256 before it is kept, in the app's data folder (`playford/fonts`), with its license beside it.
+Fonts for [Playford](https://github.com/TekGadgt/playford)'s text in any script. `playford-render` sets text its bundled serif (Liberation Serif) cannot show (Arabic, Hebrew, Devanagari, Chinese and so on) from fonts passed in as bytes; this crate finds them. It looks on the computer first, then among fonts it has downloaded, and for a script neither has a font for it downloads the Noto serif font for that script, once, from Playford's font mirror at `https://fonts.playford.app/`. Each font is checked against its size and SHA-256 before it is kept, in the app's data folder (`playford/fonts`), with its license beside it.
 
 ```rust,no_run
 use std::collections::BTreeSet;

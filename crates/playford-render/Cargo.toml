@@ -4,7 +4,8 @@ description = "Engraving for Playford: lays a score out as positioned SMuFL glyp
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-# The code is MIT OR Apache-2.0; the bundled Bravura font is under the OFL.
+# The code is MIT OR Apache-2.0; the bundled Bravura and Liberation Serif fonts
+# are under the OFL.
 license = "(MIT OR Apache-2.0) AND OFL-1.1"
 repository.workspace = true
 homepage.workspace = true
@@ -15,10 +16,14 @@ categories = ["multimedia", "rendering"]
 keywords = ["music", "notation", "engraving", "smufl", "svg"]
 
 [features]
-default = ["bravura"]
+default = ["bravura", "serif"]
 # Bundles the Bravura font (SIL Open Font License, see assets/OFL.txt) for
 # `Font::bravura`. Without it, pass a SMuFL font and its metadata to `Font::new`.
 bravura = []
+# Bundles Liberation Serif (SIL Open Font License, see
+# assets/LiberationSerif-OFL.txt), which has Times's widths, for the PDF's text
+# and `TextFont::serif`. Without it, the PDF names Times and embeds nothing.
+serif = []
 
 [dependencies]
 playford-core.workspace = true

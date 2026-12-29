@@ -21,8 +21,9 @@
 //! one feature at a time behind the same [`Display`].
 //!
 //! This crate reads no files: a font comes in as bytes ([`Font::new`]), or is the
-//! bundled Bravura ([`Font::bravura`], the default `bravura` feature). Fonts for
-//! text Times cannot show come in as bytes too ([`TextFont::new`]); the
+//! bundled Bravura ([`Font::bravura`], the default `bravura` feature). The PDF's
+//! text is the bundled Liberation Serif (the default `serif` feature). Fonts for
+//! text it cannot show come in as bytes too ([`TextFont::new`]); the
 //! `playford-fonts` crate finds them on the computer or downloads them.
 //!
 //! [the design]: https://github.com/TekGadgt/playford/blob/main/docs/DESIGN.md
@@ -40,6 +41,8 @@ pub use font::{Cmd, Defaults, Font, FontError, Glyph};
 pub use layout::{PAGE_GAP, PageSize, SPACE_MM, View, layout, layout_pages, layout_view};
 pub use pdf::pdf;
 pub use svg::{DEFAULT_SCALE, svg};
+#[cfg(feature = "serif")]
+pub use text::SERIF_TTF;
 pub use text::{Piece, SetText, TextFont, TextGlyph, set_text};
 
 /// The README's examples, compiled and run as doctests.

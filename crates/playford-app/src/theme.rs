@@ -196,12 +196,8 @@ const REGULAR: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegible-Regu
 const BOLD: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegible-Bold.ttf");
 const MONO: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegibleMono-Regular.ttf");
 const FELL: &[u8] = include_bytes!("../assets/fonts/IMFeENrm28P.ttf");
-/// The score's text, as PDFs print it: Liberation Serif has Times's widths, so
-/// names, chord symbols and tempo marks take the room on screen they take on
-/// paper, where Times sets them.
-const SERIF: &[u8] = include_bytes!("../assets/fonts/LiberationSerif-Regular.ttf");
-
-/// The family for the score's text.
+/// The family for the score's text: the font the PDF sets it in (Liberation
+/// Serif, bundled by `playford-render`), so it looks on screen as on paper.
 pub fn score_text() -> egui::FontFamily {
     egui::FontFamily::Name("score".into())
 }
@@ -227,7 +223,7 @@ pub fn fonts(text: &[playford_render::TextFont]) -> egui::FontDefinitions {
         ("atkinson-bold", BOLD),
         ("atkinson-mono", MONO),
         ("fell", FELL),
-        ("serif", SERIF),
+        ("serif", playford_render::SERIF_TTF),
     ] {
         defs.font_data
             .insert(name.into(), Arc::new(FontData::from_static(bytes)));
@@ -328,7 +324,7 @@ mod tests {
         let defs = fonts(&[]);
         assert_eq!(defs.families[&score_text()][0], "serif");
         // Liberation Serif's widths are Times's, which the layout measures with.
-        let serif = playford_render::TextFont::new(SERIF.to_vec(), 0).unwrap();
+        let serif = playford_render::TextFont::serif();
         for (text, times) in [("W", 0.944), ("i", 0.278), ("m", 0.778), ("Flute", 2.056)] {
             let w = playford_render::set_text(text, std::slice::from_ref(&serif), false).width;
             assert!((w - times).abs() < 0.003, "{text}: {w}, Times {times}");

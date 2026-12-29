@@ -1,5 +1,6 @@
-//! Fonts for text the PDF writer's Times cannot show: anything outside Windows
-//! Latin 1, such as Greek, Cyrillic, Chinese, Japanese or Korean.
+//! Fonts for the PDF's text: the bundled Liberation Serif, and others for what it
+//! cannot show, such as Arabic, Chinese, Japanese or Korean (or, without the
+//! `serif` feature, for what Times cannot: anything outside Windows Latin 1).
 //!
 //! The PDF draws such characters from a font's outlines, as it draws music, so no
 //! font is embedded; the words stay searchable and can be copied. [`set_text`]
@@ -231,8 +232,38 @@ fn shape(
     x
 }
 
+/// Liberation Serif (SIL Open Font License 1.1, see
+/// `assets/LiberationSerif-OFL.txt`): Times's widths, in a font that may be
+/// bundled. The PDF sets its text in it, and the app shows the score's text in
+/// it, so the two look the same.
+#[cfg(feature = "serif")]
+pub const SERIF_TTF: &[u8] = include_bytes!("../assets/LiberationSerif-Regular.ttf");
+
 impl TextFont {
-    /// The characters of `display`'s text that Times cannot show.
+    /// The bundled Liberation Serif, the PDF's text font.
+    #[cfg(feature = "serif")]
+    pub fn serif() -> TextFont {
+        static SERIF: std::sync::OnceLock<TextFont> = std::sync::OnceLock::new();
+        SERIF
+            .get_or_init(|| TextFont::new(SERIF_TTF.to_vec(), 0).expect("the bundled serif loads"))
+            .clone()
+    }
+
+    /// Whether the PDF's own text font can show `ch`: Liberation Serif when it is
+    /// bundled, else Times, in Windows Latin 1.
+    pub fn base_has(ch: char) -> bool {
+        #[cfg(feature = "serif")]
+        {
+            TextFont::serif().has(ch)
+        }
+        #[cfg(not(feature = "serif"))]
+        {
+            crate::pdf::win_ansi_byte(ch).is_some()
+        }
+    }
+
+    /// The characters of `display`'s text that the PDF's own text font cannot
+    /// show (see [`TextFont::base_has`]).
     pub fn needed(display: &Display) -> BTreeSet<char> {
         display
             .items
@@ -242,7 +273,7 @@ impl TextFont {
                 _ => None,
             })
             .flat_map(|t| t.chars())
-            .filter(|c| crate::pdf::win_ansi_byte(*c).is_none())
+            .filter(|c| !c.is_whitespace() && !TextFont::base_has(*c))
             .collect()
     }
 

@@ -174,9 +174,9 @@ pub fn render(
     })
 }
 
-/// Fonts for the display's text that Times cannot show: from the computer, or
-/// downloaded from Playford's font mirror and kept, saying so on stderr. What no
-/// font has is said too; it is printed as a question mark.
+/// Fonts for the display's text that the PDF's own font cannot show: from the
+/// computer, or downloaded from Playford's font mirror and kept, saying so on
+/// stderr. What no font has is said too; it is left out of the PDF.
 fn text_fonts(display: &playford_render::Display) -> Vec<playford_render::TextFont> {
     let chars = playford_fonts::needed(display);
     if chars.is_empty() {

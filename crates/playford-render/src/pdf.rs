@@ -2,11 +2,16 @@
 //!
 //! Written by hand, with no dependencies: each music glyph used is drawn once from
 //! the font's outlines as a form and placed wherever it appears, so the file needs
-//! no music font; text is set in Times, one of the fonts every PDF reader has, so
-//! none is embedded. Characters Times cannot show (outside Windows Latin 1) are set
-//! in small Type 3 fonts made from the outlines of the [`TextFont`]s given, with a
-//! map back to Unicode, so they are text that can be found and copied, and still
-//! no font file is embedded; a character none of them has is written as `?`.
+//! no music font. Text is set in small Type 3 fonts made from the outlines of the
+//! glyphs it uses, with a map back to Unicode, so it is text that can be found
+//! and copied, and no font file is embedded: from the bundled Liberation Serif
+//! (Times's widths), so it looks as it does in the app and in every reader, and
+//! what that cannot show from the [`TextFont`]s given. A character none of them
+//! has is left out, with room for it.
+//!
+//! Without the `serif` feature, text is set in Times, one of the fonts every PDF
+//! reader has, and only what Times cannot show (outside Windows Latin 1) comes
+//! from the text fonts; a character none has is then written as `?`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -19,10 +24,15 @@ use crate::text::{Piece, SetText, TextFont, set_text};
 /// Points (1/72 inch) to the staff space.
 const PT: f32 = SPACE_MM / 25.4 * 72.0;
 
-/// The display as a PDF file, titled `title`, with text Times cannot show drawn
-/// from the first of `text_fonts` that has it (the `playford-fonts` crate finds
-/// some).
+/// The display as a PDF file, titled `title`, with text the PDF's own text font
+/// cannot show drawn from the first of `text_fonts` that has it (the
+/// `playford-fonts` crate finds some).
 pub fn pdf(display: &Display, font: &Font, title: &str, text_fonts: &[TextFont]) -> Vec<u8> {
+    #[cfg(feature = "serif")]
+    let text_fonts: &[TextFont] = &std::iter::once(TextFont::serif())
+        .chain(text_fonts.iter().cloned())
+        .collect::<Vec<_>>();
+    let times = !cfg!(feature = "serif");
     let pages: Vec<Rect> = if display.pages.is_empty() {
         vec![Rect::new(0.0, 0.0, display.width, display.height)]
     } else {
@@ -36,12 +46,12 @@ pub fn pdf(display: &Display, font: &Font, title: &str, text_fonts: &[TextFont])
             glyphs.entry(ch).or_insert(n);
         }
     }
-    // Each text set, in Times where it can be.
+    // Each text set, in the serif (or Times) where it can be.
     let sets: Vec<Option<SetText>> = display
         .items
         .iter()
         .map(|i| match &i.shape {
-            Shape::Text { text, .. } => Some(set_text(text, text_fonts, true)),
+            Shape::Text { text, .. } => Some(set_text(text, text_fonts, times)),
             _ => None,
         })
         .collect();
@@ -63,12 +73,12 @@ pub fn pdf(display: &Display, font: &Font, title: &str, text_fonts: &[TextFont])
     by_number.sort_by_key(|(k, _)| letters[k].0);
 
     let mut w = Writer::default();
-    // Objects: 1 catalog, 2 page tree, 3 font, 4 info, then a form per glyph, then
-    // a page and its contents for each page.
+    // Objects: 1 catalog, 2 page tree, 3 info, Times if it is used, then a form
+    // per glyph, then a page and its contents for each page.
     let catalog = w.reserve();
     let tree = w.reserve();
-    let times = w.reserve();
     let info = w.reserve();
+    let times = times.then(|| w.reserve());
     let forms: Vec<usize> = glyphs.iter().map(|_| w.reserve()).collect();
     // Per Type 3 font: the font, its map to Unicode, and a procedure per glyph.
     let type3: Vec<(usize, usize, Vec<usize>)> = letters
@@ -93,10 +103,12 @@ pub fn pdf(display: &Display, font: &Font, title: &str, text_fonts: &[TextFont])
             pages.len()
         ),
     );
-    w.object(
-        times,
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>",
-    );
+    if let Some(times) = times {
+        w.object(
+            times,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>",
+        );
+    }
     w.object(
         info,
         &format!("<< /Title {} /Producer (Playford) >>", text_string(title)),
@@ -122,8 +134,9 @@ pub fn pdf(display: &Display, font: &Font, title: &str, text_fonts: &[TextFont])
             .enumerate()
             .map(|(k, (f, _, _))| format!(" /L{k} {f} 0 R"))
             .collect();
+        let times = times.map_or(String::new(), |t| format!(" /F1 {t} 0 R"));
         format!(
-            "<< /Font << /F1 {times} 0 R{fonts} >> /XObject << {} >> >>",
+            "<< /Font <<{times}{fonts} >> /XObject << {} >> >>",
             xs.join(" ")
         )
     };
@@ -599,10 +612,23 @@ mod tests {
             "{}",
             &s[..400]
         );
-        // With no text fonts, no Type 3 font.
-        assert!(!s.contains("/Type3"));
-        // The title is set in Times, with its é as Latin 1 and its brackets escaped.
-        assert!(s.contains("(\\311tudes \\(No. 1\\)) Tj"), "the title");
+        #[cfg(not(feature = "serif"))]
+        {
+            // With no text fonts, no Type 3 font.
+            assert!(!s.contains("/Type3"));
+            // The title is set in Times, with its é as Latin 1 and its brackets
+            // escaped.
+            assert!(s.contains("(\\311tudes \\(No. 1\\)) Tj"), "the title");
+        }
+        #[cfg(feature = "serif")]
+        {
+            // The text is the serif's, drawn: no font is named or embedded, and
+            // the É maps back to itself.
+            assert!(!s.contains("/BaseFont") && !s.contains("/FontFile"));
+            assert_eq!(s.matches("/Subtype /Type3").count(), 1);
+            assert!(s.contains("> <00C9>\n"), "the É");
+            assert!(s.contains("> <0028>\n"), "the bracket");
+        }
     }
 
     /// The file as text, a byte to a character so offsets agree, once it is checked
@@ -655,6 +681,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "serif")]
+    fn text_is_the_serif_s_and_what_it_cannot_show_the_text_fonts() {
+        let font = Font::bravura();
+        // Bravura stands in for a text font: it has the clefs, and nothing has ☃.
+        let text = TextFont::new(include_bytes!("../assets/Bravura.otf").to_vec(), 0).unwrap();
+        let doc = playford_io::ptf::load(
+            "ptf 1\ntitle \"Clefs \u{E050}\u{E062} Ωμέγα \u{2603}\"\npart p \"P\" clefs treble\nglobal 1: | time 4/4 |\np 1: | C5:1 |\n",
+        )
+        .unwrap();
+        let d = layout_pages(doc.score(), &font, &PageSize::letter());
+        // The serif has Greek; only the clefs and the snowman are wanted.
+        assert_eq!(
+            TextFont::needed(&d).into_iter().collect::<String>(),
+            "\u{2603}\u{E050}\u{E062}"
+        );
+        let s = well_formed(&pdf(&d, &font, "t", &[text]));
+        assert!(!s.contains("Times"));
+        // The clefs come from the text font, mapped back to their characters, as
+        // does the Greek from the serif; the snowman is left out.
+        assert!(s.contains("> <E050>\n") && s.contains("> <E062>\n"));
+        assert!(s.contains("> <03A9>\n"), "Ω");
+        assert!(!s.contains("<2603>"));
+    }
+
+    #[test]
+    #[cfg(not(feature = "serif"))]
     fn text_times_cannot_show_is_set_from_the_text_fonts_as_text() {
         let font = Font::bravura();
         // Bravura stands in for a text font: it has the clefs, and nothing has ☃.

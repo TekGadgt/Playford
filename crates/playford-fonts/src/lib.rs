@@ -1,6 +1,6 @@
 //! Fonts for Playford's text in any script.
 //!
-//! Text that Times (the PDF's own font) cannot show, such as Arabic, Hebrew,
+//! Text that the PDF's own font (the bundled Liberation Serif) cannot show, such as Arabic, Hebrew,
 //! Devanagari or Chinese lyrics and part names, is set from other fonts. They are
 //! looked for on the computer first; for what the computer has no font for, a
 //! Noto font is downloaded once from Playford's font mirror
@@ -53,7 +53,7 @@ pub struct Found {
     pub wanted: Vec<&'static Known>,
 }
 
-/// The characters of `display`'s text that Times cannot show.
+/// The characters of `display`'s text that the PDF's own font cannot show.
 pub fn needed(display: &Display) -> BTreeSet<char> {
     TextFont::needed(display)
 }
