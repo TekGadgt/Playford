@@ -181,16 +181,38 @@ impl Editor {
         self.work.focus_event()
     }
 
-    /// The caret's box, in staff spaces.
+    /// The caret's box, in staff spaces: what the event draws.
+    #[cfg(test)]
     pub fn caret_box(&mut self) -> Option<Rect> {
         let e = self.caret()?;
         self.display.event_bounds(e)
     }
 
-    /// The selection's box, when there is a selection.
+    /// An event's band: across the event, and down the whole of its staff, a
+    /// space beyond the outer lines, or further for what reaches past them.
+    fn band(&self, event: EventId) -> Option<Rect> {
+        let b = self.display.event_bounds(event)?;
+        let staff = self.work.doc().score().event_loc(event)?.staff;
+        let top = self.display.staff_top(staff)?;
+        Some(Rect {
+            x0: b.x0,
+            x1: b.x1,
+            y0: b.y0.min(top - 1.0),
+            y1: b.y1.max(top + 5.0),
+        })
+    }
+
+    /// The caret's band, as it is highlighted: the event, the staff's full height.
+    pub fn caret_band(&mut self) -> Option<Rect> {
+        let e = self.caret()?;
+        self.band(e)
+    }
+
+    /// The selection's box, when there is a selection: from the band of one end to
+    /// the band of the other, so it covers every staff between.
     pub fn selection_box(&mut self) -> Option<Rect> {
-        let a = self.display.event_bounds(self.anchor?)?;
-        Some(a.union(self.caret_box()?))
+        let a = self.band(self.anchor?)?;
+        Some(a.union(self.caret_band()?))
     }
 
     /// What to play: the selection, or from the caret to the end, following the
@@ -710,6 +732,10 @@ mod tests {
         assert_eq!(e.here, e.said);
         assert!(e.follow);
         assert!(e.caret_box().unwrap().x0 > first.x0);
+        // The caret's band is the staff's full height, whatever the event: a
+        // whole-bar rest and a note are highlighted alike.
+        let band = e.caret_band().unwrap();
+        assert!(band.height() >= 6.0, "{band:?}");
         e.act(Action::Move("down", ""));
         assert!(e.said.contains("Cello"), "{}", e.said);
         e.act(Action::Move("down", ""));

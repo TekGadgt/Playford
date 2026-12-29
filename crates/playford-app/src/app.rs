@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align2, Color32, Event, EventFilter, FontId, Key, Mesh, Rect, Sense, Shape, Stroke,
-    StrokeKind, Vec2, accesskit,
+    self, Align2, Color32, Event, EventFilter, FontId, Key, Mesh, Rect, Sense, Shape, Stroke, Vec2,
+    accesskit,
 };
 use playford_core::PartId;
 use playford_render::Anchor;
@@ -749,6 +749,37 @@ impl App {
             painter.rect_filled(rect, 0.0, Color32::WHITE);
             let ink = Color32::BLACK;
             let at = |x: f32, y: f32| origin + Vec2::new(x, y) * sp;
+            let blue = Color32::from_rgb(20, 90, 220);
+            let to_screen = |b: playford_render::Rect| {
+                Rect::from_min_max(at(b.x0 - 0.3, b.y0), at(b.x1 + 0.3, b.y1))
+            };
+            // The marks go under the ink: a tint for the selection and the caret,
+            // whose band is the staff's full height, so a whole rest and a
+            // sixteenth are highlighted alike.
+            if let Some(sel) = self.editor.selection_box() {
+                painter.rect_filled(to_screen(sel), 3.0, blue.gamma_multiply(0.12));
+            }
+            let tint = if resp.has_focus() {
+                blue.gamma_multiply(0.28)
+            } else {
+                Color32::GRAY.gamma_multiply(0.25)
+            };
+            let mut entry_line = None;
+            if let Some((x, y0, y1)) = self.editor.entry_line() {
+                entry_line = Some((x, y0, y1));
+                if self.editor.follow {
+                    let r = Rect::from_min_max(at(x, y0), at(x, y1));
+                    ui.scroll_to_rect(r.expand(6.0 * sp), None);
+                    self.editor.follow = false;
+                }
+            } else if let Some(b) = self.editor.caret_band() {
+                let r = to_screen(b);
+                painter.rect_filled(r, 3.0, tint);
+                if self.editor.follow {
+                    ui.scroll_to_rect(r.expand(4.0 * sp), None);
+                    self.editor.follow = false;
+                }
+            }
             let mut mesh = Mesh::default();
             for strip in self
                 .editor
@@ -793,38 +824,14 @@ impl App {
             }
             painter.add(Shape::mesh(mesh));
 
-            let blue = Color32::from_rgb(20, 90, 220);
-            let to_screen = |b: playford_render::Rect| {
-                Rect::from_min_max(at(b.x0 - 0.3, b.y0 - 0.3), at(b.x1 + 0.3, b.y1 + 0.3))
-            };
-            if let Some(sel) = self.editor.selection_box() {
-                painter.rect_filled(to_screen(sel), 2.0, blue.gamma_multiply(0.15));
-            }
-            if let Some((x, y0, y1)) = self.editor.entry_line() {
-                // Entry: a bar where the next note goes, the event box fainter.
+            if let Some((x, y0, y1)) = entry_line {
+                // Entry: a bar where the next note goes, over the ink.
                 let color = if resp.has_focus() {
                     blue
                 } else {
                     Color32::GRAY
                 };
                 painter.line_segment([at(x, y0), at(x, y1)], Stroke::new(2.5, color));
-                if self.editor.follow {
-                    let r = Rect::from_min_max(at(x, y0), at(x, y1));
-                    ui.scroll_to_rect(r.expand(6.0 * sp), None);
-                    self.editor.follow = false;
-                }
-            } else if let Some(b) = self.editor.caret_box() {
-                let r = to_screen(b);
-                let color = if resp.has_focus() {
-                    blue
-                } else {
-                    Color32::GRAY
-                };
-                painter.rect_stroke(r, 2.0, Stroke::new(2.0, color), StrokeKind::Outside);
-                if self.editor.follow {
-                    ui.scroll_to_rect(r.expand(4.0 * sp), None);
-                    self.editor.follow = false;
-                }
             }
         });
     }
