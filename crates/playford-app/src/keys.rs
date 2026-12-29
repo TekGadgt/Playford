@@ -134,17 +134,10 @@ pub const KEYS: &[Binding] = &[
 ];
 
 /// Keys that work only while note entry is on, ahead of the others: letters write
-/// notes rather than doing anything else.
+/// notes rather than doing anything else. In the order the sidebar and the guide
+/// show them: values first, as a note's value is chosen before its pitch.
 pub const ENTRY_KEYS: &[Binding] = &[
     b(Key::Escape, NONE, ToggleEntry),
-    b(Key::A, NONE, Entry(E::Letter(Step::A))),
-    b(Key::B, NONE, Entry(E::Letter(Step::B))),
-    b(Key::C, NONE, Entry(E::Letter(Step::C))),
-    b(Key::D, NONE, Entry(E::Letter(Step::D))),
-    b(Key::E, NONE, Entry(E::Letter(Step::E))),
-    b(Key::F, NONE, Entry(E::Letter(Step::F))),
-    b(Key::G, NONE, Entry(E::Letter(Step::G))),
-    b(Key::R, NONE, Entry(E::Rest)),
     b(Key::Num1, NONE, Entry(E::Value(BaseValue::SixtyFourth))),
     b(Key::Num2, NONE, Entry(E::Value(BaseValue::ThirtySecond))),
     b(Key::Num3, NONE, Entry(E::Value(BaseValue::Sixteenth))),
@@ -154,12 +147,19 @@ pub const ENTRY_KEYS: &[Binding] = &[
     b(Key::Num7, NONE, Entry(E::Value(BaseValue::Whole))),
     b(Key::Num8, NONE, Entry(E::Value(BaseValue::Breve))),
     b(Key::Period, NONE, Entry(E::Dot)),
+    b(Key::A, NONE, Entry(E::Letter(Step::A))),
+    b(Key::B, NONE, Entry(E::Letter(Step::B))),
+    b(Key::C, NONE, Entry(E::Letter(Step::C))),
+    b(Key::D, NONE, Entry(E::Letter(Step::D))),
+    b(Key::E, NONE, Entry(E::Letter(Step::E))),
+    b(Key::F, NONE, Entry(E::Letter(Step::F))),
+    b(Key::G, NONE, Entry(E::Letter(Step::G))),
+    b(Key::R, NONE, Entry(E::Rest)),
     b(Key::Equals, NONE, Entry(E::Sharp)),
     b(Key::Minus, NONE, Entry(E::Flat)),
     b(Key::Num0, NONE, Entry(E::Natural)),
     b(Key::Quote, NONE, Entry(E::OctaveUp)),
     b(Key::Comma, NONE, Entry(E::OctaveDown)),
-    b(Key::T, NONE, Entry(E::Tie)),
     b(Key::Num2, SHIFT, Entry(E::Tuplet(2))),
     b(Key::Num3, SHIFT, Entry(E::Tuplet(3))),
     b(Key::Num4, SHIFT, Entry(E::Tuplet(4))),
@@ -175,6 +175,7 @@ pub const ENTRY_KEYS: &[Binding] = &[
     b(Key::Num7, ALT, Entry(E::Interval(7))),
     b(Key::Num8, ALT, Entry(E::Interval(8))),
     b(Key::Q, NONE, Entry(E::Chord)),
+    b(Key::T, NONE, Entry(E::Tie)),
     b(Key::I, NONE, Entry(E::Insert)),
     b(Key::V, NONE, Entry(E::Voice)),
     b(Key::Backspace, NONE, Entry(E::Back)),

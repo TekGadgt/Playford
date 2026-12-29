@@ -55,6 +55,8 @@ pub struct App {
     tool_ids: Vec<egui::Id>,
     /// What is being typed into the sidebar's properties.
     fields: crate::sidebar::Fields,
+    /// The sidebar's glyphs.
+    icons: crate::sidebar::Icons,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,6 +89,7 @@ impl App {
             tools: true,
             tool_ids: Vec::new(),
             fields: Default::default(),
+            icons: crate::sidebar::Icons::new(playford_render::Font::bravura()),
         }
     }
 
@@ -962,9 +965,9 @@ impl eframe::App for App {
 
         let mut ids = Vec::new();
         if self.tools {
-            egui::Panel::right("tools")
+            egui::Panel::left("tools")
                 .resizable(true)
-                .default_size(230.0)
+                .default_size(350.0)
                 .show(ui, |ui| {
                     let props = self.editor.props();
                     let entry = self.editor.entry();
@@ -974,8 +977,14 @@ impl eframe::App for App {
                         voice: entry.caret().map_or(1, |c| c.voice),
                     };
                     use crate::sidebar::Used;
-                    match crate::sidebar::ui(ui, &state, props.as_ref(), &mut self.fields, &mut ids)
-                    {
+                    match crate::sidebar::ui(
+                        ui,
+                        &state,
+                        props.as_ref(),
+                        &mut self.fields,
+                        &mut self.icons,
+                        &mut ids,
+                    ) {
                         None => {}
                         Some(Used::Tool(a)) => {
                             // A tool of entry turns entry on first; either way the

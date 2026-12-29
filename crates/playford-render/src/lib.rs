@@ -27,7 +27,7 @@
 
 mod display;
 mod font;
-mod glyphs;
+pub mod glyphs;
 mod layout;
 mod svg;
 

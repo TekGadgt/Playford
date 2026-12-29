@@ -2,14 +2,22 @@
 //! work by mouse, beside the score, and the properties at the caret.
 //!
 //! Its tools are the entry keys' actions, from the key table, named and described
-//! by the action list, in the shortcuts guide's groups, so the sidebar, the menus,
-//! the guide and the keys cannot disagree. Each tool shows its key, and the ones
-//! that are on or off show which: to a screen reader the values are radio buttons
-//! and the modes check boxes, each with its key and what it does. Using a tool puts
-//! the keyboard back in the score, and so does changing a property.
+//! by the action list, a row for each of the shortcuts guide's groups, so the
+//! sidebar, the menus, the guide and the keys cannot disagree. A tool is drawn as
+//! its music: the note of its value, the accidental, the rest, the tuplet's number,
+//! in the score's own font (Bravura), with its name and key when the pointer rests
+//! on it. To a screen reader each has its name, key and what it does; the values
+//! are radio buttons and the modes check boxes. Using a tool puts the keyboard back
+//! in the score, and so does changing a property.
 
-use eframe::egui::{self, accesskit};
+use std::collections::HashMap;
+
+use eframe::egui::{self, Color32, Rect, Sense, Vec2, accesskit};
+use playford_render::Font;
+use playford_render::glyphs as g;
 use playford_session::entry::{Entry, Key as E};
+
+use crate::mesh::Tris;
 
 use crate::keys::{self, Action};
 use crate::props::{self, Change, Props};
@@ -83,8 +91,9 @@ pub fn kind(action: Action, s: &State) -> Kind {
     }
 }
 
-/// The sidebar's sections: a heading and its tools, in the key table's order.
-pub fn sections() -> Vec<(String, Vec<Action>)> {
+/// The sidebar's rows of tools: note entry itself, then one row for each of the
+/// shortcuts guide's groups, in the key table's order.
+pub fn rows() -> Vec<(String, Vec<Action>)> {
     let mut out: Vec<(String, Vec<Action>)> =
         vec![("Note entry".into(), vec![Action::ToggleEntry])];
     for b in keys::ENTRY_KEYS {
@@ -92,17 +101,137 @@ pub fn sections() -> Vec<(String, Vec<Action>)> {
             continue;
         }
         let group = keys::group(b.action);
-        let heading = keys::capital(group.strip_prefix("Note entry: ").unwrap_or(group));
-        match out.iter_mut().find(|(h, _)| *h == heading) {
+        let name = keys::capital(group.strip_prefix("Note entry: ").unwrap_or(group));
+        match out.iter_mut().find(|(h, _)| *h == name) {
             Some((_, tools)) if !tools.contains(&b.action) => tools.push(b.action),
             Some(_) => {}
-            None => out.push((heading, vec![b.action])),
+            None => out.push((name, vec![b.action])),
         }
     }
     out
 }
 
-/// The tools in their sections and the properties at the caret, drawn; returns
+/// How a tool is drawn: glyphs of the music font, each placed in staff spaces and
+/// the whole scaled by `size`, or a few words where music has no sign.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Icon {
+    Glyphs(Vec<(char, f32, f32)>, f32),
+    Text(String),
+    /// Two quarter notes with a tie: the font's own tie is too small at this size.
+    Tied,
+}
+
+/// The tie icon's notes.
+const TIED: [(char, f32, f32); 2] = [(g::MET_QUARTER, 0.0, -0.5), (g::MET_QUARTER, 2.2, -0.5)];
+
+/// The icon for a tool.
+pub fn icon(action: Action, s: &State) -> Icon {
+    let one = |ch: char, size: f32| Icon::Glyphs(vec![(ch, 0.0, 0.0)], size);
+    let Action::Entry(key) = action else {
+        return Icon::Text("Note entry".into());
+    };
+    match key {
+        E::Value(v) => one(g::note(v), 1.0),
+        E::Dot => one(g::DOT, 1.6),
+        E::Letter(step) => Icon::Text(step.letter().to_string()),
+        E::Rest => one(g::REST_QUARTER, 1.0),
+        E::Sharp => one(g::SHARP, 1.0),
+        E::Flat => one(g::FLAT, 1.0),
+        E::Natural => one(g::NATURAL, 1.0),
+        // An 8 with an arrow: an octave up or down.
+        E::OctaveUp => Icon::Glyphs(vec![(g::TIME_8, 0.0, 0.0), (g::ARROW_UP, 1.9, 1.05)], 1.0),
+        E::OctaveDown => Icon::Glyphs(vec![(g::TIME_8, 0.0, 0.0), (g::ARROW_DOWN, 1.9, 1.05)], 1.0),
+        E::Tuplet(n) => one(
+            char::from_u32(g::TUPLET_0 as u32 + u32::from(n)).unwrap_or(g::TUPLET_3),
+            1.5,
+        ),
+        // Three noteheads stacked in thirds.
+        E::Chord => Icon::Glyphs(
+            vec![
+                (g::NOTEHEAD_BLACK, 0.0, 0.0),
+                (g::NOTEHEAD_BLACK, 0.0, -1.0),
+                (g::NOTEHEAD_BLACK, 0.0, -2.0),
+            ],
+            1.0,
+        ),
+        E::Interval(n) => Icon::Text(format!("+{n}")),
+        // Two quarter notes, the tie drawn under them as a curve.
+        E::Tie => Icon::Tied,
+        E::Insert => Icon::Text("Ins".into()),
+        E::Voice => Icon::Text(format!("V{}", s.voice)),
+        E::Back => one(g::ARROW_LEFT, 1.2),
+        E::Skip => one(g::ARROW_RIGHT, 1.2),
+    }
+}
+
+/// The glyphs' triangles, made once each.
+pub struct Icons {
+    font: Font,
+    tris: HashMap<char, Tris>,
+}
+
+impl Icons {
+    pub fn new(font: Font) -> Icons {
+        Icons {
+            font,
+            tris: HashMap::new(),
+        }
+    }
+
+    /// Paints glyphs centred in `rect`, as large as `size` allows and no larger
+    /// than fits. Returns where the glyphs' origin went and a staff space in pixels.
+    fn paint(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        parts: &[(char, f32, f32)],
+        size: f32,
+        ink: Color32,
+    ) -> Option<(egui::Pos2, f32)> {
+        let mut b: Option<playford_render::Rect> = None;
+        for &(ch, dx, dy) in parts {
+            let r = self.font.bounds(ch);
+            let r = playford_render::Rect {
+                x0: r.x0 + dx,
+                y0: r.y0 + dy,
+                x1: r.x1 + dx,
+                y1: r.y1 + dy,
+            };
+            b = Some(b.map_or(r, |a| a.union(r)));
+        }
+        let b = b?;
+        let room = rect.shrink(5.0);
+        let px = (6.5 * size)
+            .min(room.width() / b.width().max(0.01))
+            .min(room.height() / b.height().max(0.01));
+        let origin = rect.center() - Vec2::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0) * px;
+        // Meshes are not smoothed, so a stem a fraction of a pixel wide would
+        // vanish at this size: each glyph is laid down a few times, half a pixel
+        // apart, so its thinnest strokes are still seen.
+        const SPREAD: [(f32, f32); 5] =
+            [(0.0, 0.0), (-0.5, 0.0), (0.5, 0.0), (0.0, -0.4), (0.0, 0.4)];
+        let mut mesh = egui::Mesh::default();
+        for &(ch, dx, dy) in parts {
+            let font = &self.font;
+            let t = self
+                .tris
+                .entry(ch)
+                .or_insert_with(|| crate::mesh::glyph(font, ch));
+            for (sx, sy) in SPREAD {
+                let base = mesh.vertices.len() as u32;
+                for v in &t.vertices {
+                    let at = origin + Vec2::new(v[0] + dx, v[1] + dy) * px + Vec2::new(sx, sy);
+                    mesh.colored_vertex(at, ink);
+                }
+                mesh.indices.extend(t.indices.iter().map(|i| i + base));
+            }
+        }
+        ui.painter().add(egui::Shape::mesh(mesh));
+        Some((origin, px))
+    }
+}
+
+/// The properties at the caret and the tools, a row to each group, drawn; returns
 /// what was used, if anything. `ids` gathers each control's widget ID, so the
 /// window knows when the sidebar has the keyboard and where to put it.
 pub fn ui(
@@ -110,6 +239,7 @@ pub fn ui(
     s: &State,
     p: Option<&Props>,
     fields: &mut Fields,
+    icons: &mut Icons,
     ids: &mut Vec<egui::Id>,
 ) -> Option<Used> {
     let mut used = None;
@@ -130,23 +260,17 @@ pub fn ui(
             }
             ui.add_space(6.0);
             ui.separator();
-            if s.entry_on {
-                let value = playford_core::NoteValue::new(s.entry.value, s.entry.dots);
-                let dots = if value.dots > 0 { "dotted " } else { "" };
-                ui.weak(format!("{dots}{}, voice {}", value.base.name(), s.voice));
-            } else {
-                ui.weak("Note entry is off: a tool turns it on.");
-            }
-            for (heading, tools) in sections() {
-                ui.add_space(6.0);
-                self::heading(ui, &heading);
+            ui.add_space(4.0);
+            ui.spacing_mut().item_spacing = Vec2::splat(3.0);
+            for (_, tools) in rows() {
                 ui.horizontal_wrapped(|ui| {
                     for action in tools {
-                        if tool(ui, action, kind(action, s), ids) {
+                        if tool(ui, action, s, icons, ids) {
                             used = Some(Used::Tool(action));
                         }
                     }
                 });
+                ui.add_space(5.0);
             }
         });
     used
@@ -171,7 +295,9 @@ fn properties(
 ) -> Option<Used> {
     let mut used = None;
     ui.label(format!("Bar {}, {}", p.bar, p.part));
-    ui.weak(keys::capital(&p.transposition));
+    if p.transposition != "concert pitch" {
+        ui.weak(keys::capital(&p.transposition));
+    }
     let entered = |ui: &egui::Ui, r: &egui::Response| {
         r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     };
@@ -304,20 +430,94 @@ fn tempo(p: &Props, f: &Fields) -> Used {
     }
 }
 
-/// One tool: a button with its name and key. Returns whether it was used.
-fn tool(ui: &mut egui::Ui, action: Action, kind: Kind, ids: &mut Vec<egui::Id>) -> bool {
+/// One tool: its icon on a button, its name and key on hover. Returns whether it
+/// was used.
+fn tool(
+    ui: &mut egui::Ui,
+    action: Action,
+    s: &State,
+    icons: &mut Icons,
+    ids: &mut Vec<egui::Id>,
+) -> bool {
     let name = keys::name(action);
     let key = keys::shortcut_for(action);
+    let kind = kind(action, s);
     let on = matches!(kind, Kind::Choice(true) | Kind::Mode(true));
-    let mut button = egui::Button::new(&name).selected(on);
-    // A letter's key is its name: shown once.
-    if let Some(k) = key.as_ref().filter(|k| **k != name) {
-        button = button.shortcut_text(egui::RichText::new(k).weak());
+    let icon = icon(action, s);
+    let font = egui::FontId::proportional(15.0);
+    let size = match &icon {
+        Icon::Glyphs(..) | Icon::Tied => Vec2::splat(38.0),
+        Icon::Text(t) if t.chars().count() == 1 => Vec2::splat(38.0),
+        Icon::Text(t) => {
+            let w = ui.fonts_mut(|f| {
+                f.layout_no_wrap(t.clone(), font.clone(), Color32::WHITE)
+                    .size()
+                    .x
+            });
+            Vec2::new((w + 14.0).max(38.0), 38.0)
+        }
+    };
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    let v = ui.style().interact_selectable(&r, on);
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            v.corner_radius,
+            if on {
+                ui.visuals().selection.bg_fill
+            } else {
+                v.weak_bg_fill
+            },
+            v.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        if r.has_focus() {
+            painter.rect_stroke(
+                rect.expand(1.5),
+                v.corner_radius,
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Outside,
+            );
+        }
+        let ink = if on {
+            ui.visuals().selection.stroke.color
+        } else {
+            v.text_color()
+        };
+        match &icon {
+            Icon::Glyphs(parts, size) => {
+                icons.paint(ui, rect, parts, *size, ink);
+            }
+            Icon::Tied => {
+                let lifted = rect.translate(Vec2::new(0.0, -3.0));
+                if let Some((o, px)) = icons.paint(ui, lifted, &TIED, 1.0, ink) {
+                    // From under the first notehead to under the second.
+                    let at = |x: f32, y: f32| o + Vec2::new(x, y) * px;
+                    let curve = egui::epaint::CubicBezierShape::from_points_stroke(
+                        [at(0.5, 0.6), at(1.1, 1.5), at(2.3, 1.5), at(2.9, 0.6)],
+                        false,
+                        Color32::TRANSPARENT,
+                        egui::Stroke::new(1.6, ink),
+                    );
+                    painter.add(curve);
+                }
+            }
+            Icon::Text(t) => {
+                painter.text(rect.center(), egui::Align2::CENTER_CENTER, t, font, ink);
+            }
+        }
     }
-    let r = ui.add(button).on_hover_text(keys::what(action));
+    let hover = match &key {
+        Some(k) => format!("{name} ({k})"),
+        None => name.clone(),
+    };
+    let r = r.on_hover_text(hover);
     ids.push(r.id);
     let what = keys::what(action);
+    r.widget_info(|| egui::WidgetInfo::selected(accesskit::Role::Button, true, on, &name));
     ui.ctx().accesskit_node_builder(r.id, |n| {
+        n.set_role(accesskit::Role::Button);
         n.set_label(name);
         n.set_description(what);
         if let Some(k) = key {
@@ -351,7 +551,7 @@ mod tests {
 
     #[test]
     fn the_sidebar_has_every_entry_tool_once_in_the_guide_s_groups() {
-        let sections = sections();
+        let sections = rows();
         let tools: Vec<Action> = sections.iter().flat_map(|(_, t)| t.clone()).collect();
         let entry = keys::ENTRY_KEYS
             .iter()
@@ -363,12 +563,12 @@ mod tests {
             headings,
             [
                 "Note entry",
-                "Writing notes",
                 "Values",
+                "Writing notes",
                 "Changing the last note",
-                "More",
                 "Tuplets",
-                "Chords"
+                "Chords",
+                "More"
             ]
         );
     }
@@ -391,5 +591,30 @@ mod tests {
         );
         assert_eq!(kind(Action::Entry(E::Dot), &s), Kind::Mode(false));
         assert_eq!(kind(Action::Entry(E::Tie), &s), Kind::Button);
+    }
+
+    #[test]
+    fn every_tool_s_glyphs_are_in_the_font() {
+        let font = Font::bravura();
+        let entry = Entry::default();
+        let s = State {
+            entry_on: true,
+            entry: &entry,
+            voice: 2,
+        };
+        for (_, tools) in rows() {
+            for a in tools {
+                match icon(a, &s) {
+                    Icon::Glyphs(parts, _) => {
+                        for (ch, _, _) in parts {
+                            assert!(font.glyph(ch).is_some(), "{a:?}: {ch:?}");
+                        }
+                    }
+                    Icon::Text(t) => assert!(t.chars().count() <= 10, "{a:?}: {t}"),
+                    Icon::Tied => {}
+                }
+            }
+        }
+        assert_eq!(icon(Action::Entry(E::Voice), &s), Icon::Text("V2".into()));
     }
 }

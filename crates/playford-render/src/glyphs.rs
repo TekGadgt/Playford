@@ -1,5 +1,5 @@
-//! The SMuFL glyphs the layout draws: their names (which key the font's metadata)
-//! and code points.
+//! The SMuFL glyphs Playford draws, in the score and on the app's tool buttons:
+//! their names (which key the font's metadata) and code points.
 
 use playford_core::{BaseValue, Clef};
 
@@ -35,12 +35,16 @@ glyphs! {
     NOTEHEAD_WHOLE = "noteheadWhole", '\u{E0A2}';
     NOTEHEAD_HALF = "noteheadHalf", '\u{E0A3}';
     NOTEHEAD_BLACK = "noteheadBlack", '\u{E0A4}';
-    MET_WHOLE = "metNoteWhole", '\u{E1D2}';
-    MET_HALF = "metNoteHalfUp", '\u{E1D3}';
-    MET_QUARTER = "metNoteQuarterUp", '\u{E1D5}';
-    MET_8TH = "metNote8thUp", '\u{E1D7}';
-    MET_16TH = "metNote16thUp", '\u{E1D9}';
+    NOTE_DOUBLE_WHOLE = "noteDoubleWhole", '\u{E1D0}';
+    MET_WHOLE = "noteWhole", '\u{E1D2}';
+    MET_HALF = "noteHalfUp", '\u{E1D3}';
+    MET_QUARTER = "noteQuarterUp", '\u{E1D5}';
+    MET_8TH = "note8thUp", '\u{E1D7}';
+    MET_16TH = "note16thUp", '\u{E1D9}';
+    NOTE_32ND = "note32ndUp", '\u{E1DB}';
+    NOTE_64TH = "note64thUp", '\u{E1DD}';
     DOT = "augmentationDot", '\u{E1E7}';
+    TEXT_TIE = "textTie", '\u{E1FD}';
     FLAG_8_UP = "flag8thUp", '\u{E240}';
     FLAG_8_DOWN = "flag8thDown", '\u{E241}';
     FLAG_16_UP = "flag16thUp", '\u{E242}';
@@ -75,6 +79,24 @@ glyphs! {
     TUPLET_7 = "tuplet7", '\u{E887}';
     TUPLET_8 = "tuplet8", '\u{E888}';
     TUPLET_9 = "tuplet9", '\u{E889}';
+    ARROW_UP = "arrowBlackUp", '\u{EB60}';
+    ARROW_RIGHT = "arrowBlackRight", '\u{EB62}';
+    ARROW_DOWN = "arrowBlackDown", '\u{EB64}';
+    ARROW_LEFT = "arrowBlackLeft", '\u{EB66}';
+}
+
+/// A note value as a single note with its stem and flags, for a tool button.
+pub fn note(base: BaseValue) -> char {
+    match base {
+        BaseValue::Breve => NOTE_DOUBLE_WHOLE,
+        BaseValue::Whole => MET_WHOLE,
+        BaseValue::Half => MET_HALF,
+        BaseValue::Quarter => MET_QUARTER,
+        BaseValue::Eighth => MET_8TH,
+        BaseValue::Sixteenth => MET_16TH,
+        BaseValue::ThirtySecond => NOTE_32ND,
+        _ => NOTE_64TH,
+    }
 }
 
 pub fn notehead(base: BaseValue) -> char {
@@ -156,5 +178,34 @@ pub fn metronome(base: BaseValue) -> char {
         BaseValue::Quarter => MET_QUARTER,
         BaseValue::Eighth => MET_8TH,
         _ => MET_16TH,
+    }
+}
+
+#[cfg(all(test, feature = "bravura"))]
+mod tests {
+    /// Each code point is the glyph its name says: its box in the font is the box
+    /// the font's metadata gives that name.
+    #[test]
+    fn every_glyph_is_the_one_its_name_says() {
+        let font = crate::Font::bravura();
+        let meta: serde_json::Value =
+            serde_json::from_str(include_str!("../assets/Bravura.json")).unwrap();
+        for &(name, ch) in super::ALL {
+            let b = font.bounds(ch);
+            let m = &meta["glyphBBoxes"][name];
+            let ne = (
+                m["bBoxNE"][0].as_f64().unwrap(),
+                m["bBoxNE"][1].as_f64().unwrap(),
+            );
+            let sw = (
+                m["bBoxSW"][0].as_f64().unwrap(),
+                m["bBoxSW"][1].as_f64().unwrap(),
+            );
+            let near = |a: f32, b: f64| (f64::from(a) - b).abs() < 0.02;
+            assert!(
+                near(b.x0, sw.0) && near(b.x1, ne.0) && near(-b.y1, sw.1) && near(-b.y0, ne.1),
+                "{name} {ch:?}: {b:?} against {ne:?} {sw:?}"
+            );
+        }
     }
 }

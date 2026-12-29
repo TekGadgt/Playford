@@ -164,7 +164,8 @@ impl ScoreMesh {
     }
 }
 
-fn glyph(font: &Font, ch: char) -> Tris {
+/// One glyph as triangles, in staff spaces from its origin.
+pub fn glyph(font: &Font, ch: char) -> Tris {
     let mut b = Path::builder();
     let mut open = false;
     for c in font.glyph(ch).map(|g| g.outline.as_slice()).unwrap_or(&[]) {
