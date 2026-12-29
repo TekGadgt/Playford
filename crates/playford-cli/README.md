@@ -5,7 +5,7 @@ The command-line tool for [Playford](https://github.com/TekGadgt/playford), an o
 ## Installing
 
 ```sh
-cargo install playford
+cargo install --locked playford
 ```
 
 This needs Rust 1.94.1 or later ([rustup.rs](https://rustup.rs)). The `playford` binary goes into `~/.cargo/bin`.

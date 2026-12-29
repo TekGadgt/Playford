@@ -32,10 +32,10 @@ cargo test --workspace
 Install the `playford` binary (it goes into `~/.cargo/bin`, which should be on your `PATH`; it needs Rust 1.94.1 or later):
 
 ```sh
-cargo install playford
+cargo install --locked playford
 ```
 
-Or, from a clone of this repository, `cargo install --path crates/playford-cli`.
+Or, from a clone of this repository, `cargo install --locked --path crates/playford-cli` (`--locked` builds with the versions in `Cargo.lock`, the ones tested; without it, Cargo picks the newest of each and may note some that need a newer Rust).
 
 Write a score that has only chord symbols, as `prog.ptf`:
 
@@ -98,7 +98,7 @@ Commands that change a score print what changed and save in place, or to `-o FIL
 Install the `playford` binary (it goes into `~/.cargo/bin`):
 
 ```sh
-cargo install playford
+cargo install --locked playford
 ```
 
 Then register it with your client, pointing `--root` at the folder that holds your scores. For Claude Code:

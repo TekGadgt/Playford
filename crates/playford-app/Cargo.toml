@@ -4,7 +4,7 @@ description = "The Playford desktop app: a window per score, drawn by playford-r
 version.workspace = true
 edition.workspace = true
 # The app builds with the newest toolchain, like the CLI (egui needs a recent Rust).
-rust-version = "1.94.1"
+rust-version = "1.95"  # egui 0.38's
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
