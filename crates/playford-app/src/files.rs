@@ -209,6 +209,8 @@ pub struct View {
     pub bottom: bool,
     /// The score on pages, rather than as one long line.
     pub pages: bool,
+    /// Light, dark, or as the system is.
+    pub appearance: crate::theme::Appearance,
 }
 
 impl Default for View {
@@ -218,6 +220,7 @@ impl Default for View {
             ai: false,
             bottom: true,
             pages: false,
+            appearance: crate::theme::Appearance::System,
         }
     }
 }

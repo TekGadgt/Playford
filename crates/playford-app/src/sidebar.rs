@@ -496,7 +496,7 @@ fn tool(
             rect,
             v.corner_radius,
             if on {
-                ui.visuals().selection.bg_fill
+                crate::theme::palette(ui.ctx()).accent
             } else {
                 v.weak_bg_fill
             },
@@ -507,12 +507,12 @@ fn tool(
             painter.rect_stroke(
                 rect.expand(1.5),
                 v.corner_radius,
-                ui.visuals().selection.stroke,
+                ui.visuals().widgets.active.bg_stroke,
                 egui::StrokeKind::Outside,
             );
         }
         let ink = if on {
-            ui.visuals().selection.stroke.color
+            crate::theme::palette(ui.ctx()).on_accent
         } else {
             v.text_color()
         };

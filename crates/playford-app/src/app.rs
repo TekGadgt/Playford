@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align2, Color32, Event, EventFilter, FontId, Key, Mesh, Rect, Sense, Shape, Stroke, Vec2,
+    self, Align2, Event, EventFilter, FontId, Key, Mesh, Rect, Sense, Shape, Stroke, Vec2,
     accesskit,
 };
 use playford_core::PartId;
@@ -17,6 +17,7 @@ use crate::keys::{self, Action};
 use crate::mesh::Mark;
 use crate::sound::{Output, Sound, Tick};
 use crate::soundfonts::{Download, KNOWN, Known, Progress};
+use crate::theme;
 use playford_audio::KeyEvent;
 use playford_session::entry::Key as EntryKey;
 
@@ -25,14 +26,10 @@ const ZOOM: f32 = 10.0;
 /// Room around the score, in staff spaces.
 const MARGIN: f32 = 2.0;
 
-/// The inks of a change on offer: what it adds, changes and takes away. Green
-/// and purple stay apart for most colour blindness; each change is also said.
-const ADDED: Color32 = Color32::from_rgb(26, 127, 55);
-const CHANGED: Color32 = Color32::from_rgb(130, 80, 223);
-const REMOVED: Color32 = Color32::from_rgb(207, 34, 46);
-
 pub struct App {
     editor: Editor,
+    /// The appearance egui has been given.
+    themed: Option<theme::Appearance>,
     /// Which change of the editor's text fonts egui has been given.
     fonts_installed: u64,
     zoom: f32,
@@ -89,6 +86,7 @@ impl App {
         editor.set_pages(view.pages);
         App {
             editor,
+            themed: None,
             fonts_installed: 0,
             zoom: ZOOM,
             cmd: String::new(),
@@ -241,15 +239,18 @@ impl App {
                     ai: false,
                     bottom: false,
                     pages: self.view.pages,
+                    appearance: self.view.appearance,
                 };
                 self.view = match self.hidden.take() {
                     // The panels come back; how the score is shown stays.
                     Some(v) => View {
                         pages: self.view.pages,
+                        appearance: self.view.appearance,
                         ..v
                     },
                     None if self.view == none => View {
                         pages: self.view.pages,
+                        appearance: self.view.appearance,
                         ..View::default()
                     },
                     None => {
@@ -826,6 +827,18 @@ impl App {
                         }
                     }
                 });
+                // The window's colours; the score is black on white in either.
+                ui.menu_button("Appearance", |ui| {
+                    for a in theme::Appearance::ALL {
+                        if ui.radio(self.view.appearance == a, a.name()).clicked() {
+                            self.view.appearance = a;
+                            crate::files::remember_view(&self.view);
+                            self.editor
+                                .say(format!("appearance: {}", a.name().to_lowercase()));
+                            ui.close();
+                        }
+                    }
+                });
             });
             ui.menu_button("Play", |ui| {
                 let label = if self.sound.playing() {
@@ -1054,23 +1067,20 @@ impl App {
             );
             let painter = ui.painter_at(clip);
             let at = |x: f32, y: f32| origin + Vec2::new(x, y) * sp;
+            // The score is black on white in either theme, edged in the theme's
+            // secondary colour so white stands apart from ivory.
+            let edge = Stroke::new(1.0, crate::theme::palette(&ctx).secondary);
             if pages.is_empty() {
-                painter.rect_filled(rect, 0.0, Color32::WHITE);
+                painter.rect_filled(rect, 0.0, theme::score::PAPER);
+                painter.rect_stroke(rect, 0.0, edge, egui::StrokeKind::Inside);
             } else {
-                // White pages on grey, each with a faint edge.
-                painter.rect_filled(rect, 0.0, Color32::from_gray(216));
                 for p in &pages {
                     let r = Rect::from_min_max(at(p.x0, p.y0), at(p.x1, p.y1));
-                    painter.rect_filled(
-                        r.translate(Vec2::splat(2.0)),
-                        0.0,
-                        Color32::from_gray(190),
-                    );
-                    painter.rect_filled(r, 0.0, Color32::WHITE);
+                    painter.rect_filled(r, 0.0, theme::score::PAPER);
+                    painter.rect_stroke(r, 0.0, edge, egui::StrokeKind::Outside);
                 }
             }
-            let ink = Color32::BLACK;
-            let blue = Color32::from_rgb(20, 90, 220);
+            let ink = theme::score::NOTES;
             let to_screen = |b: playford_render::Rect| {
                 Rect::from_min_max(at(b.x0 - 0.3, b.y0), at(b.x1 + 0.3, b.y1))
             };
@@ -1078,12 +1088,13 @@ impl App {
             // whose band is the staff's full height, so a whole rest and a
             // sixteenth are highlighted alike.
             if let Some(sel) = self.editor.selection_box() {
-                painter.rect_filled(to_screen(sel), 3.0, blue.gamma_multiply(0.12));
+                painter.rect_filled(to_screen(sel), 3.0, theme::score::SELECTION);
             }
-            let tint = if resp.has_focus() {
-                blue.gamma_multiply(0.28)
+            // The caret's band, outlined so it can be told from the paper.
+            let (tint, tint_edge) = if resp.has_focus() {
+                (theme::score::CARET, theme::score::CARET_EDGE)
             } else {
-                Color32::GRAY.gamma_multiply(0.25)
+                (theme::score::CARET_IDLE, theme::score::CARET_IDLE_EDGE)
             };
             let mut entry_line = None;
             if let Some((x, y0, y1)) = self.editor.entry_line() {
@@ -1095,7 +1106,13 @@ impl App {
                 }
             } else if let Some(b) = self.editor.caret_band() {
                 let r = to_screen(b);
-                painter.rect_filled(r, 3.0, tint);
+                painter.rect(
+                    r,
+                    3.0,
+                    tint,
+                    Stroke::new(1.5, tint_edge),
+                    egui::StrokeKind::Inside,
+                );
                 if self.editor.follow {
                     ui.scroll_to_rect(r.expand(4.0 * sp), None);
                     self.editor.follow = false;
@@ -1103,12 +1120,12 @@ impl App {
             }
             // Where a change on offer takes events away: a red band under the ink.
             for r in &self.editor.removed {
-                painter.rect_filled(to_screen(*r), 3.0, REMOVED.gamma_multiply(0.35));
+                painter.rect_filled(to_screen(*r), 3.0, theme::score::REMOVED_BAND);
             }
             let mark = |m: Mark| match m {
                 Mark::Ink => ink,
-                Mark::Added => ADDED,
-                Mark::Changed => CHANGED,
+                Mark::Added => theme::score::ADDED,
+                Mark::Changed => theme::score::CHANGED,
             };
             let mut mesh = Mesh::default();
             for strip in self.editor.mesh.visible(self.seen.grow(1.0)) {
@@ -1154,9 +1171,9 @@ impl App {
             if let Some((x, y0, y1)) = entry_line {
                 // Entry: a bar where the next note goes, over the ink.
                 let color = if resp.has_focus() {
-                    blue
+                    theme::score::CARET_EDGE
                 } else {
-                    Color32::GRAY
+                    theme::score::CARET_IDLE_EDGE
                 };
                 painter.line_segment([at(x, y0), at(x, y1)], Stroke::new(2.5, color));
             }
@@ -1167,6 +1184,10 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.themed != Some(self.view.appearance) {
+            self.themed = Some(self.view.appearance);
+            theme::install(&ctx, self.view.appearance);
+        }
         self.editor.refresh();
         if self.fonts_installed != self.editor.text_fonts_changed {
             self.fonts_installed = self.editor.text_fonts_changed;
@@ -1471,7 +1492,7 @@ fn panel_switch(ui: &mut egui::Ui, action: Action, on: bool) -> bool {
             painter.rect_stroke(
                 rect.expand(1.0),
                 3.0,
-                ui.visuals().selection.stroke,
+                ui.visuals().widgets.active.bg_stroke,
                 egui::StrokeKind::Outside,
             );
         }
@@ -1604,6 +1625,32 @@ mod tests {
             .build_eframe(|_| App::new(editor));
         h.run_ok();
         h
+    }
+
+    #[test]
+    fn the_window_takes_the_appearance_chosen() {
+        let mut h = harness();
+        for (name, theme) in [("Light", egui::Theme::Light), ("Dark", egui::Theme::Dark)] {
+            h.get_by_label("View").click();
+            h.run_ok();
+            h.get_by_label("Appearance").click();
+            h.run_ok();
+            h.get_by_label(name).click();
+            h.run_ok();
+            h.run_ok();
+            assert_eq!(said(&h), format!("appearance: {}", name.to_lowercase()));
+            assert_eq!(h.ctx.theme(), theme);
+            assert_eq!(
+                h.ctx.global_style().visuals.panel_fill,
+                crate::theme::palette(&h.ctx).bg
+            );
+            if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+                let image = h.render().expect("renders");
+                image
+                    .save(std::path::Path::new(&dir).join(format!("{name}.png").to_lowercase()))
+                    .unwrap();
+            }
+        }
     }
 
     fn said(h: &Harness<'_, App>) -> String {

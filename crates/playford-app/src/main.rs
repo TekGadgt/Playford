@@ -13,6 +13,7 @@ mod props;
 mod sidebar;
 mod sound;
 mod soundfonts;
+mod theme;
 
 use std::path::PathBuf;
 
