@@ -1355,98 +1355,95 @@ impl eframe::App for App {
         let score_focused = ctx.memory(|m| m.focused().is_none_or(|f| f == score_id()));
         actions.extend(self.keys(ui, score_focused));
 
+        // The status bar, always at the bottom: what is said, which is where the
+        // screen reader hears it, and note entry's state.
+        egui::Panel::bottom("status")
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.add_space(2.0);
+                // The announcement: a polite live region, read without moving focus.
+                // Every other announcement ends in a no-break space, so the same words
+                // twice are still a change, and read again.
+                if let Some(status) = self.editor.entry_status() {
+                    ui.label(egui::RichText::new(status).strong());
+                }
+                // One line on screen, however long the answer: a list or a reading
+                // would grow the bar past the window. The live region below still
+                // carries all of it, and the command line's output keeps it.
+                let r = ui.add(egui::Label::new(one_line(&self.editor.said)).truncate());
+                let mut said = self.editor.said.clone();
+                if self.editor.said_count % 2 == 1 {
+                    said.push('\u{a0}');
+                }
+                ctx.accesskit_node_builder(r.id.with("live"), |n| {
+                    n.set_role(accesskit::Role::Status);
+                    n.set_live(accesskit::Live::Polite);
+                    n.set_label(said);
+                });
+            });
+
         let bottom = self.view.bottom;
-        // Shown, the panel is resized by its top edge, its output filling what it
-        // is given; hidden, it is one line, sized to fit (a panel of its own, so
-        // the size chosen is kept for when it comes back).
-        let panel = if bottom {
+        // The command line and its output, above the status bar, resized by its
+        // top edge.
+        if bottom {
             egui::Panel::bottom("said")
                 .resizable(true)
-                .default_size(190.0)
-                .min_size(110.0)
-        } else {
-            egui::Panel::bottom("said line").resizable(false)
-        };
-        panel.show(ui, |ui| {
-            // Hidden, the panel keeps only its last line: what is said, which is
-            // where the screen reader hears it.
-            if bottom {
-                ui.horizontal(|ui| {
-                    let label = ui.label("Command:");
-                    let r = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.cmd)
-                                .id(cmd_id)
-                                .hint_text(
-                                    "a shell command, e.g. go 12, describe, undo; help lists them",
-                                )
-                                .desired_width(f32::INFINITY),
-                        )
-                        .labelled_by(label.id);
-                    if self.focus == Focus::CommandLine {
-                        r.request_focus();
-                        self.focus = Focus::Unchanged;
-                    }
-                    if r.lost_focus() {
-                        if ui.input(|i| i.key_pressed(Key::Enter)) {
-                            let line = std::mem::take(&mut self.cmd);
-                            let ask = self.editor.command(&line);
-                            self.handle(ask, &ctx);
-                            // Stay on the command line for the next command.
-                            if self.focus == Focus::Unchanged {
-                                self.focus = Focus::CommandLine;
-                            }
-                        } else if ui.input(|i| i.key_pressed(Key::Escape)) {
-                            self.focus = Focus::Score;
+                .default_size(130.0)
+                .min_size(80.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let label = ui.label("Command:");
+                        let r = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.cmd)
+                                    .id(cmd_id)
+                                    .hint_text(
+                                        "a shell command, e.g. go 12, describe, undo; help lists them",
+                                    )
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .labelled_by(label.id);
+                        if self.focus == Focus::CommandLine {
+                            r.request_focus();
+                            self.focus = Focus::Unchanged;
                         }
-                    }
-                });
-                // The latest output, readable by screen readers line by line.
-                let shown: String = {
-                    let tail = self.editor.output.len().saturating_sub(40);
-                    self.editor.output[tail..].join("\n")
-                };
-                // Room is left below for the status lines.
-                let line = ui.text_style_height(&egui::TextStyle::Body);
-                let reserve = 2.0 * line + 3.0 * ui.spacing().item_spacing.y + 6.0;
-                egui::ScrollArea::vertical()
-                    .max_height((ui.available_height() - reserve).max(2.0 * line))
-                    .auto_shrink(false)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut shown.as_str())
-                                .desired_width(f32::INFINITY)
-                                .font(egui::TextStyle::Monospace),
-                        );
+                        if r.lost_focus() {
+                            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                                let line = std::mem::take(&mut self.cmd);
+                                let ask = self.editor.command(&line);
+                                self.handle(ask, &ctx);
+                                // Stay on the command line for the next command.
+                                if self.focus == Focus::Unchanged {
+                                    self.focus = Focus::CommandLine;
+                                }
+                            } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                self.focus = Focus::Score;
+                            }
+                        }
                     });
-            }
-            // The announcement: a polite live region, read without moving focus.
-            // Every other announcement ends in a no-break space, so the same words
-            // twice are still a change, and read again.
-            if let Some(status) = self.editor.entry_status() {
-                ui.label(egui::RichText::new(status).strong());
-            }
-            // One line on screen, however long the answer: a list or a reading
-            // would grow the panel past the window. The live region below still
-            // carries all of it, and the output above keeps it.
-            let r = ui.add(egui::Label::new(one_line(&self.editor.said)).truncate());
-            let mut said = self.editor.said.clone();
-            if self.editor.said_count % 2 == 1 {
-                said.push('\u{a0}');
-            }
-            ctx.accesskit_node_builder(r.id.with("live"), |n| {
-                n.set_role(accesskit::Role::Status);
-                n.set_live(accesskit::Live::Polite);
-                n.set_label(said);
-            });
-        });
+                    // The latest output, readable by screen readers line by line.
+                    let shown: String = {
+                        let tail = self.editor.output.len().saturating_sub(40);
+                        self.editor.output[tail..].join("\n")
+                    };
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut shown.as_str())
+                                    .desired_width(f32::INFINITY)
+                                    .font(egui::TextStyle::Monospace),
+                            );
+                        });
+                });
+        }
 
         let mut ids = Vec::new();
         if self.view.tools {
             egui::Panel::left("tools")
                 .resizable(true)
-                .default_size(350.0)
+                .default_size(372.0)
                 .show(ui, |ui| {
                     let props = self.editor.props();
                     let entry = self.editor.entry();

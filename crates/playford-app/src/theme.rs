@@ -259,7 +259,7 @@ pub fn fonts(text: &[playford_render::TextFont]) -> egui::FontDefinitions {
 }
 
 /// Text a little larger than egui's, as Atkinson Hyperlegible is meant to be
-/// read.
+/// read, and a little more room around it.
 pub fn text_sizes(style: &mut egui::Style) {
     use egui::{FontFamily, FontId, TextStyle};
     style.text_styles = [
@@ -279,6 +279,11 @@ pub fn text_sizes(style: &mut egui::Style) {
         (TextStyle::Heading, FontId::new(18.0, bold())),
     ]
     .into();
+    // A little more room than egui's, to read and to aim at.
+    style.spacing.item_spacing = egui::vec2(8.0, 5.0);
+    style.spacing.button_padding = egui::vec2(6.0, 3.0);
+    style.spacing.interact_size.y = 22.0;
+    style.spacing.menu_margin = egui::Margin::same(8);
     // No fading at the edges of what scrolls: the brand has no gradients, and
     // the score's paper should end where it ends.
     style.spacing.scroll.fade.strength = 0.0;

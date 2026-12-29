@@ -263,8 +263,13 @@ pub fn ui(
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(4.0);
-            ui.spacing_mut().item_spacing = Vec2::splat(3.0);
-            for (_, tools) in rows() {
+            for (i, (group, tools)) in rows().into_iter().enumerate() {
+                // Each group under its name, a heading a screen reader can jump
+                // to; note entry itself needs none.
+                if i > 0 {
+                    caption(ui, &group);
+                }
+                ui.spacing_mut().item_spacing = Vec2::splat(3.0);
                 ui.horizontal_wrapped(|ui| {
                     for action in tools {
                         if tool(ui, action, s, icons, ids) {
@@ -272,14 +277,34 @@ pub fn ui(
                         }
                     }
                 });
-                ui.add_space(5.0);
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+                ui.add_space(4.0);
             }
         });
     used
 }
 
+/// A group's name over its tools: small, in the secondary colour, and a heading
+/// to a screen reader.
+fn caption(ui: &mut egui::Ui, text: &str) {
+    let c = ui.label(
+        egui::RichText::new(text)
+            .small()
+            .color(crate::theme::palette(ui.ctx()).secondary),
+    );
+    ui.ctx().accesskit_node_builder(c.id, |n| {
+        n.set_role(accesskit::Role::Heading);
+        n.set_level(3);
+        n.set_label(text);
+    });
+}
+
 fn heading(ui: &mut egui::Ui, text: &str) {
-    let h = ui.label(egui::RichText::new(text).strong());
+    let h = ui.label(
+        egui::RichText::new(text)
+            .family(crate::theme::bold())
+            .color(ui.visuals().strong_text_color()),
+    );
     ui.ctx().accesskit_node_builder(h.id, |n| {
         n.set_role(accesskit::Role::Heading);
         n.set_level(2);
@@ -410,7 +435,7 @@ fn properties(
                     .add(
                         egui::TextEdit::singleline(&mut f.per_minute)
                             .hint_text("none")
-                            .desired_width(44.0),
+                            .desired_width(56.0),
                     )
                     .labelled_by(label.id);
                 ids.push(r.id);
@@ -463,6 +488,10 @@ fn tempo(p: &Props, f: &Fields) -> Used {
 
 /// One tool: its icon on a button, its name and key on hover. Returns whether it
 /// was used.
+/// A tool's side, in pixels: nine in a row (the values and the dot) fit the
+/// sidebar as it opens.
+const TOOL: f32 = 36.0;
+
 fn tool(
     ui: &mut egui::Ui,
     action: Action,
@@ -477,15 +506,15 @@ fn tool(
     let icon = icon(action, s);
     let font = egui::FontId::proportional(15.0);
     let size = match &icon {
-        Icon::Glyphs(..) | Icon::Tied => Vec2::splat(38.0),
-        Icon::Text(t) if t.chars().count() == 1 => Vec2::splat(38.0),
+        Icon::Glyphs(..) | Icon::Tied => Vec2::splat(TOOL),
+        Icon::Text(t) if t.chars().count() == 1 => Vec2::splat(TOOL),
         Icon::Text(t) => {
             let w = ui.fonts_mut(|f| {
                 f.layout_no_wrap(t.clone(), font.clone(), Color32::WHITE)
                     .size()
                     .x
             });
-            Vec2::new((w + 14.0).max(38.0), 38.0)
+            Vec2::new((w + 14.0).max(TOOL), TOOL)
         }
     };
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
