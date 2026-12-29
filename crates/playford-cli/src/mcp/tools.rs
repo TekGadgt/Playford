@@ -1104,7 +1104,13 @@ impl Playford {
                 self.shown(&out)
             )));
         }
-        let bytes = files::render(self.doc(&p), &self.shown(&p), format, files::Paper::Letter)?;
+        let bytes = files::render(
+            self.doc(&p),
+            &self.shown(&p),
+            format,
+            files::Paper::Letter,
+            None,
+        )?;
         self.write(&out, &bytes)?;
         Ok(format!("wrote {}", self.shown(&out)))
     }

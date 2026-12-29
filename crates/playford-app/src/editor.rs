@@ -83,6 +83,8 @@ pub struct Editor {
     bars: BTreeMap<i64, Rect>,
     /// The paper the score is laid out on, or none for one long line.
     pages: Option<playford_render::PageSize>,
+    /// The part shown on its own, or none for the full score.
+    pub part: Option<PartId>,
     /// The other end of the selection, when there is one.
     anchor: Option<EventId>,
     /// The last thing said, for the live region.
@@ -128,6 +130,7 @@ impl Editor {
             removed: Vec::new(),
             bars: BTreeMap::new(),
             pages: None,
+            part: None,
             anchor: None,
             said: String::new(),
             said_count: 0,
@@ -193,10 +196,11 @@ impl Editor {
         let doc = self.work.doc();
         let preview = shown.and_then(|id| doc.get_preview(id));
         let score = preview.map_or(doc.score(), |p| &p.score);
-        self.display = match &self.pages {
-            Some(page) => playford_render::layout_pages(score, &self.font, page),
-            None => playford_render::layout(score, &self.font),
-        };
+        // A part that has gone (removed, or undone) leaves the full score.
+        if self.part.is_some_and(|p| score.part(p).is_none()) {
+            self.part = None;
+        }
+        self.display = playford_render::layout_view(score, &self.font, &self.view());
         self.removed.clear();
         match shown.and_then(|id| doc.diff_preview(id)) {
             Some(diff) => {
@@ -623,6 +627,8 @@ impl Editor {
             | Action::ToggleBottom
             | Action::ScoreOnly
             | Action::PageView => return Ask::Panel(action),
+            Action::NextPartView => self.cycle_part(true),
+            Action::PrevPartView => self.cycle_part(false),
             Action::ToggleEntry => self.toggle_entry(),
             Action::Entry(key) => {
                 let said = self.work.enter(key);
@@ -779,6 +785,65 @@ impl Editor {
         if self.entry_on {
             self.work.entry_at_focus();
         }
+    }
+
+    /// What is laid out: the full score or a part, as a line or on pages.
+    pub fn view(&self) -> playford_render::View {
+        playford_render::View {
+            page: self.pages,
+            part: self.part,
+        }
+    }
+
+    /// Shows one part on its own, or (`None`) the full score, and says which. The
+    /// caret goes to the part, in the bar it was in, if it was elsewhere.
+    pub fn set_part_view(&mut self, part: Option<PartId>) {
+        self.part = part;
+        self.laid_out = None;
+        self.follow = true;
+        let score = self.work.doc().score();
+        let name = part.and_then(|p| score.part(p)).map(|p| p.name.clone());
+        let mut said = match &name {
+            Some(n) => format!("{n} part"),
+            None => "full score".to_string(),
+        };
+        if let Some(p) = part
+            && self.caret_part() != Some(p)
+        {
+            let focus = self.work.focus_event();
+            let score = self.work.doc().score();
+            let bar = focus.and_then(|e| score.event_loc(e)).map(|l| l.measure);
+            let staff = score
+                .part(p)
+                .and_then(|pp| pp.staves.iter().next().copied());
+            let target = staff.and_then(|st| {
+                let m = bar.or_else(|| score.measure_id_at(0))?;
+                score.voice(st, m, 1)?.iter().next().copied()
+            });
+            if let Some(e) = target
+                && let Some(text) = self.work.focus_on(e)
+            {
+                self.here = text.clone();
+                said = format!("{said}, {text}");
+            }
+        }
+        self.say(said);
+    }
+
+    /// Steps through the parts on their own, and back to the full score.
+    fn cycle_part(&mut self, forward: bool) {
+        let parts: Vec<PartId> = self.work.doc().score().parts().map(|p| p.id).collect();
+        // The full score, then each part, round.
+        let mut views: Vec<Option<PartId>> = vec![None];
+        views.extend(parts.into_iter().map(Some));
+        let at = views.iter().position(|v| *v == self.part).unwrap_or(0);
+        let n = views.len();
+        let next = if forward {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        };
+        self.set_part_view(views[next]);
     }
 
     /// Lays the score out on pages, or (`false`) as one long line.
@@ -950,7 +1015,7 @@ impl Editor {
     }
 
     pub fn export(&mut self, path: &Path) -> Result<(), Failure> {
-        files::export(self.work.doc(), path, self.pages)?;
+        files::export(self.work.doc(), path, self.view())?;
         self.answer(Ok(format!("wrote {}", path.display())));
         Ok(())
     }

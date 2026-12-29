@@ -35,14 +35,40 @@ const STEM: f32 = 3.5;
 /// Lays a score out for drawing as one continuous strip, its bars one after
 /// another without a break.
 pub fn layout(score: &Score, font: &Font) -> Display {
-    Layout::new(score, font).galley()
+    layout_view(score, font, &View::default())
 }
 
 /// Lays a score out on pages: its bars broken into systems as wide as the page
 /// allows, each system but a short last one stretched to fill the width, and the
 /// systems stacked down pages, which lie side by side.
 pub fn layout_pages(score: &Score, font: &Font, page: &PageSize) -> Display {
-    paged(score, font, page)
+    layout_view(
+        score,
+        font,
+        &View {
+            page: Some(*page),
+            part: None,
+        },
+    )
+}
+
+/// What to lay out, and how.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct View {
+    /// The paper, or none for one long strip.
+    pub page: Option<PageSize>,
+    /// One part on its own, as a player reads it, or none for the full score.
+    /// On pages a part's bars of rest in a row are joined into one bar, with
+    /// their count over it.
+    pub part: Option<PartId>,
+}
+
+/// Lays out the full score, or one part, as a strip or on pages.
+pub fn layout_view(score: &Score, font: &Font, view: &View) -> Display {
+    match view.page {
+        Some(page) => paged(score, font, &page, view.part),
+        None => Layout::new(score, font, view.part).galley(),
+    }
 }
 
 /// A page's size and margins, in staff spaces.
@@ -86,14 +112,24 @@ pub const PAGE_GAP: f32 = 6.0;
 const TITLE_SIZE: f32 = 4.0;
 const COMPOSER_SIZE: f32 = 2.0;
 
-fn paged(score: &Score, font: &Font, page: &PageSize) -> Display {
+fn paged(score: &Score, font: &Font, page: &PageSize, part: Option<PartId>) -> Display {
     let n = score.measure_count();
-    let mut probe = Layout::new(score, font);
+    // A part joins its bars of rest; its systems carry no names, since its name
+    // heads the first page.
+    let make = || {
+        let mut l = Layout::new(score, font, part);
+        if part.is_some() {
+            l.runs = l.rest_runs();
+        }
+        l
+    };
+    let names = part.is_none();
+    let mut probe = make();
     if probe.rows.is_empty() || n == 0 {
         return probe.galley();
     }
     probe.x_origin = page.margin;
-    probe.system(0..n, TOP_MARGIN, true);
+    probe.system(0..n, TOP_MARGIN, names);
     let springs = std::mem::take(&mut probe.springs);
     let width = page.width - 2.0 * page.margin;
 
@@ -101,21 +137,26 @@ fn paged(score: &Score, font: &Font, page: &PageSize) -> Display {
     // stretch that fills the width.
     let bar_w = |m: usize, first: bool, stretch: f32| {
         let s = &springs[m];
+        if s.joined {
+            return 0.0;
+        }
         s.width(stretch) + s.time + if first { 0.0 } else { s.key } + 0.2
     };
     let mut plans: Vec<(Range<usize>, f32, bool)> = Vec::new();
     let mut a = 0;
     while a < n {
-        let open = probe.opening_width(a);
+        let open = probe.opening_width(a, names);
         let mut w = open;
         let mut b = a;
         while b < n {
-            let add = bar_w(b, b == a, 1.0);
+            // A joined rest goes whole onto one system.
+            let unit = probe.run_from(b).map_or(b + 1, |r| r.end);
+            let add: f32 = (b..unit).map(|m| bar_w(m, m == a, 1.0)).sum();
             if b > a && w + add > width {
                 break;
             }
             w += add;
-            b += 1;
+            b = unit;
         }
         let total = |st: f32| open + (a..b).map(|m| bar_w(m, m == a, st)).sum::<f32>();
         // A short last system keeps its ideal spacing.
@@ -143,13 +184,13 @@ fn paged(score: &Score, font: &Font, page: &PageSize) -> Display {
     // Draws each system with its page's left edge at `at[k].0` and its top line
     // at `at[k].1`.
     let draw = |at: &[(f32, f32)]| {
-        let mut l = Layout::new(score, font);
+        let mut l = make();
         for (k, (bars, stretch, fill)) in plans.iter().enumerate() {
             let (x, y) = at[k];
             l.x_origin = x + page.margin;
             l.stretch = *stretch;
             l.force_end = fill.then_some(x + page.margin + width);
-            l.system(bars.clone(), y, k == 0);
+            l.system(bars.clone(), y, k == 0 && names);
         }
         l.after_bars();
         l
@@ -176,9 +217,13 @@ fn paged(score: &Score, font: &Font, page: &PageSize) -> Display {
     let meta = score.metadata();
     let title = meta.title.clone().filter(|t| !t.is_empty());
     let composer = meta.composer.clone().filter(|t| !t.is_empty());
-    let heading = if title.is_some() || composer.is_some() {
+    let part_name = part
+        .and_then(|p| score.part(p))
+        .map(|p| p.name.clone())
+        .filter(|n| !n.is_empty());
+    let heading = if title.is_some() || composer.is_some() || part_name.is_some() {
         TITLE_SIZE * 1.5
-            + if composer.is_some() {
+            + if composer.is_some() || part_name.is_some() {
                 COMPOSER_SIZE * 1.5
             } else {
                 0.0
@@ -238,6 +283,18 @@ fn paged(score: &Score, font: &Font, page: &PageSize) -> Display {
         let y = page.margin + TITLE_SIZE * 1.5 + COMPOSER_SIZE;
         let x = page.width - page.margin;
         l.text(c, x, y, COMPOSER_SIZE, Anchor::End, Owner::Score);
+    }
+    if let (Some(name), Some(p)) = (part_name, part) {
+        // A part's name heads its first page, on the left.
+        let y = page.margin + TITLE_SIZE * 1.5 + COMPOSER_SIZE;
+        l.text(
+            name,
+            page.margin,
+            y,
+            COMPOSER_SIZE,
+            Anchor::Start,
+            Owner::Part(p),
+        );
     }
     let rects = (0..pages.len())
         .map(|p| {
@@ -440,6 +497,8 @@ struct Layout<'a> {
     bar_system: Vec<usize>,
     /// Staff lines, drawn under everything else.
     under: Vec<Item>,
+    /// Bars of rest in a row, each run drawn as one bar.
+    runs: Vec<Range<usize>>,
 }
 
 /// How a bar's width grows with the stretch: it is `fixed` plus, for each gap,
@@ -453,6 +512,8 @@ struct BarSprings {
     gaps: Vec<(f32, f32)>,
     /// The least a bar can be, as for a bar's rest.
     least: f32,
+    /// Joined into the bar of rest before it, so taking no room of its own.
+    joined: bool,
 }
 
 impl BarSprings {
@@ -482,10 +543,11 @@ struct SystemInfo {
 }
 
 impl<'a> Layout<'a> {
-    fn new(score: &'a Score, font: &'a Font) -> Layout<'a> {
+    fn new(score: &'a Score, font: &'a Font, only: Option<PartId>) -> Layout<'a> {
         let mut rows = Vec::new();
         let mut top = TOP_MARGIN;
-        for (pi, part) in score.parts().enumerate() {
+        let parts = score.parts().filter(|p| only.is_none_or(|o| o == p.id));
+        for (pi, part) in parts.enumerate() {
             if pi > 0 {
                 top += GAP_BETWEEN_PARTS - GAP_IN_PART;
             }
@@ -518,6 +580,7 @@ impl<'a> Layout<'a> {
             systems: Vec::new(),
             bar_system: Vec::new(),
             under: Vec::new(),
+            runs: Vec::new(),
             score,
             font,
             d: font.defaults,
@@ -674,9 +737,9 @@ impl<'a> Layout<'a> {
 
     /// The width of a system's opening (names, braces, clefs, key, and the time
     /// signature on the first), drawing nothing.
-    fn opening_width(&mut self, first: usize) -> f32 {
+    fn opening_width(&mut self, first: usize, names: bool) -> f32 {
         let keep = self.items.len();
-        let x_staff = self.opening_names_and_braces(first == 0);
+        let x_staff = self.opening_names_and_braces(first == 0 && names);
         let mut x = self.opening_clefs(x_staff + 0.8, first);
         x = self.key_signatures(x, first, None, self.score.key_signature_at(first));
         if first == 0 && !matches!(self.measure_kind(0), MeasureKind::Free { .. }) {
@@ -711,7 +774,8 @@ impl<'a> Layout<'a> {
         let last = shapes.len() - 1;
         let force = self.force_end.take();
         let mut end = x;
-        for m in bars.clone() {
+        let mut m = bars.start;
+        while m < bars.end {
             let shape = shapes[m];
             let mid = self.score.measure_id_at(m).expect("index in range");
             let measure = self.score.measure(mid).expect("measure exists").clone();
@@ -735,13 +799,29 @@ impl<'a> Layout<'a> {
             self.springs.push(springs);
             self.bar_starts.push(x);
             self.bar_system.push(self.systems.len());
-            if m + 1 == bars.end {
+            let run = self.run_from(m).filter(|r| r.end <= bars.end);
+            let unit_end = run.as_ref().map_or(m + 1, |r| r.end);
+            if unit_end == bars.end {
                 self.force_end = force;
             }
-            end = self.bar(m, x, shape, m == first);
+            end = match run {
+                Some(r) => self.multirest(r, x),
+                None => self.bar(m, x, shape, m == first),
+            };
             self.force_end = None;
-            self.bar_line(end, mid, m == last);
-            x = end + if m == last { 0.0 } else { 0.2 };
+            for _ in m + 1..unit_end {
+                self.springs.push(BarSprings {
+                    joined: true,
+                    ..BarSprings::default()
+                });
+                self.bar_starts.push(x);
+                self.bar_system.push(self.systems.len());
+            }
+            let end_bar = unit_end - 1;
+            let end_id = self.score.measure_id_at(end_bar).expect("index in range");
+            self.bar_line(end, end_id, end_bar == last);
+            x = end + if end_bar == last { 0.0 } else { 0.2 };
+            m = unit_end;
         }
         // Staff lines.
         for r in 0..self.rows.len() {
@@ -768,6 +848,137 @@ impl<'a> Layout<'a> {
             music,
             items: first_item..self.items.len(),
         });
+        end
+    }
+
+    /// The run of joined rests starting at bar `m`, if one does.
+    fn run_from(&self, m: usize) -> Option<Range<usize>> {
+        self.runs.iter().find(|r| r.start == m).cloned()
+    }
+
+    /// Runs of two or more bars in which every staff shown only rests the whole
+    /// bar, nothing else happens (a clef or chord symbol, or a key, time or tempo
+    /// change after the run's first bar), and so they can be drawn as one.
+    fn rest_runs(&self) -> Vec<Range<usize>> {
+        let n = self.score.measure_count();
+        let mut out = Vec::new();
+        let mut m = 0;
+        while m < n {
+            if !self.resting(m) {
+                m += 1;
+                continue;
+            }
+            let mut e = m + 1;
+            while e < n && self.resting(e) && !self.changes(e) {
+                e += 1;
+            }
+            if e - m >= 2 {
+                out.push(m..e);
+            }
+            m = e;
+        }
+        out
+    }
+
+    /// Whether bar `m` starts a new key, time or tempo.
+    fn changes(&self, m: usize) -> bool {
+        self.score
+            .measure_id_at(m)
+            .and_then(|id| self.score.measure(id))
+            .is_some_and(|mm| mm.key.is_some() || mm.time.is_some() || mm.tempo.is_some())
+    }
+
+    /// Whether every staff shown rests for the whole of bar `m`, with nothing
+    /// else in it.
+    fn resting(&self, m: usize) -> bool {
+        if !matches!(self.measure_kind(m), MeasureKind::Regular) {
+            return false;
+        }
+        if self.symbols.get(m).is_some_and(|s| !s.is_empty()) {
+            return false;
+        }
+        let Some(mid) = self.score.measure_id_at(m) else {
+            return false;
+        };
+        self.rows.iter().all(|row| {
+            if self.score.clef_changes(row.staff, mid).next().is_some() {
+                return false;
+            }
+            let Some(sm) = self.score.staff_measure(row.staff, mid) else {
+                return true;
+            };
+            sm.voices.values().all(|list| {
+                list.len() <= 1
+                    && list.iter().all(|e| {
+                        self.score
+                            .event(*e)
+                            .is_some_and(|ev| ev.is_rest() && ev.tuplet.is_none())
+                    })
+            })
+        })
+    }
+
+    /// Bars of rest in a row, drawn as one bar: a thick bar across each staff's
+    /// middle line, closed at each end, and how many bars over the top staff.
+    /// Returns where it ends.
+    fn multirest(&mut self, run: Range<usize>, x_start: f32) -> f32 {
+        let first_item = self.items.len();
+        let (spring, least) = (8.0, 10.0);
+        let mut end = x_start + 1.0 + (spring * self.stretch).max(least);
+        if let Some(f) = self.force_end {
+            end = end.max(f);
+        }
+        if let Some(s) = self.springs.last_mut() {
+            s.fixed = 1.0;
+            s.gaps = vec![(spring, least)];
+            s.least = 0.0;
+        }
+        let first = self.score.measure_id_at(run.start).expect("index in range");
+        let (a, b) = (x_start + 1.5, end - 1.5);
+        for r in 0..self.rows.len() {
+            let top = self.rows[r].top;
+            // The bar belongs to the first bar's rest on this staff.
+            let owner = self
+                .score
+                .staff_measure(self.rows[r].staff, first)
+                .and_then(|sm| {
+                    sm.voices
+                        .values()
+                        .next()
+                        .and_then(|l| l.iter().next().copied())
+                })
+                .map_or(Owner::Measure(first), Owner::Event);
+            self.line(a, top + 2.0, b, top + 2.0, 0.6, owner);
+            let th = self.d.thin_barline * 1.5;
+            self.line(a, top + 1.0, a, top + 3.0, th, owner);
+            self.line(b, top + 1.0, b, top + 3.0, th, owner);
+        }
+        let digits: Vec<char> = run
+            .len()
+            .to_string()
+            .chars()
+            .filter_map(|c| c.to_digit(10))
+            .map(g::time_digit)
+            .collect();
+        let w: f32 = digits.iter().map(|c| self.font.width(*c)).sum();
+        let mut cx = (a + b) / 2.0 - w / 2.0;
+        let y = self.rows[0].top - 1.5;
+        for c in digits {
+            self.glyph(c, cx, y, 1.0, Owner::Measure(first));
+            cx += self.font.width(c);
+        }
+        let top = self.rows[0].top;
+        let bar_top = self.items[first_item..]
+            .iter()
+            .filter(|i| i.bounds.y1 < top + 6.0)
+            .map(|i| i.bounds.y0)
+            .fold(top, f32::min);
+        let shapes = self.score.measure_shapes();
+        for m in run {
+            let len = shapes[m].1;
+            self.bar_tops.push(bar_top);
+            self.bars.push((Vec::new(), (len, end)));
+        }
         end
     }
 
@@ -2190,6 +2401,76 @@ mod tests {
             symbol_pieces("Ebb"),
             vec![t("E"), Glyph(g::CSYM_DOUBLE_FLAT)]
         );
+    }
+
+    #[test]
+    fn a_part_shows_its_own_staves_and_joins_its_rests_on_pages() {
+        let font = Font::bravura();
+        // The flute rests in bars 3-8 (a time change at bar 6 splits that run) and
+        // bars 10-11; the piano plays throughout.
+        let n = 12;
+        let fl: Vec<&str> = (1..=n)
+            .map(|b| match b {
+                3..=5 => "r:1",
+                6..=8 => "r:2.",
+                10..=11 => "r:2.",
+                1..=2 => "C5:1",
+                _ => "C5:2.",
+            })
+            .collect();
+        let pn: Vec<&str> = (1..=n)
+            .map(|b| if b < 6 { "C4:1" } else { "C4:2." })
+            .collect();
+        let text = format!(
+            "ptf 1\npart fl \"Flute\" clefs treble\npart p \"Piano\" clefs treble\nglobal 1-{n}: | time 4/4 | | | | | time 3/4 |{}\nfl 1-{n}: | {} |\np 1-{n}: | {} |\n",
+            " |".repeat(n - 6),
+            fl.join(" | "),
+            pn.join(" | "),
+        );
+        let doc = playford_io::ptf::load(&text).unwrap();
+        let score = doc.score();
+        let flute = score.parts().next().unwrap();
+        let view = View {
+            page: Some(PageSize::letter()),
+            part: Some(flute.id),
+        };
+        let d = layout_view(score, &font, &view);
+        // Only the flute's staff.
+        assert!(d.systems.iter().all(|s| s.staves.len() == 1));
+        assert_eq!(d.systems[0].staves[0].0, flute.staves[0]);
+        assert_eq!(d.bars.len(), n);
+        // Bars 3-5, 6-8 and 10-11 are each one bar: their bars end together.
+        let end = |m: usize| d.bars[m].end.1;
+        assert_eq!(end(2), end(4));
+        assert_eq!(end(5), end(7));
+        assert_eq!(end(9), end(10));
+        assert!(end(4) < end(5), "the time change starts a new run");
+        // Each joined bar shows its count: 3, 3 and 2.
+        let digits: Vec<char> = d
+            .items
+            .iter()
+            .filter_map(|i| match i.shape {
+                Shape::Glyph { ch, .. } if matches!(i.owner, Owner::Measure(_)) => Some(ch),
+                _ => None,
+            })
+            .filter(|ch| (g::time_digit(0)..=g::time_digit(9)).contains(ch))
+            .collect();
+        let three = g::time_digit(3);
+        let two = g::time_digit(2);
+        // Time signatures draw digits too: 4/4 and 3/4 once each on this staff.
+        assert_eq!(digits.iter().filter(|c| **c == three).count(), 2 + 1);
+        assert_eq!(digits.iter().filter(|c| **c == two).count(), 1);
+        // The part's name heads the page.
+        assert!(d.items.iter().any(
+            |i| matches!(&i.shape, Shape::Text { text, .. } if text == "Flute")
+                && i.owner == Owner::Part(flute.id)
+        ));
+        // As one long line, a part keeps every bar.
+        let strip = layout_view(score, &font, &View { page: None, ..view });
+        assert!(strip.bars.windows(2).all(|w| w[0].end.1 < w[1].end.1));
+        // The full score joins nothing: the piano plays.
+        let full = layout_pages(score, &font, &PageSize::letter());
+        assert!(full.bars.windows(2).all(|w| w[0].end.1 != w[1].end.1));
     }
 
     #[test]

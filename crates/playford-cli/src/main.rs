@@ -223,6 +223,10 @@ enum Cmd {
         /// line.
         #[arg(long, value_enum, default_value_t = files::Paper::Letter)]
         paper: files::Paper,
+        /// For SVG and PDF: one part on its own, by name, as its player reads it
+        /// (bars of rest in a row joined into one). The default is the full score.
+        #[arg(long)]
+        part: Option<String>,
     },
     /// Read a MusicXML file (.musicxml or .xml) into a new score. What cannot be kept
     /// (dynamics, lyrics, grace notes and so on, for now) is listed; layout is not.
@@ -509,9 +513,17 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             output,
             format,
             paper,
+            part,
         } => {
             let doc = files::load(&path)?;
-            let out = files::export(&doc, &path, output.as_deref(), format, paper)?;
+            let out = files::export(
+                &doc,
+                &path,
+                output.as_deref(),
+                format,
+                paper,
+                part.as_deref(),
+            )?;
             if out != "-" {
                 println!("wrote {}", report::safe(&out));
             }

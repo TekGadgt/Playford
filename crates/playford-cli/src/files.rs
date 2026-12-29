@@ -105,11 +105,12 @@ pub fn export(
     out: Option<&str>,
     format: Option<Format>,
     paper: Paper,
+    part: Option<&str>,
 ) -> Result<String, Failure> {
     let format = format
         .or_else(|| out.and_then(Format::of_path))
         .unwrap_or(Format::Musicxml);
-    let bytes = render(doc, path, format, paper)?;
+    let bytes = render(doc, path, format, paper, part)?;
     let out = match out {
         Some(o) => o.to_string(),
         None => Path::new(path)
@@ -135,28 +136,57 @@ pub fn render(
     path: &str,
     format: Format,
     paper: Paper,
+    part: Option<&str>,
 ) -> Result<Vec<u8>, Failure> {
+    let part = part.map(|name| part_named(doc, name)).transpose()?;
+    if part.is_some() && !matches!(format, Format::Svg | Format::Pdf) {
+        return Err(Failure(
+            "a part on its own is engraved: export it as .pdf or .svg".into(),
+        ));
+    }
+    let view = playford_render::View {
+        page: paper.size(),
+        part,
+    };
     Ok(match format {
         Format::Musicxml => playford_session::musicxml(doc.score(), path)?.into_bytes(),
         Format::Midi => playford_session::midi(doc.score()),
         Format::Svg => {
             let font = playford_render::Font::bravura();
-            let display = match paper.size() {
-                Some(page) => playford_render::layout_pages(doc.score(), &font, &page),
-                None => playford_render::layout(doc.score(), &font),
-            };
+            let display = playford_render::layout_view(doc.score(), &font, &view);
             playford_render::svg(&display, &font, playford_render::DEFAULT_SCALE).into_bytes()
         }
         Format::Pdf => {
             let font = playford_render::Font::bravura();
             // A strip is printed as one long page.
-            let display = match paper.size() {
-                Some(page) => playford_render::layout_pages(doc.score(), &font, &page),
-                None => playford_render::layout(doc.score(), &font),
-            };
-            playford_render::pdf(&display, &font, &title(doc, path))
+            let display = playford_render::layout_view(doc.score(), &font, &view);
+            let mut title = title(doc, path);
+            if let Some(p) = part.and_then(|p| doc.score().part(p)) {
+                title = format!("{title} ({})", p.name);
+            }
+            playford_render::pdf(&display, &font, &title)
         }
     })
+}
+
+/// The part with this name (case aside).
+fn part_named(doc: &Document, name: &str) -> Result<playford_core::PartId, Failure> {
+    let score = doc.score();
+    score
+        .parts()
+        .find(|p| p.name.eq_ignore_ascii_case(name.trim()))
+        .map(|p| p.id)
+        .ok_or_else(|| {
+            let names: Vec<String> = score
+                .parts()
+                .map(|p| crate::report::safe(&p.name))
+                .collect();
+            Failure(format!(
+                "no part is named {}; the parts are {}",
+                crate::report::safe(name.trim()),
+                names.join(", ")
+            ))
+        })
 }
 
 /// The score's title, or its file's name.

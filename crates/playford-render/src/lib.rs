@@ -34,7 +34,7 @@ mod svg;
 
 pub use display::{Anchor, Bar, Display, Item, Owner, Rect, Shape, System};
 pub use font::{Cmd, Defaults, Font, FontError, Glyph};
-pub use layout::{PAGE_GAP, PageSize, SPACE_MM, layout, layout_pages};
+pub use layout::{PAGE_GAP, PageSize, SPACE_MM, View, layout, layout_pages, layout_view};
 pub use pdf::pdf;
 pub use svg::{DEFAULT_SCALE, svg};
 

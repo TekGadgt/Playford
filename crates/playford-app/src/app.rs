@@ -784,11 +784,31 @@ impl App {
                     Action::CommandLine,
                     Action::NextPane,
                     Action::PageView,
+                    Action::NextPartView,
+                    Action::PrevPartView,
                 ] {
                     if menu_item(ui, action) {
                         chosen = Some(action);
                     }
                 }
+                // The full score, or one part on its own.
+                ui.menu_button("Part", |ui| {
+                    let mut views: Vec<(Option<playford_core::PartId>, String)> =
+                        vec![(None, "Full Score".into())];
+                    views.extend(
+                        self.editor
+                            .doc()
+                            .score()
+                            .parts()
+                            .map(|p| (Some(p.id), p.name.clone())),
+                    );
+                    for (view, name) in views {
+                        if ui.radio(self.editor.part == view, name).clicked() {
+                            self.editor.set_part_view(view);
+                            ui.close();
+                        }
+                    }
+                });
             });
             ui.menu_button("Play", |ui| {
                 let label = if self.sound.playing() {
@@ -992,10 +1012,15 @@ impl App {
             // The score is one accessible node: a document whose value is where the
             // caret is.
             let value = self.editor.here.clone();
+            let part = self
+                .editor
+                .part
+                .and_then(|p| self.editor.doc().score().part(p))
+                .map_or(String::new(), |p| format!(", {} part", p.name));
             let label = if self.editor.entry_on {
-                format!("Score: {}, note entry", self.editor.name)
+                format!("Score: {}{part}, note entry", self.editor.name)
             } else {
-                format!("Score: {}", self.editor.name)
+                format!("Score: {}{part}", self.editor.name)
             };
             ctx.accesskit_node_builder(id, |n| {
                 n.set_role(accesskit::Role::Document);
@@ -2085,6 +2110,36 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
             said(&h)
         );
         assert!(h.state().editor.offer.is_none());
+    }
+
+    #[test]
+    fn each_part_is_shown_on_its_own_and_the_caret_goes_with_it() {
+        let mut h = harness();
+        let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        let staves = |h: &Harness<'_, App>| h.state().editor.display.systems[0].staves.len();
+        assert_eq!(staves(&h), 3);
+        h.key_press_modifiers(cmd_alt, Key::CloseBracket);
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "Flute part");
+        assert_eq!(staves(&h), 1);
+        assert!(h.query_by_label("Score: test.ptf, Flute part").is_some());
+        // The piano's part takes the caret to the piano, in the same bar.
+        h.key_press_modifiers(cmd_alt, Key::CloseBracket);
+        h.run_ok();
+        h.run_ok();
+        assert!(said(&h).starts_with("Piano part, chord"), "{}", said(&h));
+        assert_eq!(staves(&h), 2);
+        assert!(h.state_mut().editor.caret_band().is_some());
+        h.key_press_modifiers(cmd_alt, Key::CloseBracket);
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "full score");
+        assert_eq!(staves(&h), 3);
+        h.key_press_modifiers(cmd_alt, Key::OpenBracket);
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "Piano part");
     }
 
     #[test]

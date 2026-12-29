@@ -64,6 +64,10 @@ pub enum Action {
     ToggleBottom,
     /// Lay the score out on pages, or as one long line.
     PageView,
+    /// Show the next part on its own (after the last, the full score again).
+    NextPartView,
+    /// Show the part before on its own.
+    PrevPartView,
     /// Hide every panel, or bring back the ones hidden that way.
     ScoreOnly,
 }
@@ -160,6 +164,8 @@ pub const KEYS: &[Binding] = &[
     b(Key::Num3, CMD_ALT, ToggleBottom),
     b(Key::Num0, CMD_ALT, ScoreOnly),
     b(Key::P, CMD_ALT, PageView),
+    b(Key::CloseBracket, CMD_ALT, NextPartView),
+    b(Key::OpenBracket, CMD_ALT, PrevPartView),
     b(Key::N, NONE, ToggleEntry),
     b(Key::Space, NONE, Play),
     b(Key::P, NONE, Play),
@@ -267,7 +273,7 @@ pub fn group(action: Action) -> &'static str {
         Where | ReadScreen | SayAll => "Reading",
         Undo | Redo | CommandLine => "Editing",
         ZoomIn | ZoomOut | ZoomReset | NextPane | PrevPane | ToggleTools | ToggleAiPanel
-        | ToggleBottom | ScoreOnly | PageView => "View",
+        | ToggleBottom | ScoreOnly | PageView | NextPartView | PrevPartView => "View",
         New | Open | Save | SaveAs | Export | Close => "Files",
         Keys => "Help",
         Play | Mute | Solo => "Playback",
@@ -383,6 +389,8 @@ pub fn name(action: Action) -> String {
         ToggleBottom => "Command Line and Output".into(),
         ScoreOnly => "Score Only".into(),
         PageView => "Page View".into(),
+        NextPartView => "Next Part".into(),
+        PrevPartView => "Previous Part".into(),
         Entry(key) => match key {
             E::Letter(s) => s.letter().to_string(),
             E::Rest => "Rest".into(),
@@ -446,6 +454,8 @@ pub fn what(action: Action) -> String {
         ToggleBottom => "show or hide the command line and its output".into(),
         ScoreOnly => "hide every panel, or bring them back".into(),
         PageView => "lay the score out on pages, or as one long line".into(),
+        NextPartView => "show the next part on its own, or the full score after the last".into(),
+        PrevPartView => "show the part before on its own, or the full score".into(),
         Entry(key) => match key {
             E::Letter(s) => format!("write {}", s.letter()),
             E::Rest => "write a rest".into(),
