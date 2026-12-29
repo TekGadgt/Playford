@@ -1942,7 +1942,9 @@ impl<'a> Layout<'a> {
         );
     }
 
-    /// Brackets and numbers over tuplets, on the side away from the noteheads.
+    /// Brackets and numbers over tuplets, on the side away from the noteheads,
+    /// beyond the beams and outside the staff. A tuplet one beam covers exactly
+    /// has its number alone: the beam already shows which notes it holds.
     fn tuplets(&mut self, preps: &[Prep], first_item: usize) {
         let mut seen = Vec::new();
         for p in preps {
@@ -1967,14 +1969,43 @@ impl<'a> Layout<'a> {
                         .reduce(Rect::union)
                 })
                 .collect();
-            let Some(all) = boxes.iter().copied().reduce(Rect::union) else {
+            let Some(mut all) = boxes.iter().copied().reduce(Rect::union) else {
                 continue;
             };
-            let above = preps
+            let first = preps.iter().find(|q| q.id == members[0]);
+            let above = first.is_none_or(|q| q.notes.is_empty() || q.stem_up);
+            // The beams starting on its notes, which lie beyond the stems.
+            let beams: Vec<(EventId, Rect)> = self.items[first_item..]
                 .iter()
-                .find(|q| q.id == members[0])
-                .is_none_or(|q| q.notes.is_empty() || q.stem_up);
-            let y = if above { all.y0 - 1.0 } else { all.y1 + 1.0 };
+                .filter_map(|i| match i.owner {
+                    Owner::Beam(e) if members.contains(&e) => Some((e, i.bounds)),
+                    _ => None,
+                })
+                .collect();
+            for (_, b) in &beams {
+                all = all.union(*b);
+            }
+            // One beam from its first note to its last, and no further.
+            let last = boxes.last().copied().unwrap_or(all);
+            let beamed = members.len() > 1
+                && beams.iter().all(|(e, _)| *e == members[0])
+                && beams
+                    .iter()
+                    .map(|(_, b)| *b)
+                    .reduce(Rect::union)
+                    .is_some_and(|b| b.x1 <= last.x1 + 0.05 && b.x1 >= last.x0);
+            let top = first.and_then(|q| self.rows.get(q.row)).map(|r| r.top);
+            let mut y = if above { all.y0 - 1.0 } else { all.y1 + 1.0 };
+            // Outside the staff, clear of its lines: a number alone a little
+            // further, as its middle is where a bracket's line would be.
+            if let Some(top) = top {
+                let clear = if beamed { 1.3 } else { 1.0 };
+                y = if above {
+                    y.min(top - clear)
+                } else {
+                    y.max(top + 4.0 + clear)
+                };
+            }
             let hook = if above { 0.6 } else { -0.6 };
             let owner = Owner::Tuplet(tid);
             let digits: Vec<char> = t
@@ -1988,10 +2019,12 @@ impl<'a> Layout<'a> {
             let (x0, x1) = (all.x0 - 0.2, all.x1 + 0.2);
             let mid = (x0 + x1) / 2.0;
             let th = self.d.tuplet_bracket;
-            self.line(x0, y, x0, y + hook, th, owner);
-            self.line(x1, y, x1, y + hook, th, owner);
-            self.line(x0, y, mid - dw / 2.0 - 0.3, y, th, owner);
-            self.line(mid + dw / 2.0 + 0.3, y, x1, y, th, owner);
+            if !beamed {
+                self.line(x0, y, x0, y + hook, th, owner);
+                self.line(x1, y, x1, y + hook, th, owner);
+                self.line(x0, y, mid - dw / 2.0 - 0.3, y, th, owner);
+                self.line(mid + dw / 2.0 + 0.3, y, x1, y, th, owner);
+            }
             let mut cx = mid - dw / 2.0;
             for c in digits {
                 self.glyph(c, cx, y + 0.5, 1.0, owner);

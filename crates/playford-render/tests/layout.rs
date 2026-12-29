@@ -160,3 +160,55 @@ fn an_event_s_box_holds_only_what_is_drawn_for_it() {
         tie.bounds
     );
 }
+
+#[test]
+fn a_tuplet_keeps_outside_the_staff_and_a_beamed_one_has_its_number_alone() {
+    // A beamed triplet with stems down inside the staff, then a quarter-note
+    // triplet, unbeamed.
+    let doc = playford_io::ptf::load(
+        "ptf 1\npart fl \"Flute\" clefs treble\nglobal 1-2: | time 3/4 | |\n\
+         fl 1-2: | [3:2/8 Bb5:8 A5:8 G5:8] F5:2 | [3:2/4 C5:4 D5:4 E5:4] C5:4 |\n",
+    )
+    .unwrap();
+    let font = Font::bravura();
+    let d = layout(doc.score(), &font);
+    let staff = doc.score().parts().next().unwrap().staves[0];
+    let top = d.staff_top(0, staff).unwrap();
+    let mut tuplets: Vec<(usize, usize, f32, f32)> = Vec::new(); // lines, digits, y0, y1
+    let mut ids = Vec::new();
+    for i in &d.items {
+        if let Owner::Tuplet(t) = i.owner {
+            let k = ids.iter().position(|x| *x == t).unwrap_or_else(|| {
+                ids.push(t);
+                tuplets.push((0, 0, f32::MAX, f32::MIN));
+                ids.len() - 1
+            });
+            match i.shape {
+                Shape::Line { .. } => tuplets[k].0 += 1,
+                _ => tuplets[k].1 += 1,
+            }
+            tuplets[k].2 = tuplets[k].2.min(i.bounds.y0);
+            tuplets[k].3 = tuplets[k].3.max(i.bounds.y1);
+        }
+    }
+    assert_eq!(tuplets.len(), 2);
+    assert_eq!(
+        (tuplets[0].0, tuplets[0].1),
+        (0, 1),
+        "the beamed one: a 3 alone"
+    );
+    assert_eq!(
+        (tuplets[1].0, tuplets[1].1),
+        (4, 1),
+        "the other: a bracket and a 3"
+    );
+    for (_, _, y0, y1) in tuplets {
+        // Below the staff, clear of its bottom line (a hook may reach toward
+        // the notes, but not to the line).
+        assert!(
+            y0 > top + 4.2 || y1 < top - 0.2,
+            "{y0}..{y1}, staff {top}..{}",
+            top + 4.0
+        );
+    }
+}
