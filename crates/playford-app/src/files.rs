@@ -163,6 +163,56 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Which panels are shown around the score, remembered between runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct View {
+    /// The tools, on the left.
+    pub tools: bool,
+    /// The AI panel, on the right.
+    pub ai: bool,
+    /// The command line and its output, at the bottom.
+    pub bottom: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View {
+            tools: true,
+            ai: false,
+            bottom: true,
+        }
+    }
+}
+
+fn view_file() -> Option<PathBuf> {
+    // Tests never touch the user's choice.
+    if cfg!(test) {
+        return None;
+    }
+    Some(dirs::config_dir()?.join("playford").join("view.json"))
+}
+
+/// The panels shown when the app last ran.
+pub fn view() -> View {
+    view_file()
+        .and_then(|f| fs::read(f).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Remembers which panels are shown.
+pub fn remember_view(v: &View) {
+    let Some(file) = view_file() else { return };
+    if let Some(dir) = file.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = write(
+        &file,
+        &serde_json::to_vec_pretty(v).expect("views serialize"),
+    );
+}
+
 /// Where the recent files are listed: a JSON array of paths.
 fn recent_file() -> Option<PathBuf> {
     // Tests never touch the user's list.

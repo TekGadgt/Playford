@@ -56,6 +56,14 @@ pub enum Action {
     /// Show the next of several AI changes on offer, or the one before.
     NextChoice,
     PrevChoice,
+    /// Play from a bar before the AI change on show to its end.
+    PlayChoice,
+    /// Show or hide the tools, the AI panel, or the command line and its output.
+    ToggleTools,
+    ToggleAiPanel,
+    ToggleBottom,
+    /// Hide every panel, or bring back the ones hidden that way.
+    ScoreOnly,
 }
 
 /// Which modifiers a binding needs. `command` is ⌘ on macOS and Ctrl elsewhere.
@@ -79,6 +87,7 @@ const CMD: Mods = m(true, false, false);
 const SHIFT: Mods = m(false, true, false);
 const CMD_SHIFT: Mods = m(true, true, false);
 const ALT: Mods = m(false, false, true);
+const CMD_ALT: Mods = m(true, false, true);
 
 pub struct Binding {
     pub key: Key,
@@ -143,6 +152,11 @@ pub const KEYS: &[Binding] = &[
     b(Key::Backspace, CMD, Reject),
     b(Key::CloseBracket, CMD, NextChoice),
     b(Key::OpenBracket, CMD, PrevChoice),
+    b(Key::P, SHIFT, PlayChoice),
+    b(Key::Num1, CMD_ALT, ToggleTools),
+    b(Key::Num2, CMD_ALT, ToggleAiPanel),
+    b(Key::Num3, CMD_ALT, ToggleBottom),
+    b(Key::Num0, CMD_ALT, ScoreOnly),
     b(Key::N, NONE, ToggleEntry),
     b(Key::Space, NONE, Play),
     b(Key::P, NONE, Play),
@@ -218,6 +232,7 @@ pub fn global(action: Action) -> bool {
             | Solo
             | Accept
             | Reject
+            | PlayChoice
     )
 }
 
@@ -248,11 +263,12 @@ pub fn group(action: Action) -> &'static str {
         Extend(..) | ClearSelection => "Selecting",
         Where | ReadScreen | SayAll => "Reading",
         Undo | Redo | CommandLine => "Editing",
-        ZoomIn | ZoomOut | ZoomReset | NextPane | PrevPane => "View",
+        ZoomIn | ZoomOut | ZoomReset | NextPane | PrevPane | ToggleTools | ToggleAiPanel
+        | ToggleBottom | ScoreOnly => "View",
         New | Open | Save | SaveAs | Export | Close => "Files",
         Keys => "Help",
         Play | Mute | Solo => "Playback",
-        Ai | StopAi | Accept | Reject | NextChoice | PrevChoice => "AI",
+        Ai | StopAi | Accept | Reject | NextChoice | PrevChoice | PlayChoice => "AI",
         ToggleEntry => "Note entry",
         Entry(key) => match key {
             E::Letter(_) | E::Rest => "Note entry: writing notes",
@@ -352,12 +368,17 @@ pub fn name(action: Action) -> String {
         ToggleEntry => "Note Entry".into(),
         NextPane => "Next Pane".into(),
         PrevPane => "Previous Pane".into(),
-        Ai => "AI Panel".into(),
+        Ai => "Go to the AI Panel".into(),
         StopAi => "Stop the AI".into(),
         Accept => "Accept".into(),
         Reject => "Reject".into(),
         NextChoice => "Next Choice".into(),
         PrevChoice => "Previous Choice".into(),
+        PlayChoice => "Play the Change".into(),
+        ToggleTools => "Tools".into(),
+        ToggleAiPanel => "AI Panel".into(),
+        ToggleBottom => "Command Line and Output".into(),
+        ScoreOnly => "Score Only".into(),
         Entry(key) => match key {
             E::Letter(s) => s.letter().to_string(),
             E::Rest => "Rest".into(),
@@ -415,6 +436,11 @@ pub fn what(action: Action) -> String {
         Reject => "set the AI's changes on offer aside".into(),
         NextChoice => "show the next of the AI's changes on offer".into(),
         PrevChoice => "show the one before".into(),
+        PlayChoice => "play the AI's change on show, from a bar before it".into(),
+        ToggleTools => "show or hide the tools".into(),
+        ToggleAiPanel => "show or hide the AI panel".into(),
+        ToggleBottom => "show or hide the command line and its output".into(),
+        ScoreOnly => "hide every panel, or bring them back".into(),
         Entry(key) => match key {
             E::Letter(s) => format!("write {}", s.letter()),
             E::Rest => "write a rest".into(),

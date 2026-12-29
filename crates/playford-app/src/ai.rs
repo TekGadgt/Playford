@@ -580,6 +580,7 @@ pub fn ui(ui: &mut egui::Ui, p: &mut Panel, s: &Shown, ids: &mut Vec<egui::Id>) 
                         button(ui, Action::PrevChoice);
                         button(ui, Action::NextChoice);
                     }
+                    button(ui, Action::PlayChoice);
                     button(ui, Action::Accept);
                     button(ui, Action::Reject);
                 });

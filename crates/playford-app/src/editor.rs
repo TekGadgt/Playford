@@ -46,6 +46,10 @@ pub enum Ask {
     Ai,
     /// Stop the AI run under way.
     StopAi,
+    /// Show or hide a panel: the action names which.
+    Panel(Action),
+    /// Play the AI change on show.
+    PlayChoice,
 }
 
 /// The pages of the help window.
@@ -386,6 +390,44 @@ impl Editor {
         }
     }
 
+    /// The score as drawn and played: with the AI change on show, if there is one.
+    pub fn shown_score(&self) -> &playford_core::Score {
+        let doc = self.work.doc();
+        self.offer
+            .as_ref()
+            .and_then(|o| doc.get_preview(o.choices[o.at].1))
+            .map_or(doc.score(), |p| &p.score)
+    }
+
+    /// What to play of the AI change on show: from the bar before the first bar
+    /// whose notes it changes to the end of the last. `None` when it changes no
+    /// notes (chord symbols only), or nothing is on show.
+    pub fn offer_span(&self) -> Option<Span> {
+        let o = self.offer.as_ref()?;
+        let d = self.work.doc().diff_preview(o.choices[o.at].1)?;
+        let score = self.shown_score();
+        use playford_core::Change as C;
+        let bars: Vec<usize> = d
+            .changes
+            .iter()
+            .filter_map(|c| match c {
+                C::EventAdded { after, .. } | C::EventChanged { after, .. } => {
+                    score.measure_index(after.measure)
+                }
+                C::EventRemoved { before, .. } => score.measure_index(before.measure),
+                C::MeasureAdded { measure, .. } => score.measure_index(*measure),
+                _ => None,
+            })
+            .collect();
+        let (first, last) = (*bars.iter().min()?, *bars.iter().max()?);
+        let starts = score.bar_starts();
+        Some(Span {
+            from: starts[first.saturating_sub(1)].0,
+            to: starts.get(last + 1).map(|s| s.0),
+            follow: None,
+        })
+    }
+
     /// The score as it is, without any change on offer.
     pub fn score(&self) -> &playford_core::Score {
         self.work.doc().score()
@@ -434,7 +476,7 @@ impl Editor {
     /// caret's voice.
     pub fn play_span(&mut self) -> Option<Span> {
         let caret = self.work.focus_event()?;
-        let score = self.work.doc().score();
+        let score = self.shown_score();
         let bars = score.bar_starts();
         let start = |e: EventId| -> Option<(Fraction, Fraction)> {
             let loc = score.event_loc(e)?;
@@ -568,6 +610,11 @@ impl Editor {
             Action::Reject => self.reject(),
             Action::NextChoice => self.next_choice(true),
             Action::PrevChoice => self.next_choice(false),
+            Action::PlayChoice => return Ask::PlayChoice,
+            Action::ToggleTools
+            | Action::ToggleAiPanel
+            | Action::ToggleBottom
+            | Action::ScoreOnly => return Ask::Panel(action),
             Action::ToggleEntry => self.toggle_entry(),
             Action::Entry(key) => {
                 let said = self.work.enter(key);
@@ -953,6 +1000,55 @@ mod tests {
         m.sort_by_key(|m| *m as u8);
         m.dedup();
         m
+    }
+
+    #[test]
+    fn a_suggestion_s_new_bars_are_played_from_the_bar_before() {
+        let mut e = editor();
+        let flute_a_bar = |bar: i64| {
+            serde_json::json!({"command": "write_event",
+                "at": {"position": {"part": {"name": "Flute"}, "measure": bar, "beat": "1"}},
+                "value": {"base": "half"}, "pitches": ["G5"], "overwrite": true})
+        };
+        // Two new bars after the two there are.
+        let more = tx(serde_json::json!([
+            {"command": "insert_measures", "count": 2},
+            flute_a_bar(3),
+            flute_a_bar(4),
+        ]));
+        e.offer(
+            "Suggest a few bars",
+            playford_ai::Outcome {
+                transaction: Some(more),
+                ..Default::default()
+            },
+        );
+        assert_eq!(e.score().measure_count(), 2, "not yet accepted");
+        assert_eq!(e.shown_score().measure_count(), 4, "but drawn and played");
+        let span = e.offer_span().unwrap();
+        let starts = e.shown_score().bar_starts();
+        assert_eq!(
+            span.from, starts[1].0,
+            "from the bar before the first new one"
+        );
+        assert_eq!(span.to, None, "to the end, the last new bar");
+        // Play from the caret plays on into them, from the score on show.
+        let all = e.play_span().unwrap();
+        assert_eq!(all.from, Fraction::ZERO);
+        assert_eq!(all.to, None);
+
+        // A change that writes no notes has none to play.
+        e.reject();
+        let title = tx(serde_json::json!([{"command": "set_metadata", "title": "Air"}]));
+        e.offer(
+            "Ask",
+            playford_ai::Outcome {
+                transaction: Some(title),
+                ..Default::default()
+            },
+        );
+        assert!(e.offer.is_some());
+        assert!(e.offer_span().is_none());
     }
 
     #[test]

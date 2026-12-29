@@ -56,16 +56,16 @@ pub struct App {
     inputs: Option<(std::time::Instant, Vec<String>)>,
     /// A known SoundFont being downloaded.
     download: Option<Download>,
-    /// Whether the sidebar is shown.
-    tools: bool,
+    /// Which panels are shown around the score.
+    view: crate::files::View,
+    /// The panels Score Only hid, to bring back.
+    hidden: Option<crate::files::View>,
     /// The sidebar's tools as of the last frame, to know when it has the keyboard.
     tool_ids: Vec<egui::Id>,
     /// What is being typed into the sidebar's properties.
     fields: crate::sidebar::Fields,
     /// The sidebar's glyphs.
     icons: crate::sidebar::Icons,
-    /// Whether the AI panel is shown.
-    ai_shown: bool,
     ai: crate::ai::Panel,
     /// The AI panel's controls as of the last frame.
     ai_ids: Vec<egui::Id>,
@@ -99,11 +99,11 @@ impl App {
             held: Default::default(),
             inputs: None,
             download: None,
-            tools: true,
+            view: crate::files::view(),
+            hidden: None,
             tool_ids: Vec::new(),
             fields: Default::default(),
             icons: crate::sidebar::Icons::new(playford_render::Font::bravura()),
-            ai_shown: false,
             ai: crate::ai::Panel::new(crate::ai::configured()),
             ai_ids: Vec::new(),
         }
@@ -195,14 +195,68 @@ impl App {
     /// Shows the AI panel and gives it the keyboard, or, when it has the keyboard,
     /// hides it.
     fn toggle_ai(&mut self, ctx: &egui::Context) {
-        if self.ai_shown && self.pane(ctx) == Focus::Ai {
-            self.ai_shown = false;
+        if self.view.ai && self.pane(ctx) == Focus::Ai {
+            self.view.ai = false;
             self.focus = Focus::Score;
             self.editor.say("AI panel hidden".into());
         } else {
-            self.ai_shown = true;
+            self.view.ai = true;
             self.focus = Focus::Ai;
             self.editor.say("AI panel".into());
+        }
+        crate::files::remember_view(&self.view);
+    }
+
+    /// Shows or hides a panel, or (Score Only) all of them, and says what changed.
+    /// A panel that goes takes the keyboard back to the score.
+    fn toggle_panel(&mut self, action: Action, ctx: &egui::Context) {
+        use crate::files::View;
+        let before = self.view;
+        match action {
+            Action::ToggleTools => self.view.tools = !self.view.tools,
+            Action::ToggleAiPanel => self.view.ai = !self.view.ai,
+            Action::ToggleBottom => self.view.bottom = !self.view.bottom,
+            Action::ScoreOnly => {
+                let none = View {
+                    tools: false,
+                    ai: false,
+                    bottom: false,
+                };
+                self.view = match self.hidden.take() {
+                    Some(v) => v,
+                    None if self.view == none => View::default(),
+                    None => {
+                        self.hidden = Some(self.view);
+                        none
+                    }
+                };
+            }
+            _ => return,
+        }
+        if action != Action::ScoreOnly {
+            self.hidden = None;
+        }
+        let gone = match self.pane(ctx) {
+            Focus::Sidebar => !self.view.tools,
+            Focus::Ai => !self.view.ai,
+            Focus::CommandLine => !self.view.bottom,
+            _ => false,
+        };
+        if gone {
+            self.focus = Focus::Score;
+        }
+        crate::files::remember_view(&self.view);
+        let said: Vec<String> = [
+            ("tools", before.tools, self.view.tools),
+            ("AI panel", before.ai, self.view.ai),
+            ("command line", before.bottom, self.view.bottom),
+        ]
+        .iter()
+        .filter(|(_, b, a)| b != a)
+        .map(|(name, _, on)| format!("{name} {}", if *on { "shown" } else { "hidden" }))
+        .collect();
+        if !said.is_empty() {
+            self.editor.say(said.join(", "));
         }
     }
 
@@ -220,13 +274,15 @@ impl App {
     /// sidebar (when shown) and the command line, round.
     fn next_pane(&mut self, ctx: &egui::Context, forward: bool) {
         let mut panes = vec![Focus::Score];
-        if self.tools {
+        if self.view.tools {
             panes.push(Focus::Sidebar);
         }
-        if self.ai_shown {
+        if self.view.ai {
             panes.push(Focus::Ai);
         }
-        panes.push(Focus::CommandLine);
+        if self.view.bottom {
+            panes.push(Focus::CommandLine);
+        }
         let now = self.pane(ctx);
         let i = panes.iter().position(|p| *p == now).unwrap_or(0);
         let n = panes.len();
@@ -278,6 +334,23 @@ impl App {
             Ask::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Ask::Pane(forward) => self.next_pane(ctx, forward),
             Ask::Ai => self.toggle_ai(ctx),
+            Ask::Panel(a) => self.toggle_panel(a, ctx),
+            Ask::PlayChoice => {
+                if self.sound.playing() {
+                    self.stop("stopped");
+                } else if self.editor.offer.is_none() {
+                    self.editor.say("no AI changes on offer".into());
+                } else if let Some(span) = self.editor.offer_span() {
+                    match self.sound.play(self.editor.shown_score(), &span) {
+                        Ok(()) => self.editor.say("playing the change".into()),
+                        Err(e) => self.editor.fail(playford_session::Failure(e)),
+                    }
+                } else {
+                    self.editor.say(
+                        "the change on show writes no notes; Play plays the score with it".into(),
+                    );
+                }
+            }
             Ask::StopAi => match &mut self.ai.job {
                 Some(job) if !job.stopping => {
                     job.stop();
@@ -286,7 +359,13 @@ impl App {
                 Some(_) => self.editor.say("the AI run is stopping".into()),
                 None => self.editor.say("no AI run under way".into()),
             },
-            Ask::CommandLine => self.focus = Focus::CommandLine,
+            Ask::CommandLine => {
+                if !self.view.bottom {
+                    self.view.bottom = true;
+                    crate::files::remember_view(&self.view);
+                }
+                self.focus = Focus::CommandLine;
+            }
             Ask::Play => self.play_or_stop(),
             Ask::Mute | Ask::Solo => {
                 if let Some(part) = self.editor.caret_part() {
@@ -318,7 +397,8 @@ impl App {
             self.editor.say("nothing to play here".into());
             return;
         };
-        match self.sound.play(self.editor.doc().score(), &span) {
+        // With an AI change on show, it is what is heard.
+        match self.sound.play(self.editor.shown_score(), &span) {
             Ok(()) => self.editor.say("playing".into()),
             Err(e) => self.editor.fail(playford_session::Failure(e)),
         }
@@ -686,11 +766,6 @@ impl App {
                         chosen = Some(action);
                     }
                 }
-                ui.separator();
-                if ui.checkbox(&mut self.tools, "Tools").changed() {
-                    let shown = if self.tools { "shown" } else { "hidden" };
-                    self.editor.say(format!("tools {shown}"));
-                }
             });
             ui.menu_button("Play", |ui| {
                 let label = if self.sound.playing() {
@@ -791,7 +866,7 @@ impl App {
                 for (i, f) in self.ai.features.iter().enumerate() {
                     if ui.button(format!("{}…", f.title)).clicked() {
                         self.ai.at = i;
-                        self.ai_shown = true;
+                        self.view.ai = true;
                         self.focus = Focus::Ai;
                         self.editor.say(format!("AI panel, {}", f.title));
                     }
@@ -817,6 +892,18 @@ impl App {
                 if ui.button("Commands").clicked() {
                     let said = self.help.show_page(HelpPage::Commands);
                     self.editor.say(said);
+                }
+            });
+            // The panels' switches, at the far right, right to left.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for (action, on) in [
+                    (Action::ToggleAiPanel, self.view.ai),
+                    (Action::ToggleBottom, self.view.bottom),
+                    (Action::ToggleTools, self.view.tools),
+                ] {
+                    if panel_switch(ui, action, on) {
+                        chosen = Some(action);
+                    }
                 }
             });
         });
@@ -1063,52 +1150,57 @@ impl eframe::App for App {
         let score_focused = ctx.memory(|m| m.focused().is_none_or(|f| f == score_id()));
         actions.extend(self.keys(ui, score_focused));
 
+        let bottom = self.view.bottom;
         egui::Panel::bottom("said").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let label = ui.label("Command:");
-                let r = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.cmd)
-                            .id(cmd_id)
-                            .hint_text(
-                                "a shell command, e.g. go 12, describe, undo; help lists them",
-                            )
-                            .desired_width(f32::INFINITY),
-                    )
-                    .labelled_by(label.id);
-                if self.focus == Focus::CommandLine {
-                    r.request_focus();
-                    self.focus = Focus::Unchanged;
-                }
-                if r.lost_focus() {
-                    if ui.input(|i| i.key_pressed(Key::Enter)) {
-                        let line = std::mem::take(&mut self.cmd);
-                        let ask = self.editor.command(&line);
-                        self.handle(ask, &ctx);
-                        // Stay on the command line for the next command.
-                        if self.focus == Focus::Unchanged {
-                            self.focus = Focus::CommandLine;
-                        }
-                    } else if ui.input(|i| i.key_pressed(Key::Escape)) {
-                        self.focus = Focus::Score;
+            // Hidden, the panel keeps only its last line: what is said, which is
+            // where the screen reader hears it.
+            if bottom {
+                ui.horizontal(|ui| {
+                    let label = ui.label("Command:");
+                    let r = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.cmd)
+                                .id(cmd_id)
+                                .hint_text(
+                                    "a shell command, e.g. go 12, describe, undo; help lists them",
+                                )
+                                .desired_width(f32::INFINITY),
+                        )
+                        .labelled_by(label.id);
+                    if self.focus == Focus::CommandLine {
+                        r.request_focus();
+                        self.focus = Focus::Unchanged;
                     }
-                }
-            });
-            // The latest output, readable by screen readers line by line.
-            let shown: String = {
-                let tail = self.editor.output.len().saturating_sub(40);
-                self.editor.output[tail..].join("\n")
-            };
-            egui::ScrollArea::vertical()
-                .max_height(120.0)
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut shown.as_str())
-                            .desired_width(f32::INFINITY)
-                            .font(egui::TextStyle::Monospace),
-                    );
+                    if r.lost_focus() {
+                        if ui.input(|i| i.key_pressed(Key::Enter)) {
+                            let line = std::mem::take(&mut self.cmd);
+                            let ask = self.editor.command(&line);
+                            self.handle(ask, &ctx);
+                            // Stay on the command line for the next command.
+                            if self.focus == Focus::Unchanged {
+                                self.focus = Focus::CommandLine;
+                            }
+                        } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+                            self.focus = Focus::Score;
+                        }
+                    }
                 });
+                // The latest output, readable by screen readers line by line.
+                let shown: String = {
+                    let tail = self.editor.output.len().saturating_sub(40);
+                    self.editor.output[tail..].join("\n")
+                };
+                egui::ScrollArea::vertical()
+                    .max_height(120.0)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut shown.as_str())
+                                .desired_width(f32::INFINITY)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                    });
+            }
             // The announcement: a polite live region, read without moving focus.
             // Every other announcement ends in a no-break space, so the same words
             // twice are still a change, and read again.
@@ -1131,7 +1223,7 @@ impl eframe::App for App {
         });
 
         let mut ids = Vec::new();
-        if self.tools {
+        if self.view.tools {
             egui::Panel::left("tools")
                 .resizable(true)
                 .default_size(350.0)
@@ -1181,7 +1273,7 @@ impl eframe::App for App {
         self.tool_ids = ids;
 
         let mut ai_ids = Vec::new();
-        if self.ai_shown {
+        if self.view.ai {
             let selection = self.editor.selected_bars().map(|r| {
                 let s = self.editor.score();
                 let (a, b) = (s.measure_number(r.start), s.measure_number(r.end - 1));
@@ -1257,6 +1349,72 @@ impl eframe::App for App {
             }
         }
     }
+}
+
+/// A switch for a panel, at the right of the menu bar: a small window drawn with
+/// the panel's side filled in while it is shown. Read as a checkbox, with its key.
+/// Returns whether it was pressed.
+fn panel_switch(ui: &mut egui::Ui, action: Action, on: bool) -> bool {
+    let name = keys::name(action);
+    let key = keys::shortcut_for(action);
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(26.0, 20.0), Sense::click());
+    let v = ui.style().interact_selectable(&r, on);
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if r.hovered() || r.has_focus() {
+            painter.rect_filled(rect, 3.0, v.weak_bg_fill);
+        }
+        if r.has_focus() {
+            painter.rect_stroke(
+                rect.expand(1.0),
+                3.0,
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Outside,
+            );
+        }
+        let ink = v.text_color();
+        let frame = Rect::from_center_size(rect.center(), Vec2::new(18.0, 13.0));
+        let side = match action {
+            Action::ToggleTools => {
+                Rect::from_min_max(frame.min, egui::pos2(frame.min.x + 6.0, frame.max.y))
+            }
+            Action::ToggleAiPanel => {
+                Rect::from_min_max(egui::pos2(frame.max.x - 6.0, frame.min.y), frame.max)
+            }
+            _ => Rect::from_min_max(egui::pos2(frame.min.x, frame.max.y - 4.5), frame.max),
+        };
+        if on {
+            painter.rect_filled(side, 1.5, ink);
+        } else {
+            painter.rect_stroke(
+                side,
+                1.5,
+                Stroke::new(1.0, ink.gamma_multiply(0.6)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        painter.rect_stroke(frame, 2.0, Stroke::new(1.3, ink), egui::StrokeKind::Inside);
+    }
+    let hover = match &key {
+        Some(k) => format!("{} {name} ({k})", if on { "Hide" } else { "Show" }),
+        None => name.clone(),
+    };
+    let r = r.on_hover_text(hover);
+    r.widget_info(|| egui::WidgetInfo::selected(accesskit::Role::CheckBox, true, on, &name));
+    ui.ctx().accesskit_node_builder(r.id, |n| {
+        n.set_role(accesskit::Role::CheckBox);
+        n.set_label(name);
+        n.set_description(keys::what(action));
+        if let Some(k) = key {
+            n.set_keyboard_shortcut(k);
+        }
+        n.set_toggled(if on {
+            accesskit::Toggled::True
+        } else {
+            accesskit::Toggled::False
+        });
+    });
+    r.clicked()
 }
 
 /// A menu item, named and showing its first key from the action list. Returns
@@ -1842,7 +2000,7 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
             Ok(Box::new(Endless(seen.clone())) as Box<dyn playford_ai::Provider>)
         });
         let mut h = harness_ai(CHORALE, make);
-        h.state_mut().ai_shown = true;
+        h.state_mut().view.ai = true;
         h.run_ok();
         // Ask is first, and needs its question.
         h.get_by_label("Run").click_accesskit();
@@ -1873,6 +2031,62 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
             said(&h)
         );
         assert!(h.state().editor.offer.is_none());
+    }
+
+    #[test]
+    fn the_panels_are_switched_from_the_menu_bar_and_by_key() {
+        let mut h = harness();
+        let toggled =
+            |h: &Harness<'_, App>, name: &str| h.get_by_label(name).accesskit_node().toggled();
+        let (on, off) = (
+            Some(accesskit::Toggled::True),
+            Some(accesskit::Toggled::False),
+        );
+        assert_eq!(toggled(&h, "Tools"), on);
+        assert_eq!(toggled(&h, "AI Panel"), off);
+        assert_eq!(toggled(&h, "Command Line and Output"), on);
+
+        h.get_by_label("Tools").click();
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "tools hidden");
+        assert_eq!(toggled(&h, "Tools"), off);
+        assert!(
+            h.query_by_label("Note entry").is_none(),
+            "the sidebar is gone"
+        );
+
+        h.get_by_label("AI Panel").click();
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "AI panel shown");
+        assert!(h.query_by_label("Feature").is_some());
+
+        // Score Only hides what is left, and brings it all back.
+        let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        h.key_press_modifiers(cmd_alt, Key::Num0);
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "AI panel hidden, command line hidden");
+        assert!(h.query_by_label("Command:").is_none());
+        // What is said is still heard with the bottom panel hidden.
+        h.key_press(Key::ArrowRight);
+        h.run_ok();
+        assert!(said(&h).starts_with("G 5"), "{}", said(&h));
+        h.key_press_modifiers(cmd_alt, Key::Num0);
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "AI panel shown, command line shown");
+        assert_eq!(toggled(&h, "Tools"), off, "it was hidden before");
+
+        // The command line brings its panel back.
+        h.key_press_modifiers(cmd_alt, Key::Num3);
+        h.run_ok();
+        assert!(h.query_by_label("Command:").is_none());
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::L);
+        h.run_ok();
+        h.run_ok();
+        assert!(h.query_by_label("Command:").is_some());
     }
 
     #[test]
@@ -2018,7 +2232,7 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
         f6(&mut h, true);
         assert!(h.get_by_label("Command:").is_focused());
         // Hidden, the sidebar is passed over.
-        h.state_mut().tools = false;
+        h.state_mut().view.tools = false;
         f6(&mut h, false);
         f6(&mut h, false);
         assert!(h.get_by_label("Command:").is_focused());
