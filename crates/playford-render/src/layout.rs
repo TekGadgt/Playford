@@ -156,6 +156,8 @@ struct Prep {
     row: usize,
     voice: u8,
     offset: Fraction,
+    /// Where it ends in the bar.
+    end: Fraction,
     several_voices: bool,
     whole_bar_rest: bool,
     base: BaseValue,
@@ -166,6 +168,10 @@ struct Prep {
     beam_end: Option<f32>,
     left: f32,
     right: f32,
+    /// How far right of its column it is drawn, to keep clear of another voice.
+    shift: f32,
+    /// Where a rest is drawn, when another voice moves it.
+    rest_y: Option<f32>,
 }
 
 struct Layout<'a> {
@@ -596,6 +602,11 @@ impl<'a> Layout<'a> {
                         row: r,
                         voice,
                         offset,
+                        end: if whole_bar_rest {
+                            len
+                        } else {
+                            offset + score.event_duration(ev)
+                        },
                         several_voices: several,
                         whole_bar_rest,
                         base: ev.value.base,
@@ -605,6 +616,8 @@ impl<'a> Layout<'a> {
                         beam_end: None,
                         left: 0.0,
                         right: 0.0,
+                        shift: 0.0,
+                        rest_y: None,
                     });
                     let index = preps.len() - 1;
                     if !beams[k].is_empty() {
@@ -634,6 +647,7 @@ impl<'a> Layout<'a> {
         for p in preps.iter_mut() {
             self.prepare(p);
         }
+        self.voices_apart(&mut preps);
         for (members, _) in &groups {
             // Beamed notes draw no flag, so they need no room for one.
             for &i in members {
@@ -684,7 +698,7 @@ impl<'a> Layout<'a> {
             prev_right = preps
                 .iter()
                 .filter(|p| p.offset == o && !p.whole_bar_rest)
-                .map(|p| p.right)
+                .map(|p| p.shift + p.right)
                 .fold(0.0, f32::max);
         }
         let end = match (offsets.last(), columns.last()) {
@@ -733,7 +747,7 @@ impl<'a> Layout<'a> {
                 let w = self.font.width(g::REST_WHOLE);
                 (x_start + end) / 2.0 - w / 2.0
             } else {
-                col_x(p.offset)
+                col_x(p.offset) + p.shift
             };
             self.draw(p, x);
         }
@@ -749,6 +763,101 @@ impl<'a> Layout<'a> {
         self.bar_tops.push(bar_top);
         self.bars.push((columns, (len, end)));
         end
+    }
+
+    /// Where a rest sits on its own: a whole rest hangs from the fourth line, the
+    /// others centre on the middle one.
+    fn rest_home(&self, row: usize, ch: char) -> f32 {
+        self.rows[row].top + if ch == g::REST_WHOLE { 1.0 } else { 2.0 }
+    }
+
+    /// Keeps voices that share a staff apart. Where an up-stem voice's notes come
+    /// within a second of a down-stem voice's at the same moment, or cross them,
+    /// the up-stem voice moves right by a notehead, unless the two meet on one
+    /// note with the same head, which they share. A rest moves away from the
+    /// middle of the staff, above for the upper voices and below for the lower
+    /// ones, by whole spaces, at least one and as many as it takes to clear the
+    /// other voices' notes while it lasts.
+    fn voices_apart(&self, preps: &mut [Prep]) {
+        for i in 0..preps.len() {
+            let p = &preps[i];
+            if !p.several_voices || !p.stem_up || p.notes.is_empty() {
+                continue;
+            }
+            let lo = p.notes.iter().map(|n| n.pos).min().unwrap_or(0);
+            let mut shift: f32 = 0.0;
+            for q in preps.iter() {
+                if q.row != p.row
+                    || q.offset != p.offset
+                    || q.voice == p.voice
+                    || q.stem_up
+                    || q.notes.is_empty()
+                {
+                    continue;
+                }
+                let hi = q.notes.iter().map(|n| n.pos).max().unwrap_or(0);
+                if lo > hi + 1 {
+                    continue;
+                }
+                let shared = lo == hi
+                    && p.notes.iter().filter(|n| n.pos <= hi).count() == 1
+                    && q.notes.iter().filter(|n| n.pos >= lo).count() == 1
+                    && g::notehead(p.base) == g::notehead(q.base)
+                    && p.dots == q.dots;
+                if !shared {
+                    let w = self.font.width(g::notehead(q.base));
+                    let w = if q.notes.iter().any(|n| n.displaced > 0) {
+                        2.0 * w
+                    } else {
+                        w
+                    };
+                    shift = shift.max(w);
+                }
+            }
+            preps[i].shift = shift;
+        }
+        for i in 0..preps.len() {
+            let p = &preps[i];
+            if !p.several_voices || !p.notes.is_empty() {
+                continue;
+            }
+            let ch = if p.whole_bar_rest {
+                g::REST_WHOLE
+            } else {
+                g::rest(p.base)
+            };
+            let up = p.voice % 2 == 1;
+            // The nearest edge of the other voices' heads while the rest lasts.
+            let heads = preps
+                .iter()
+                .filter(|q| {
+                    q.row == p.row && q.voice != p.voice && q.offset < p.end && p.offset < q.end
+                })
+                .flat_map(|q| q.notes.iter().map(|n| self.y(p.row, n.pos)));
+            let edge = if up {
+                heads.map(|y| y - 0.5).fold(f32::MAX, f32::min)
+            } else {
+                heads.map(|y| y + 0.5).fold(f32::MIN, f32::max)
+            };
+            let b = self
+                .font
+                .bounds(ch)
+                .place(0.0, self.rest_home(p.row, ch), 1.0);
+            let mut moved = 1.0;
+            while moved < 12.0 {
+                let clear = if up {
+                    b.y1 - moved <= edge - 0.25
+                } else {
+                    b.y0 + moved >= edge + 0.25
+                };
+                if clear {
+                    break;
+                }
+                moved += 1.0;
+            }
+            let home = self.rest_home(p.row, ch);
+            preps[i].rest_y = Some(if up { home - moved } else { home + moved });
+        }
     }
 
     /// Works out an event's seconds, accidental columns and the room it needs.
@@ -872,7 +981,7 @@ impl<'a> Layout<'a> {
         let extra = (levels.saturating_sub(2)) as f32 * (self.d.beam + self.d.beam_spacing);
         let stem_x: Vec<f32> = members
             .iter()
-            .map(|&i| self.stem_x(&preps[i], col_x(preps[i].offset)))
+            .map(|&i| self.stem_x(&preps[i], col_x(preps[i].offset) + preps[i].shift))
             .collect();
         // At each stem, the note nearest the beam: the highest under a beam above.
         let near: Vec<f32> = members
@@ -976,27 +1085,17 @@ impl<'a> Layout<'a> {
             } else {
                 g::rest(p.base)
             };
-            let mut y = top
-                + if matches!(ch, g::REST_WHOLE) {
-                    1.0
-                } else {
-                    2.0
-                };
-            if p.several_voices {
-                y += if p.voice % 2 == 1 { -2.0 } else { 2.0 };
-            }
+            let y = p.rest_y.unwrap_or_else(|| self.rest_home(r, ch));
             self.glyph(ch, x, y, 1.0, Owner::Event(p.id));
             let w = self.font.width(ch);
             // A whole-bar rest never shows dots, whatever its value underneath.
             let dots = if p.whole_bar_rest { 0 } else { p.dots };
             for k in 0..dots {
-                let dy = top
-                    + 1.5
-                    + if p.several_voices && p.voice.is_multiple_of(2) {
-                        2.0
-                    } else {
-                        0.0
-                    };
+                let dy = if matches!(ch, g::REST_WHOLE) {
+                    y + 0.5
+                } else {
+                    y - 0.5
+                };
                 self.glyph(
                     g::DOT,
                     x + w + 0.3 + k as f32 * 0.5,
@@ -1472,6 +1571,48 @@ mod tests {
             symbol_pieces("Ebb"),
             vec![t("E"), Glyph(g::CSYM_DOUBLE_FLAT)]
         );
+    }
+
+    #[test]
+    fn voices_on_one_staff_keep_clear_of_each_other() {
+        let font = Font::bravura();
+        let doc = playford_io::ptf::load(
+            "ptf 1\npart p \"P\" clefs treble\nglobal 1-2: | time 4/4 | |\np/v1 1-2: | G4:4 r:4 B4:2 | C5:1 |\np/v2 1-2: | A4:4 E4:4 r:4 B4:4 | R |\n",
+        )
+        .unwrap();
+        let d = layout(doc.score(), &font);
+        let meet = |a: &Rect, b: &Rect| {
+            a.x0 < b.x1 - 0.05 && b.x0 < a.x1 - 0.05 && a.y0 < b.y1 - 0.05 && b.y0 < a.y1 - 0.05
+        };
+        let heads: Vec<Rect> = d
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(i.owner, Owner::Note(..)) && matches!(i.shape, Shape::Glyph { .. })
+            })
+            .map(|i| i.bounds)
+            .collect();
+        let rests: Vec<Rect> = d
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(i.owner, Owner::Event(_))
+                    && matches!(i.shape, Shape::Glyph { ch, .. } if ch != g::DOT)
+            })
+            .map(|i| i.bounds)
+            .collect();
+        assert_eq!(heads.len(), 6, "{heads:?}");
+        assert_eq!(rests.len(), 3, "{rests:?}");
+        for (k, a) in heads.iter().enumerate() {
+            for b in &heads[k + 1..] {
+                assert!(!meet(a, b), "noteheads meet: {a:?} {b:?}");
+            }
+        }
+        for r in &rests {
+            for h in &heads {
+                assert!(!meet(r, h), "a rest meets a note: {r:?} {h:?}");
+            }
+        }
     }
 
     #[test]
