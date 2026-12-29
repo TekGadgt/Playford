@@ -32,13 +32,15 @@ pub struct Known {
     pub memory_mb: u32,
 }
 
-/// Where SoundFonts that are not MuseScore's own are downloaded from: a copy kept
-/// with Playford's releases, since GeneralUser GS's author asks that his files not
-/// be linked to directly, and MuseScore General HQ has no official home.
+/// Where the SoundFonts are downloaded from: copies kept on Playford's own site,
+/// each beside its license (`<file>.license.txt`). GeneralUser GS's author asks
+/// that his files not be linked to directly, MuseScore General HQ has no official
+/// home, and MuseScore General's own server is kept as one place it can also be
+/// found (<https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/>).
 macro_rules! mirror {
     ($file:literal) => {
         concat!(
-            "https://github.com/TekGadgt/Playford/releases/download/soundfonts-1/",
+            "https://sounds.playford.app/",
             $file
         )
     };
@@ -52,7 +54,7 @@ pub const KNOWN: [Known; 3] = [
         about: "MuseScore's General MIDI set, version 0.2, built on FluidR3. The default.",
         license_name: "MIT",
         license: include_str!("../licenses/MuseScore_General.md"),
-        url: "https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf3",
+        url: mirror!("MuseScore_General.sf3"),
         sha256: "5b85b6c2c61d10b2b91cddd41efcce7b25cd31c8271d511c73afafbef20b6fa3",
         bytes: 39_900_972,
         memory_mb: 205,
@@ -343,7 +345,7 @@ pub(crate) mod tests {
             assert!(k.license.len() > 1000, "{}: the whole license", k.name);
         }
         assert_eq!(KNOWN[0].megabytes(), 38);
-        assert_eq!(KNOWN[0].host(), "ftp.osuosl.org");
+        assert_eq!(KNOWN[0].host(), "sounds.playford.app");
         let mut found = [
             PathBuf::from("a/Zebra.sf2"),
             PathBuf::from("a/GeneralUser-GS.sf2"),
