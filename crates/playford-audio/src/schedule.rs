@@ -108,8 +108,10 @@ pub struct Schedule {
     /// The followed voice's events and when each starts, in time order.
     pub follow: Vec<(f64, EventId)>,
     /// Every time something starts in a part that is heard, whatever its voice,
-    /// with the first event (in score order) starting then: where the music is,
-    /// moving with whichever part has the quickest notes.
+    /// with the first note (in score order) starting then, or the first rest if
+    /// none: where the music is, moving with whichever part has the quickest
+    /// notes. A note is chosen over a rest because a bar's rest is drawn in the
+    /// middle of its bar, away from the beat it starts on.
     pub onsets: Vec<(f64, EventId)>,
     /// The channel each part plays on, in score order.
     pub channels: Vec<(PartId, u8)>,
@@ -193,7 +195,8 @@ impl Schedule {
                 .map(|(at, e)| (secs(at), e))
                 .collect();
         }
-        let mut onsets: Vec<(Fraction, usize, EventId)> = Vec::new();
+        let mut onsets: Vec<(Fraction, bool, usize, EventId)> = Vec::new();
+        let rest = |e: EventId| score.event(e).is_none_or(|ev| ev.notes().next().is_none());
         let mut order = 0;
         for part in score.parts().filter(|p| mix.audible(p.id)) {
             for &staff in &part.staves {
@@ -205,16 +208,19 @@ impl Schedule {
                 for voice in voices {
                     for (at, e) in followed(score, staff, voice) {
                         if within(at) {
-                            onsets.push((at, order, e));
+                            onsets.push((at, rest(e), order, e));
                         }
                     }
                     order += 1;
                 }
             }
         }
-        onsets.sort_by_key(|(at, order, _)| (*at, *order));
-        onsets.dedup_by_key(|(at, _, _)| *at);
-        s.onsets = onsets.into_iter().map(|(at, _, e)| (secs(at), e)).collect();
+        onsets.sort_by_key(|(at, rest, order, _)| (*at, *rest, *order));
+        onsets.dedup_by_key(|(at, ..)| *at);
+        s.onsets = onsets
+            .into_iter()
+            .map(|(at, .., e)| (secs(at), e))
+            .collect();
         s
     }
 }

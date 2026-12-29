@@ -106,7 +106,12 @@ pub fn rows() -> Vec<(String, Vec<Action>)> {
         ("Note entry".into(), vec![Action::ToggleEntry]),
         (
             keys::group(Action::Play).into(),
-            vec![Action::Play, Action::Mute, Action::Solo],
+            vec![
+                Action::PlayFromStart,
+                Action::Play,
+                Action::Mute,
+                Action::Solo,
+            ],
         ),
     ];
     for b in keys::ENTRY_KEYS {
@@ -132,9 +137,11 @@ pub enum Icon {
     Text(String),
     /// Two quarter notes with a tie: the font's own tie is too small at this size.
     Tied,
-    /// A triangle, to play; a square, to stop.
+    /// A triangle, to play; a square, to stop; a bar and a triangle, to play
+    /// from the start.
     Play,
     Stop,
+    FromStart,
 }
 
 /// The tie icon's notes.
@@ -147,6 +154,7 @@ pub fn icon(action: Action, s: &State) -> Icon {
         Action::Entry(key) => key,
         Action::Play if s.playing => return Icon::Stop,
         Action::Play => return Icon::Play,
+        Action::PlayFromStart => return Icon::FromStart,
         Action::Mute => return Icon::Text("Mute".into()),
         Action::Solo => return Icon::Text("Solo".into()),
         _ => return Icon::Text("Note entry".into()),
@@ -530,7 +538,9 @@ fn tool(
     let icon = icon(action, s);
     let font = egui::FontId::proportional(15.0);
     let size = match &icon {
-        Icon::Glyphs(..) | Icon::Tied | Icon::Play | Icon::Stop => Vec2::splat(TOOL),
+        Icon::Glyphs(..) | Icon::Tied | Icon::Play | Icon::Stop | Icon::FromStart => {
+            Vec2::splat(TOOL)
+        }
         Icon::Text(t) if t.chars().count() == 1 => Vec2::splat(TOOL),
         Icon::Text(t) => {
             let w = ui.fonts_mut(|f| {
@@ -590,9 +600,17 @@ fn tool(
             Icon::Text(t) => {
                 painter.text(rect.center(), egui::Align2::CENTER_CENTER, t, font, ink);
             }
-            Icon::Play => {
-                let c = rect.center();
+            Icon::Play | Icon::FromStart => {
+                let mut c = rect.center();
                 let h = TOOL * 0.2;
+                if icon == Icon::FromStart {
+                    c.x += 0.35 * h;
+                    let bar = Rect::from_min_max(
+                        c + Vec2::new(-1.45 * h, -h),
+                        c + Vec2::new(-1.05 * h, h),
+                    );
+                    painter.rect_filled(bar, 0.0, ink);
+                }
                 painter.add(egui::Shape::convex_polygon(
                     vec![
                         c + Vec2::new(-0.8 * h, -h),
@@ -660,8 +678,8 @@ mod tests {
             .count();
         assert_eq!(
             tools.len(),
-            entry + 4,
-            "every entry key, entry itself, play, mute and solo"
+            entry + 5,
+            "every entry key, entry itself, the two plays, mute and solo"
         );
         let headings: Vec<&str> = sections.iter().map(|(h, _)| h.as_str()).collect();
         assert_eq!(
@@ -728,7 +746,7 @@ mod tests {
                         }
                     }
                     Icon::Text(t) => assert!(t.chars().count() <= 10, "{a:?}: {t}"),
-                    Icon::Tied | Icon::Play | Icon::Stop => {}
+                    Icon::Tied | Icon::Play | Icon::Stop | Icon::FromStart => {}
                 }
             }
         }

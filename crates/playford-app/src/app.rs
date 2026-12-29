@@ -413,6 +413,7 @@ impl App {
                 self.focus = Focus::CommandLine;
             }
             Ask::Play => self.play_or_stop(),
+            Ask::PlayFromStart => self.play_from_start(),
             Ask::Mute | Ask::Solo => {
                 if let Some(part) = self.editor.caret_part() {
                     self.toggle_mix(part, ask == Ask::Solo);
@@ -455,6 +456,18 @@ impl App {
         // With an AI change on show, it is what is heard.
         match self.sound.play(self.editor.shown_score(), &span) {
             Ok(()) => self.editor.say("playing".into()),
+            Err(e) => self.editor.fail(playford_session::Failure(e)),
+        }
+    }
+
+    /// Plays the whole score from its start, from wherever playback is.
+    fn play_from_start(&mut self) {
+        let Some(span) = self.editor.whole_span() else {
+            self.editor.say("nothing to play".into());
+            return;
+        };
+        match self.sound.play(self.editor.shown_score(), &span) {
+            Ok(()) => self.editor.say("playing from the start".into()),
             Err(e) => self.editor.fail(playford_session::Failure(e)),
         }
     }
@@ -877,6 +890,9 @@ impl App {
                 };
                 if menu_item_named(ui, label, Action::Play) {
                     chosen = Some(Action::Play);
+                }
+                if menu_item(ui, Action::PlayFromStart) {
+                    chosen = Some(Action::PlayFromStart);
                 }
                 ui.menu_button("Output", |ui| {
                     let mut choice = None;

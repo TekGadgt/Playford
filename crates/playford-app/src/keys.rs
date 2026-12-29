@@ -35,6 +35,8 @@ pub enum Action {
     Keys,
     /// Play from the caret or the selection, or stop.
     Play,
+    /// Play the whole score from its start.
+    PlayFromStart,
     /// Mute or unmute the caret's part.
     Mute,
     /// Solo the caret's part, or end its solo.
@@ -172,6 +174,7 @@ pub const KEYS: &[Binding] = &[
     b(Key::OpenBracket, CMD_ALT, PrevPartView),
     b(Key::N, NONE, ToggleEntry),
     b(Key::Space, NONE, Play),
+    b(Key::Space, SHIFT, PlayFromStart),
     b(Key::P, NONE, Play),
     b(Key::M, NONE, Mute),
     b(Key::S, NONE, Solo),
@@ -241,6 +244,7 @@ pub fn global(action: Action) -> bool {
             | ToggleEntry
             | Entry(_)
             | Play
+            | PlayFromStart
             | Mute
             | Solo
             | Accept
@@ -282,7 +286,7 @@ pub fn group(action: Action) -> &'static str {
         }
         New | Open | Save | SaveAs | Export | Close => "Files",
         Keys => "Help",
-        Play | Mute | Solo => "Playback",
+        Play | PlayFromStart | Mute | Solo => "Playback",
         Ai | StopAi | Accept | Reject | NextChoice | PrevChoice | PlayChoice => "AI",
         ToggleEntry => "Note entry",
         Entry(key) => match key {
@@ -380,6 +384,7 @@ pub fn name(action: Action) -> String {
         Close => "Close".into(),
         Keys => "Keyboard Shortcuts".into(),
         Play => "Play".into(),
+        PlayFromStart => "Play from the Start".into(),
         Mute => "Mute Part".into(),
         Solo => "Solo Part".into(),
         ToggleEntry => "Note Entry".into(),
@@ -450,6 +455,7 @@ pub fn what(action: Action) -> String {
         Close => "close the window".into(),
         Keys => "keyboard shortcuts (this list)".into(),
         Play => "play from the caret or the selection, or stop".into(),
+        PlayFromStart => "play the whole score from its start".into(),
         Mute => "mute or unmute the caret's part".into(),
         Solo => "solo the caret's part, or end its solo".into(),
         ToggleEntry => "note entry on or off".into(),

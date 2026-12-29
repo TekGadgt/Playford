@@ -39,6 +39,8 @@ pub enum Ask {
     Help(HelpPage),
     /// Play, or stop playing.
     Play,
+    /// Play the whole score from its start.
+    PlayFromStart,
     /// Mute or solo the caret's part.
     Mute,
     Solo,
@@ -529,9 +531,16 @@ impl Editor {
     /// Where the music is during playback: the event's band stretched over every
     /// staff of its system, so it shows the moment in all the parts.
     pub fn playhead_band(&mut self, event: EventId) -> Option<Rect> {
-        let b = self.band(event)?;
+        let mut b = self.band(event)?;
         let score = self.work.doc().score();
         let bar = score.measure_index(score.event_loc(event)?.measure)?;
+        // On the beat's column, where its noteheads start, a notehead wide: an
+        // event's own bounds reach left for accidentals and a bar's rest sits in
+        // the middle of its bar, so following those, the band seemed to step
+        // back.
+        let x = self.display.x_at(bar, score.event_offset(event)?)?;
+        b.x0 = x - 0.25;
+        b.x1 = x + 1.45;
         let system = self
             .display
             .systems
@@ -580,6 +589,22 @@ impl Editor {
             from,
             to,
             follow: Some((loc.staff, loc.voice)),
+        })
+    }
+
+    /// The whole score, following the caret's voice, or the top staff's first
+    /// voice when there is no caret.
+    pub fn whole_span(&mut self) -> Option<Span> {
+        let caret = self.work.focus_event();
+        let score = self.shown_score();
+        let follow = caret
+            .and_then(|c| score.event_loc(c))
+            .map(|l| (l.staff, l.voice))
+            .or_else(|| Some((*score.parts().next()?.staves.front()?, 1)));
+        Some(Span {
+            from: Fraction::ZERO,
+            to: None,
+            follow,
         })
     }
 
@@ -686,6 +711,7 @@ impl Editor {
             Action::Close => return Ask::Close,
             Action::Keys => return Ask::Help(HelpPage::Keys),
             Action::Play => return Ask::Play,
+            Action::PlayFromStart => return Ask::PlayFromStart,
             Action::Mute => return Ask::Mute,
             Action::Solo => return Ask::Solo,
             Action::NextPane => return Ask::Pane(true),
@@ -1519,6 +1545,11 @@ mod tests {
         assert!(e.follow && e.here.starts_with("E 5"), "{}", e.here);
         assert_eq!(e.said_count, said);
         assert_eq!(e.act(Action::Play), Ask::Play);
+        // From the start: the whole score, still following the caret's voice.
+        assert_eq!(e.act(Action::PlayFromStart), Ask::PlayFromStart);
+        let span = e.whole_span().unwrap();
+        assert_eq!((span.from, span.to), (Fraction::ZERO, None));
+        assert_eq!(span.follow, Some((flute, 1)));
     }
 
     #[test]
@@ -1547,9 +1578,40 @@ mod tests {
         e.act(Action::Move("next", ""));
         let caret = e.caret_band().unwrap();
         assert!(
-            (head.x0, head.x1) == (caret.x0, caret.x1),
-            "at the D's column"
+            (head.x0 - caret.x0).abs() < 0.5 && head.x1 > caret.x0,
+            "at the D's column: {head:?} {caret:?}"
         );
+    }
+
+    #[test]
+    fn the_playhead_never_steps_back_within_a_system() {
+        // A bar of rest above, tuplets, accidentals, two voices and chords.
+        let doc = playford_io::ptf::load(
+            "ptf 1\npart fl \"Flute\" clefs treble\npart pno \"Piano\" clefs treble bass\n\
+             global 1-3: | time 3/4 | | |\n\
+             fl 1-3: | r:2. | [3:2/8 Bb5:8 A5:8 G#5:8] F5:2 | C6:4 r:4 D6:4 |\n\
+             pno.1 1-3: | <F4 A4 C5>:2. | <E4 G4 Bb4 C5>:2. | C5:8 D5:8 E5:8 F#5:8 G5:4 |\n\
+             pno.2 1-3: | F3:4 C3:4 A2:4 | C3:2. | r:2. |\n",
+        )
+        .unwrap();
+        let mut e = Editor::new(doc, None, "test".into());
+        let span = Span {
+            from: Fraction::ZERO,
+            to: None,
+            follow: None,
+        };
+        let s = playford_audio::Schedule::new(e.doc().score(), &span, &Default::default());
+        assert!(s.onsets.len() >= 10, "{}", s.onsets.len());
+        let mut last: Option<Rect> = None;
+        for (_, ev) in &s.onsets {
+            let b = e.playhead_band(*ev).unwrap();
+            if let Some(a) = last
+                && a.y0 == b.y0
+            {
+                assert!(b.x0 > a.x0, "{a:?} then {b:?}");
+            }
+            last = Some(b);
+        }
     }
 
     #[test]

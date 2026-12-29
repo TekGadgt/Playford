@@ -183,6 +183,27 @@ fn where_the_music_is_moves_with_the_quickest_part() {
 }
 
 #[test]
+fn where_the_music_is_is_a_note_before_a_rest() {
+    // The top part rests the whole bar: its rest is drawn mid-bar, so the
+    // bar's start is the lower part's note.
+    let doc = playford_io::ptf::load(
+        "ptf 1\npart a \"Rests\" clefs treble\npart b \"Plays\" clefs bass\n\
+         global 1: | time 2/4 |\n\
+         a 1: | r:2 |\n\
+         b 1: | C3:4 D3:4 |\n",
+    )
+    .unwrap();
+    let score = doc.score();
+    let s = Schedule::new(score, &whole(), &Mix::default());
+    let plays = score.parts().nth(1).unwrap().staves[0];
+    assert!(
+        s.onsets
+            .iter()
+            .all(|(_, e)| score.event_loc(*e).unwrap().staff == plays)
+    );
+}
+
+#[test]
 fn muting_and_soloing_choose_the_parts_heard() {
     let doc = score();
     let score = doc.score();
