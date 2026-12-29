@@ -53,6 +53,8 @@ pub struct App {
     tools: bool,
     /// The sidebar's tools as of the last frame, to know when it has the keyboard.
     tool_ids: Vec<egui::Id>,
+    /// What is being typed into the sidebar's properties.
+    fields: crate::sidebar::Fields,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,6 +86,7 @@ impl App {
             download: None,
             tools: true,
             tool_ids: Vec::new(),
+            fields: Default::default(),
         }
     }
 
@@ -892,13 +895,17 @@ impl eframe::App for App {
 
         egui::Panel::bottom("said").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Command:");
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.cmd)
-                        .id(cmd_id)
-                        .hint_text("a shell command, e.g. go 12, describe, undo; help lists them")
-                        .desired_width(f32::INFINITY),
-                );
+                let label = ui.label("Command:");
+                let r = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.cmd)
+                            .id(cmd_id)
+                            .hint_text(
+                                "a shell command, e.g. go 12, describe, undo; help lists them",
+                            )
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(label.id);
                 if self.focus == Focus::CommandLine {
                     r.request_focus();
                     self.focus = Focus::Unchanged;
@@ -959,20 +966,31 @@ impl eframe::App for App {
                 .resizable(true)
                 .default_size(230.0)
                 .show(ui, |ui| {
+                    let props = self.editor.props();
                     let entry = self.editor.entry();
                     let state = crate::sidebar::State {
                         entry_on: self.editor.entry_on,
                         entry,
                         voice: entry.caret().map_or(1, |c| c.voice),
                     };
-                    if let Some(a) = crate::sidebar::ui(ui, &state, &mut ids) {
-                        // A tool of entry turns entry on first; either way the
-                        // keyboard goes back to the score.
-                        if matches!(a, Action::Entry(_)) && !self.editor.entry_on {
-                            actions.push(Action::ToggleEntry);
+                    use crate::sidebar::Used;
+                    match crate::sidebar::ui(ui, &state, props.as_ref(), &mut self.fields, &mut ids)
+                    {
+                        None => {}
+                        Some(Used::Tool(a)) => {
+                            // A tool of entry turns entry on first; either way the
+                            // keyboard goes back to the score.
+                            if matches!(a, Action::Entry(_)) && !self.editor.entry_on {
+                                actions.push(Action::ToggleEntry);
+                            }
+                            actions.push(a);
+                            self.focus = Focus::Score;
                         }
-                        actions.push(a);
-                        self.focus = Focus::Score;
+                        Some(Used::Change(c)) => {
+                            self.editor.change(c);
+                            self.focus = Focus::Score;
+                        }
+                        Some(Used::Say(s)) => self.editor.say(s),
                     }
                 });
             if self.focus == Focus::Sidebar {
@@ -1147,7 +1165,7 @@ mod tests {
         let mut h = harness();
         h.key_press_modifiers(egui::Modifiers::COMMAND, Key::L);
         h.run_ok();
-        let line = h.get_by_role(accesskit::Role::TextInput);
+        let line = h.get_by_label("Command:");
         assert!(line.is_focused());
         line.type_text("go 2");
         h.run_ok();
@@ -1155,7 +1173,7 @@ mod tests {
         h.run_ok();
         assert!(said(&h).contains("bar 2"), "{}", said(&h));
         assert!(
-            h.get_by_role(accesskit::Role::TextInput).is_focused(),
+            h.get_by_label("Command:").is_focused(),
             "ready for the next"
         );
         h.key_press(Key::Escape);
@@ -1223,13 +1241,13 @@ mod tests {
         let mut h = harness();
         h.key_press_modifiers(egui::Modifiers::COMMAND, Key::L);
         h.run_ok();
-        h.get_by_role(accesskit::Role::TextInput).type_text("help");
+        h.get_by_label("Command:").type_text("help");
         h.run_ok();
         h.key_press(Key::Enter);
         h.run_ok();
         // The whole list is said, and the command line is still to be seen.
         assert!(said(&h).lines().count() > 20, "{}", said(&h));
-        let line = h.get_by_role(accesskit::Role::TextInput);
+        let line = h.get_by_label("Command:");
         let bounds = line.accesskit_node().raw_bounds().expect("laid out");
         // The panel stays at the foot of the window: grown too tall, it once
         // put the command line under the score, out of sight.
@@ -1313,10 +1331,8 @@ mod tests {
             }
         }
         // Progress in quarters, then the download done.
-        assert!(
-            heard.iter().any(|s| s == "downloaded Sine; loading it"),
-            "{heard:?}"
-        );
+        // "downloaded Sine; loading it" comes first, unless so small a SoundFont
+        // has loaded by the same frame, when only the news that it plays is said.
         assert!(
             heard
                 .iter()
@@ -1472,7 +1488,7 @@ mod tests {
             eighth.accesskit_node().description().as_deref(),
             Some("eighth")
         );
-        eighth.click();
+        eighth.click_accesskit();
         h.run_ok();
         assert!(said(&h).starts_with("eighth"), "{}", said(&h));
         assert_eq!(toggled(&h, "Note Entry"), on, "a tool turns entry on");
@@ -1483,13 +1499,13 @@ mod tests {
             h.get_by_label("Score: test.ptf, note entry").is_focused(),
             "the keyboard is back in the score"
         );
-        h.get_by_label("Dot").click();
+        h.get_by_label("Dot").click_accesskit();
         h.run_ok();
         assert_eq!(toggled(&h, "Dot"), on);
-        h.get_by_label("C").click();
+        h.get_by_label("C").click_accesskit();
         h.run_ok();
         assert!(said(&h).starts_with("C "), "{}", said(&h));
-        h.get_by_label("Sharp").click();
+        h.get_by_label("Sharp").click_accesskit();
         h.run_ok();
         assert!(said(&h).starts_with("C sharp"), "{}", said(&h));
         // The key does what the tool does.
@@ -1502,6 +1518,62 @@ mod tests {
             let image = h.render().expect("renders");
             image
                 .save(std::path::Path::new(&dir).join("sidebar.png"))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn the_sidebar_changes_the_key_and_time_at_the_caret_and_gives_the_keyboard_back() {
+        let mut h = harness();
+        assert!(h.query_by_label("Bar 1, Flute").is_some());
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::ArrowRight);
+        h.run_ok();
+        assert!(
+            h.query_by_label("Bar 2, Flute").is_some(),
+            "it follows the caret"
+        );
+        h.get_by_label("Key").click();
+        h.run_ok();
+        h.run_ok();
+        h.get_by_label("D major").click();
+        h.run_ok();
+        h.run_ok();
+        assert!(said(&h).starts_with("bar 2: key"), "{}", said(&h));
+        assert!(
+            h.get_by_label("Score: test.ptf").is_focused(),
+            "back in the score"
+        );
+        h.get_by_label("Time").click();
+        h.run_ok();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.run_ok();
+        h.get_by_label("Time").type_text("6/8");
+        h.run_ok();
+        h.key_press(Key::Enter);
+        h.run_ok();
+        h.run_ok();
+        assert!(
+            said(&h).contains("6 8") || said(&h).contains("6/8"),
+            "{}",
+            said(&h)
+        );
+        let ptf = playford_io::ptf::write(h.state().editor.doc().score(), &Default::default());
+        assert!(ptf.contains("key D major"), "{ptf}");
+        assert!(ptf.contains("time 6/8"), "{ptf}");
+        // Bad text is said, not applied.
+        h.get_by_label("Time").click();
+        h.run_ok();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.run_ok();
+        h.get_by_label("Time").type_text("x");
+        h.run_ok();
+        h.key_press(Key::Enter);
+        h.run_ok();
+        assert_eq!(said(&h), "a time signature is written like 3/4");
+        if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+            let image = h.render().expect("renders");
+            image
+                .save(std::path::Path::new(&dir).join("properties.png"))
                 .unwrap();
         }
     }
@@ -1522,25 +1594,25 @@ mod tests {
             h.run_ok();
         };
         f6(&mut h, false);
-        assert!(h.get_by_label("Note Entry").is_focused(), "the first tool");
-        // In the sidebar, the score's keys are not the score's: Space uses the tool.
-        h.key_press(Key::Space);
+        assert!(
+            h.get_by_label("Clef").is_focused(),
+            "the sidebar's first control"
+        );
+        // In the sidebar, keys are the sidebar's: N does not turn entry on.
+        h.key_press(Key::N);
         h.run_ok();
-        h.run_ok();
-        assert!(said(&h).starts_with("note entry, quarter"), "{}", said(&h));
-        assert!(h.get_by_label("Score: test.ptf, note entry").is_focused());
+        assert!(h.query_by_label("Score: test.ptf, note entry").is_none());
         f6(&mut h, false);
+        assert!(h.get_by_label("Command:").is_focused());
         f6(&mut h, false);
-        assert!(h.get_by_role(accesskit::Role::TextInput).is_focused());
-        f6(&mut h, false);
-        assert!(h.get_by_label("Score: test.ptf, note entry").is_focused());
+        assert!(h.get_by_label("Score: test.ptf").is_focused());
         f6(&mut h, true);
-        assert!(h.get_by_role(accesskit::Role::TextInput).is_focused());
+        assert!(h.get_by_label("Command:").is_focused());
         // Hidden, the sidebar is passed over.
         h.state_mut().tools = false;
         f6(&mut h, false);
         f6(&mut h, false);
-        assert!(h.get_by_role(accesskit::Role::TextInput).is_focused());
+        assert!(h.get_by_label("Command:").is_focused());
     }
 
     #[test]

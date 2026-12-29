@@ -8,6 +8,7 @@ mod files;
 mod help;
 mod keys;
 mod mesh;
+mod props;
 mod sidebar;
 mod sound;
 mod soundfonts;

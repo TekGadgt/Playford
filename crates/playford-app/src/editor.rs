@@ -386,6 +386,57 @@ impl Editor {
         Some((x - 0.6, top - 1.0, top + 5.0))
     }
 
+    /// What is in force at the caret, for the sidebar.
+    pub fn props(&mut self) -> Option<crate::props::Props> {
+        use playford_core::{PartRef, Position, beat_text};
+        let caret = self.work.focus_event()?;
+        let score = self.work.doc().score();
+        let loc = score.event_loc(caret)?;
+        let index = score.measure_index(loc.measure)?;
+        let offset = score.event_offset(caret)?;
+        let part = score.part(score.staff(loc.staff)?.part)?;
+        let staff_no = part.staves.iter().position(|s| *s == loc.staff)? + 1;
+        let time = score.time_signature_at(index);
+        let bar = score.measure_number(index);
+        // A mark in force is this bar's own when the bar before has another.
+        let tempo = score.tempo_at(index).map(|t| {
+            let own = index == 0
+                || !score
+                    .tempo_at(index - 1)
+                    .is_some_and(|before| std::ptr::eq(before, t));
+            (t.clone(), own)
+        });
+        Some(crate::props::Props {
+            part: part.name.clone(),
+            transposition: crate::props::transposition_words(part.transposition),
+            bar,
+            clef: score.clef_at(loc.staff, index, offset),
+            key: score.key_signature_at(index),
+            time,
+            tempo,
+            at: Position {
+                part: PartRef::Id { id: part.id },
+                staff: Some(staff_no as u8),
+                voice: None,
+                measure: bar,
+                beat: Some(beat_text(time, offset)),
+            },
+        })
+    }
+
+    /// Makes a change from the sidebar at the caret, as one undo step, and says it.
+    pub fn change(&mut self, change: crate::props::Change) {
+        let Some(props) = self.props() else {
+            self.say("nothing at the caret to change".into());
+            return;
+        };
+        let tx = playford_core::Transaction::single(change.command(&props));
+        let said = self.work.apply(&tx);
+        self.answer(said);
+        self.refresh();
+        self.follow = true;
+    }
+
     /// Note entry's state: the value, the dot and the modes, kept while entry is off.
     pub fn entry(&self) -> &playford_session::entry::Entry {
         self.work.entry()
@@ -737,6 +788,46 @@ mod tests {
             "{}",
             e.said
         );
+    }
+
+    #[test]
+    fn the_caret_s_properties_are_read_and_changed_one_undo_step_each() {
+        use crate::props::Change;
+        use playford_core::{Clef, KeySignature, Mode, TimeSignature};
+        let mut e = editor();
+        e.act(Action::Move("next", "bar"));
+        let p = e.props().unwrap();
+        assert_eq!((p.part.as_str(), p.bar), ("Flute", 2));
+        assert_eq!(p.transposition, "concert pitch");
+        assert_eq!(p.time, TimeSignature::new(2, 4));
+        assert_eq!(p.clef, Clef::Treble);
+        assert!(p.tempo.is_none());
+        let start = p.key;
+        e.change(Change::Key(KeySignature::new(2, Some(Mode::Major))));
+        assert!(e.said.contains("2 sharps"), "{}", e.said);
+        e.change(Change::Clef(Clef::Alto));
+        e.change(Change::Tempo(Some(playford_core::Tempo {
+            beat: playford_core::NoteValue::new(playford_core::BaseValue::Quarter, 0),
+            per_minute: 90,
+            text: None,
+        })));
+        let p = e.props().unwrap();
+        assert_eq!(p.key, KeySignature::new(2, Some(Mode::Major)));
+        assert_eq!(p.clef, Clef::Alto);
+        assert_eq!(
+            p.tempo.as_ref().map(|(t, own)| (t.per_minute, *own)),
+            Some((90, true))
+        );
+        // Bar 1 keeps its key; the change is from bar 2 on.
+        e.act(Action::Move("first", ""));
+        assert_eq!(e.props().unwrap().key, start);
+        e.act(Action::Undo);
+        e.act(Action::Undo);
+        e.act(Action::Undo);
+        e.act(Action::Move("next", "bar"));
+        assert_eq!(e.props().unwrap().key, start, "three steps undone");
+        e.change(Change::Time(TimeSignature::new(9, 7)));
+        assert!(e.said.starts_with("error: "), "{}", e.said);
     }
 
     #[test]
