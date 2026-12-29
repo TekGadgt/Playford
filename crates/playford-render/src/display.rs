@@ -172,16 +172,30 @@ pub struct Display {
     pub items: Vec<Item>,
     pub width: f32,
     pub height: f32,
-    /// Each staff and the y of its top line (a staff is 4 staff spaces high).
-    pub staves: Vec<(StaffId, f32)>,
-    /// Each bar, by index: where its music starts, its columns (offset in whole
-    /// notes, x) and its end (length, x).
+    /// Each system, one line of music across the page: a strip has one.
+    pub systems: Vec<System>,
+    /// Each bar, by index: its system, where its music starts, its columns
+    /// (offset in whole notes, x) and its end (length, x).
     pub bars: Vec<Bar>,
+    /// Each page, when the score is laid out on pages: they lie one under
+    /// another, with a gap between.
+    pub pages: Vec<Rect>,
+}
+
+/// One system: each staff and the y of its top line (a staff is 4 staff spaces
+/// high), and where its staves start and end across the page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct System {
+    pub staves: Vec<(StaffId, f32)>,
+    pub x0: f32,
+    pub x1: f32,
 }
 
 /// Where a bar's music lies across the page.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bar {
+    /// The system it is in, by index.
+    pub system: usize,
     pub start: f32,
     pub columns: Vec<(Fraction, f32)>,
     pub end: (Fraction, f32),
@@ -235,12 +249,19 @@ impl Display {
         Some(self.bars.get(bar)?.x_at(offset))
     }
 
-    /// The y of a staff's top line.
-    pub fn staff_top(&self, staff: StaffId) -> Option<f32> {
-        self.staves
+    /// The y of a staff's top line in a bar (by index).
+    pub fn staff_top(&self, bar: usize, staff: StaffId) -> Option<f32> {
+        self.systems
+            .get(self.bars.get(bar)?.system)?
+            .staves
             .iter()
             .find(|(s, _)| *s == staff)
             .map(|(_, y)| *y)
+    }
+
+    /// The page a point is on, by index, when there are pages.
+    pub fn page_at(&self, y: f32) -> Option<usize> {
+        self.pages.iter().position(|p| y >= p.y0 && y <= p.y1)
     }
 
     /// The box around an event: its notes, stem, rest, accidentals and the rest.

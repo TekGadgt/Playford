@@ -157,7 +157,8 @@ impl Session {
             }
             "export" => {
                 let out = (!arg.is_empty()).then_some(arg);
-                let out = files::export(self.work.doc(), &self.path, out, None)?;
+                let out =
+                    files::export(self.work.doc(), &self.path, out, None, files::Paper::Letter)?;
                 println!("wrote {}", report::safe(&out));
             }
             "quit" | "exit" | "q" => {

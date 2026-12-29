@@ -31,9 +31,9 @@ pub mod glyphs;
 mod layout;
 mod svg;
 
-pub use display::{Anchor, Bar, Display, Item, Owner, Rect, Shape};
+pub use display::{Anchor, Bar, Display, Item, Owner, Rect, Shape, System};
 pub use font::{Cmd, Defaults, Font, FontError, Glyph};
-pub use layout::layout;
+pub use layout::{PAGE_GAP, PageSize, SPACE_MM, layout, layout_pages};
 pub use svg::{DEFAULT_SCALE, svg};
 
 /// The README's examples, compiled and run as doctests.

@@ -80,7 +80,9 @@ pub struct Editor {
     /// spaces (x0, x1, y0, y1).
     pub removed: Vec<Rect>,
     /// Bar number to its left and right edges.
-    bars: BTreeMap<i64, (f32, f32)>,
+    bars: BTreeMap<i64, Rect>,
+    /// The paper the score is laid out on, or none for one long line.
+    pages: Option<playford_render::PageSize>,
     /// The other end of the selection, when there is one.
     anchor: Option<EventId>,
     /// The last thing said, for the live region.
@@ -125,6 +127,7 @@ impl Editor {
             offer: None,
             removed: Vec::new(),
             bars: BTreeMap::new(),
+            pages: Some(playford_render::PageSize::letter()),
             anchor: None,
             said: String::new(),
             said_count: 0,
@@ -190,7 +193,10 @@ impl Editor {
         let doc = self.work.doc();
         let preview = shown.and_then(|id| doc.get_preview(id));
         let score = preview.map_or(doc.score(), |p| &p.score);
-        self.display = playford_render::layout(score, &self.font);
+        self.display = match &self.pages {
+            Some(page) => playford_render::layout_pages(score, &self.font, page),
+            None => playford_render::layout(score, &self.font),
+        };
         self.removed.clear();
         match shown.and_then(|id| doc.diff_preview(id)) {
             Some(diff) => {
@@ -204,7 +210,7 @@ impl Editor {
                     if let playford_core::Change::EventRemoved { before, .. } = c
                         && let Some(i) = score.measure_index(before.measure)
                         && let Some(x) = self.display.x_at(i, before.offset)
-                        && let Some(top) = self.display.staff_top(before.staff)
+                        && let Some(top) = self.display.staff_top(i, before.staff)
                     {
                         self.removed.push(Rect {
                             x0: x - 0.4,
@@ -225,12 +231,10 @@ impl Editor {
             let Some(i) = score.measure_index(loc.measure) else {
                 continue;
             };
-            let edge = self
-                .bars
+            self.bars
                 .entry(score.measure_number(i))
-                .or_insert((f32::MAX, f32::MIN));
-            edge.0 = edge.0.min(item.bounds.x0);
-            edge.1 = edge.1.max(item.bounds.x1);
+                .and_modify(|b| *b = b.union(item.bounds))
+                .or_insert(item.bounds);
         }
         self.laid_out = Some((version, shown));
         if self
@@ -449,8 +453,11 @@ impl Editor {
     /// space beyond the outer lines, or further for what reaches past them.
     fn band(&self, event: EventId) -> Option<Rect> {
         let b = self.display.event_bounds(event)?;
-        let staff = self.work.doc().score().event_loc(event)?.staff;
-        let top = self.display.staff_top(staff)?;
+        let score = self.work.doc().score();
+        let loc = score.event_loc(event)?;
+        let top = self
+            .display
+            .staff_top(score.measure_index(loc.measure)?, loc.staff)?;
         Some(Rect {
             x0: b.x0,
             x1: b.x1,
@@ -614,7 +621,8 @@ impl Editor {
             Action::ToggleTools
             | Action::ToggleAiPanel
             | Action::ToggleBottom
-            | Action::ScoreOnly => return Ask::Panel(action),
+            | Action::ScoreOnly
+            | Action::PageView => return Ask::Panel(action),
             Action::ToggleEntry => self.toggle_entry(),
             Action::Entry(key) => {
                 let said = self.work.enter(key);
@@ -672,7 +680,7 @@ impl Editor {
         let c = self.work.entry().caret()?;
         let index = c.measure_index(score)?;
         let x = self.display.x_at(index, c.offset)?;
-        let top = self.display.staff_top(c.staff)?;
+        let top = self.display.staff_top(index, c.staff)?;
         Some((x - 0.6, top - 1.0, top + 5.0))
     }
 
@@ -773,12 +781,24 @@ impl Editor {
         }
     }
 
-    /// The bars any part of which lies between `x0` and `x1`, described in full.
-    pub fn read_screen(&mut self, x0: f32, x1: f32) {
+    /// Lays the score out on pages, or (`false`) as one long line.
+    pub fn set_pages(&mut self, on: bool) {
+        let pages = on.then(playford_render::PageSize::letter);
+        if pages != self.pages {
+            self.pages = pages;
+            self.laid_out = None;
+            self.follow = true;
+        }
+    }
+
+    /// The bars any part of which lies in `seen`, described in full.
+    pub fn read_screen(&mut self, seen: Rect) {
         let seen: Vec<i64> = self
             .bars
             .iter()
-            .filter(|(_, (a, b))| *b >= x0 && *a <= x1)
+            .filter(|(_, b)| {
+                b.x1 >= seen.x0 && b.x0 <= seen.x1 && b.y1 >= seen.y0 && b.y0 <= seen.y1
+            })
             .map(|(n, _)| *n)
             .collect();
         let (Some(first), Some(last)) = (seen.first(), seen.last()) else {
@@ -1284,13 +1304,13 @@ mod tests {
     #[test]
     fn reading_the_screen_and_saying_all_describe_bars() {
         let mut e = editor();
-        e.read_screen(-1.0, 1.0e6);
+        e.read_screen(Rect::new(-1.0, -1.0, 1.0e6, 1.0e6));
         assert!(
             e.said.contains("Bar 1") && e.said.contains("Bar 2"),
             "{}",
             e.said
         );
-        e.read_screen(1.0e6, 2.0e6);
+        e.read_screen(Rect::new(1.0e6, 1.0e6, 2.0e6, 2.0e6));
         assert_eq!(e.said, "no bars on screen");
         e.act(Action::Move("next", "bar"));
         e.act(Action::SayAll);

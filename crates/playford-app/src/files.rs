@@ -173,6 +173,8 @@ pub struct View {
     pub ai: bool,
     /// The command line and its output, at the bottom.
     pub bottom: bool,
+    /// The score on pages, rather than as one long line.
+    pub pages: bool,
 }
 
 impl Default for View {
@@ -181,6 +183,7 @@ impl Default for View {
             tools: true,
             ai: false,
             bottom: true,
+            pages: true,
         }
     }
 }

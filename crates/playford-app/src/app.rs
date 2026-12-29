@@ -38,7 +38,7 @@ pub struct App {
     /// Where keys go next frame.
     focus: Focus,
     /// The part of the score on screen, in staff spaces, as of the last frame.
-    seen: (f32, f32),
+    seen: playford_render::Rect,
     /// Set once the user has said the window may close.
     closing: bool,
     title: String,
@@ -81,14 +81,16 @@ enum Focus {
 }
 
 impl App {
-    pub fn new(editor: Editor) -> App {
+    pub fn new(mut editor: Editor) -> App {
         let (keys_tx, keys_rx) = std::sync::mpsc::channel();
+        let view = crate::files::view();
+        editor.set_pages(view.pages);
         App {
             editor,
             zoom: ZOOM,
             cmd: String::new(),
             focus: Focus::Score,
-            seen: (0.0, 0.0),
+            seen: playford_render::Rect::default(),
             closing: false,
             title: String::new(),
             help: Help::new(),
@@ -99,7 +101,7 @@ impl App {
             held: Default::default(),
             inputs: None,
             download: None,
-            view: crate::files::view(),
+            view,
             hidden: None,
             tool_ids: Vec::new(),
             fields: Default::default(),
@@ -216,15 +218,33 @@ impl App {
             Action::ToggleTools => self.view.tools = !self.view.tools,
             Action::ToggleAiPanel => self.view.ai = !self.view.ai,
             Action::ToggleBottom => self.view.bottom = !self.view.bottom,
+            Action::PageView => {
+                self.view.pages = !self.view.pages;
+                self.editor.set_pages(self.view.pages);
+                crate::files::remember_view(&self.view);
+                self.editor.say(
+                    if self.view.pages {
+                        "page view"
+                    } else {
+                        "one long line"
+                    }
+                    .into(),
+                );
+                return;
+            }
             Action::ScoreOnly => {
                 let none = View {
                     tools: false,
                     ai: false,
                     bottom: false,
+                    pages: self.view.pages,
                 };
                 self.view = match self.hidden.take() {
                     Some(v) => v,
-                    None if self.view == none => View::default(),
+                    None if self.view == none => View {
+                        pages: self.view.pages,
+                        ..View::default()
+                    },
                     None => {
                         self.hidden = Some(self.view);
                         none
@@ -236,6 +256,7 @@ impl App {
         if action != Action::ScoreOnly {
             self.hidden = None;
         }
+        self.editor.set_pages(self.view.pages);
         let gone = match self.pane(ctx) {
             Focus::Sidebar => !self.view.tools,
             Focus::Ai => !self.view.ai,
@@ -376,7 +397,7 @@ impl App {
                 let said = self.help.show_page(page);
                 self.editor.say(said);
             }
-            Ask::ReadScreen => self.editor.read_screen(self.seen.0, self.seen.1),
+            Ask::ReadScreen => self.editor.read_screen(self.seen),
             Ask::Zoom(f) => {
                 self.zoom = if f == 0.0 {
                     ZOOM
@@ -761,6 +782,7 @@ impl App {
                     Action::SayAll,
                     Action::CommandLine,
                     Action::NextPane,
+                    Action::PageView,
                 ] {
                     if menu_item(ui, action) {
                         chosen = Some(action);
@@ -937,6 +959,7 @@ impl App {
             let sp = self.zoom;
             let d = &self.editor.display;
             let size = Vec2::new(d.width + 2.0 * MARGIN, d.height + 2.0 * MARGIN) * sp;
+            let pages = d.pages.clone();
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let id = score_id();
             let resp = ui.interact(rect, id, Sense::click() | Sense::FOCUSABLE);
@@ -980,11 +1003,30 @@ impl App {
             });
 
             let clip = ui.clip_rect();
-            self.seen = ((clip.min.x - origin.x) / sp, (clip.max.x - origin.x) / sp);
+            self.seen = playford_render::Rect::new(
+                (clip.min.x - origin.x) / sp,
+                (clip.min.y - origin.y) / sp,
+                (clip.max.x - origin.x) / sp,
+                (clip.max.y - origin.y) / sp,
+            );
             let painter = ui.painter_at(clip);
-            painter.rect_filled(rect, 0.0, Color32::WHITE);
-            let ink = Color32::BLACK;
             let at = |x: f32, y: f32| origin + Vec2::new(x, y) * sp;
+            if pages.is_empty() {
+                painter.rect_filled(rect, 0.0, Color32::WHITE);
+            } else {
+                // White pages on grey, each with a faint edge.
+                painter.rect_filled(rect, 0.0, Color32::from_gray(216));
+                for p in &pages {
+                    let r = Rect::from_min_max(at(p.x0, p.y0), at(p.x1, p.y1));
+                    painter.rect_filled(
+                        r.translate(Vec2::splat(2.0)),
+                        0.0,
+                        Color32::from_gray(190),
+                    );
+                    painter.rect_filled(r, 0.0, Color32::WHITE);
+                }
+            }
+            let ink = Color32::BLACK;
             let blue = Color32::from_rgb(20, 90, 220);
             let to_screen = |b: playford_render::Rect| {
                 Rect::from_min_max(at(b.x0 - 0.3, b.y0), at(b.x1 + 0.3, b.y1))
@@ -1026,11 +1068,7 @@ impl App {
                 Mark::Changed => CHANGED,
             };
             let mut mesh = Mesh::default();
-            for strip in self
-                .editor
-                .mesh
-                .visible(self.seen.0 - 1.0, self.seen.1 + 1.0)
-            {
+            for strip in self.editor.mesh.visible(self.seen.grow(1.0)) {
                 let base = mesh.vertices.len() as u32;
                 for (v, m) in strip.tris.vertices.iter().zip(&strip.marks) {
                     mesh.colored_vertex(at(v[0], v[1]), mark(*m));
@@ -2046,6 +2084,35 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
             said(&h)
         );
         assert!(h.state().editor.offer.is_none());
+    }
+
+    #[test]
+    fn the_score_is_shown_on_pages_or_as_one_long_line() {
+        let mut h = harness();
+        let pages = |h: &Harness<'_, App>| h.state().editor.display.pages.len();
+        assert_eq!(pages(&h), 1, "page view to start with");
+        if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+            let image = h.render().expect("renders");
+            image
+                .save(std::path::Path::new(&dir).join("pages.png"))
+                .unwrap();
+        }
+        let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        h.key_press_modifiers(cmd_alt, Key::P);
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "one long line");
+        assert_eq!(pages(&h), 0);
+        // The caret is where it was, and moves on, in either view.
+        h.key_press(Key::ArrowRight);
+        h.run_ok();
+        assert!(said(&h).starts_with("G 5"), "{}", said(&h));
+        h.key_press_modifiers(cmd_alt, Key::P);
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "page view");
+        assert_eq!(pages(&h), 1);
+        assert!(h.state_mut().editor.caret_band().is_some());
     }
 
     #[test]

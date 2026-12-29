@@ -31,6 +31,7 @@ playford analyze prog.ptf                 # the key, the chord labels, the voice
 playford describe prog.ptf --full         # every note in sentences, a bar to a line
 playford export prog.ptf -o prog.musicxml # open in MuseScore, Dorico and so on, to see and hear it
 playford export prog.ptf -o prog.mid      # MIDI
+playford export prog.ptf -o prog.svg      # engraved, on Letter pages (--paper a4, or strip for one long line)
 playford shell prog.ptf                   # edit it interactively, with undo; type `help`
 playford --help                           # every command
 ```

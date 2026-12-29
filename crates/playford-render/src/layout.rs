@@ -14,7 +14,9 @@ use playford_core::{
     Score, StaffId, Step, TimeSignature, Transposition,
 };
 
-use crate::display::{Anchor, Bar, Display, Item, Owner, Rect, Shape, curve_bounds};
+use std::ops::Range;
+
+use crate::display::{Anchor, Bar, Display, Item, Owner, Rect, Shape, System, curve_bounds};
 use crate::font::{Defaults, Font};
 use crate::glyphs as g;
 
@@ -30,9 +32,223 @@ const NAME_SIZE: f32 = 1.8;
 /// A standard stem: three and a half spaces.
 const STEM: f32 = 3.5;
 
-/// Lays a score out for drawing.
+/// Lays a score out for drawing as one continuous strip, its bars one after
+/// another without a break.
 pub fn layout(score: &Score, font: &Font) -> Display {
-    Layout::new(score, font).run()
+    Layout::new(score, font).galley()
+}
+
+/// Lays a score out on pages: its bars broken into systems as wide as the page
+/// allows, each system but a short last one stretched to fill the width, and the
+/// systems stacked down pages, which lie one under another.
+pub fn layout_pages(score: &Score, font: &Font, page: &PageSize) -> Display {
+    paged(score, font, page)
+}
+
+/// A page's size and margins, in staff spaces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageSize {
+    pub width: f32,
+    pub height: f32,
+    pub margin: f32,
+}
+
+/// How big a staff space is drawn on paper: a 7 mm staff, the size most parts
+/// and many scores use.
+pub const SPACE_MM: f32 = 1.75;
+
+impl PageSize {
+    /// A page from its size in millimetres, with 15 mm margins.
+    pub fn mm(width: f32, height: f32) -> PageSize {
+        PageSize {
+            width: width / SPACE_MM,
+            height: height / SPACE_MM,
+            margin: 15.0 / SPACE_MM,
+        }
+    }
+
+    /// US Letter, 8.5 by 11 inches.
+    pub fn letter() -> PageSize {
+        PageSize::mm(215.9, 279.4)
+    }
+
+    /// ISO A4.
+    pub fn a4() -> PageSize {
+        PageSize::mm(210.0, 297.0)
+    }
+}
+
+/// Between one system's lowest ink and the next one's highest.
+const SYSTEM_GAP: f32 = 4.0;
+/// Between pages as they lie one under another.
+pub const PAGE_GAP: f32 = 6.0;
+/// The title's size, and the composer's.
+const TITLE_SIZE: f32 = 4.0;
+const COMPOSER_SIZE: f32 = 2.0;
+
+fn paged(score: &Score, font: &Font, page: &PageSize) -> Display {
+    let n = score.measure_count();
+    let mut probe = Layout::new(score, font);
+    if probe.rows.is_empty() || n == 0 {
+        return probe.galley();
+    }
+    probe.x_origin = page.margin;
+    probe.system(0..n, TOP_MARGIN, true);
+    let springs = std::mem::take(&mut probe.springs);
+    let width = page.width - 2.0 * page.margin;
+
+    // Break into systems: as many bars as fit at their ideal spacing, then the
+    // stretch that fills the width.
+    let bar_w = |m: usize, first: bool, stretch: f32| {
+        let s = &springs[m];
+        s.width(stretch) + s.time + if first { 0.0 } else { s.key } + 0.2
+    };
+    let mut plans: Vec<(Range<usize>, f32, bool)> = Vec::new();
+    let mut a = 0;
+    while a < n {
+        let open = probe.opening_width(a);
+        let mut w = open;
+        let mut b = a;
+        while b < n {
+            let add = bar_w(b, b == a, 1.0);
+            if b > a && w + add > width {
+                break;
+            }
+            w += add;
+            b += 1;
+        }
+        let total = |st: f32| open + (a..b).map(|m| bar_w(m, m == a, st)).sum::<f32>();
+        // A short last system keeps its ideal spacing.
+        let fill = b < n || total(1.0) >= 0.75 * width;
+        let mut stretch = 1.0;
+        if fill && total(1.0) < width {
+            let (mut lo, mut hi) = (1.0_f32, 2.0_f32);
+            while total(hi) < width && hi < 64.0 {
+                hi *= 2.0;
+            }
+            for _ in 0..30 {
+                let mid = (lo + hi) / 2.0;
+                if total(mid) < width {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            stretch = lo;
+        }
+        plans.push((a..b, stretch, fill));
+        a = b;
+    }
+
+    let draw = |ys: &[f32]| {
+        let mut l = Layout::new(score, font);
+        l.x_origin = page.margin;
+        for (k, (bars, stretch, fill)) in plans.iter().enumerate() {
+            l.stretch = *stretch;
+            l.force_end = fill.then_some(page.margin + width);
+            l.system(bars.clone(), ys[k], k == 0);
+        }
+        l.after_bars();
+        l
+    };
+
+    // How far each system reaches above its top line and below its bottom one,
+    // laid out far apart to measure.
+    const APART: f32 = 1000.0;
+    let probe_ys: Vec<f32> = (0..plans.len()).map(|k| k as f32 * APART).collect();
+    let measured = draw(&probe_ys);
+    let rows_h = measured.row_offsets.last().copied().unwrap_or(0.0) + 4.0;
+    let mut reach = vec![(0.0_f32, rows_h); plans.len()];
+    for i in measured.items.iter().chain(&measured.under) {
+        let k = ((i.bounds.y0 + i.bounds.y1) / 2.0 / APART).round();
+        let Some(r) = reach.get_mut(k.max(0.0) as usize) else {
+            continue;
+        };
+        let base = k * APART;
+        r.0 = r.0.max(base - i.bounds.y0);
+        r.1 = r.1.max(i.bounds.y1 - base);
+    }
+
+    // Stack the systems down pages.
+    let meta = score.metadata();
+    let title = meta.title.clone().filter(|t| !t.is_empty());
+    let composer = meta.composer.clone().filter(|t| !t.is_empty());
+    let heading = if title.is_some() || composer.is_some() {
+        TITLE_SIZE * 1.5
+            + if composer.is_some() {
+                COMPOSER_SIZE * 1.5
+            } else {
+                0.0
+            }
+            + 2.0
+    } else {
+        0.0
+    };
+    let bottom = page.height - page.margin;
+    let mut pages: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
+    let mut cursor = page.margin + heading;
+    for (k, &(up, down)) in reach.iter().enumerate() {
+        let h = up + down;
+        if cursor + h > bottom && !pages.last().is_some_and(|p| p.is_empty()) {
+            pages.push(Vec::new());
+            cursor = page.margin;
+        }
+        pages.last_mut().expect("a page").push((k, cursor + up));
+        cursor += h + SYSTEM_GAP;
+    }
+    // A full page spreads its systems down to the bottom margin.
+    let last_page = pages.len() - 1;
+    for (p, systems) in pages.iter_mut().enumerate() {
+        let Some(&(k, top)) = systems.last() else {
+            continue;
+        };
+        let spare = bottom - (top + reach[k].1 - reach[k].0);
+        if p < last_page && systems.len() > 1 && spare > 0.0 && spare < 0.35 * page.height {
+            let each = spare / (systems.len() - 1) as f32;
+            for (i, s) in systems.iter_mut().enumerate() {
+                s.1 += each * i as f32;
+            }
+        }
+    }
+    let stride = page.height + PAGE_GAP;
+    let mut ys = vec![0.0; plans.len()];
+    for (p, systems) in pages.iter().enumerate() {
+        for &(k, y) in systems {
+            ys[k] = p as f32 * stride + y;
+        }
+    }
+
+    let mut l = draw(&ys);
+    if let Some(t) = title {
+        let y = page.margin + TITLE_SIZE;
+        l.text(
+            t,
+            page.width / 2.0,
+            y,
+            TITLE_SIZE,
+            Anchor::Middle,
+            Owner::Score,
+        );
+    }
+    if let Some(c) = composer {
+        let y = page.margin + TITLE_SIZE * 1.5 + COMPOSER_SIZE;
+        let x = page.width - page.margin;
+        l.text(c, x, y, COMPOSER_SIZE, Anchor::End, Owner::Score);
+    }
+    let rects = (0..pages.len())
+        .map(|p| {
+            Rect::new(
+                0.0,
+                p as f32 * stride,
+                page.width,
+                p as f32 * stride + page.height,
+            )
+        })
+        .collect();
+    let mut d = l.finish(Some(rects));
+    d.width = page.width;
+    d.height = pages.len() as f32 * stride - PAGE_GAP;
+    d
 }
 
 fn frac(f: Fraction) -> f32 {
@@ -138,11 +354,13 @@ struct Head {
     x1: f32,
     y: f32,
     stem_up: bool,
+    system: usize,
 }
 
 /// What ties and slurs need to know of an event once it is drawn.
 #[derive(Clone, Copy)]
 struct Drawn {
+    system: usize,
     row: usize,
     voice: u8,
     several_voices: bool,
@@ -206,6 +424,61 @@ struct Layout<'a> {
     /// Where the last chord symbol placed ends, with room after it: the next may
     /// not start before.
     symbol_end: f32,
+    /// Each row's top below the first row's.
+    row_offsets: Vec<f32>,
+    /// Where systems start across the page.
+    x_origin: f32,
+    /// How much more room than its ideal the music gets, to fill a system.
+    stretch: f32,
+    /// Where the bar being laid out must end, when it ends a filled system.
+    force_end: Option<f32>,
+    /// What each bar needs at stretch 1 and how it grows.
+    springs: Vec<BarSprings>,
+    /// The systems drawn so far.
+    systems: Vec<SystemInfo>,
+    /// The system each bar is in.
+    bar_system: Vec<usize>,
+    /// Staff lines, drawn under everything else.
+    under: Vec<Item>,
+}
+
+/// How a bar's width grows with the stretch: it is `fixed` plus, for each gap,
+/// the larger of its spring times the stretch and the least room it needs.
+#[derive(Clone, Debug, Default)]
+struct BarSprings {
+    /// Key and time signature changes before it.
+    key: f32,
+    time: f32,
+    fixed: f32,
+    gaps: Vec<(f32, f32)>,
+    /// The least a bar can be, as for a bar's rest.
+    least: f32,
+}
+
+impl BarSprings {
+    fn width(&self, stretch: f32) -> f32 {
+        let w = self.fixed
+            + self
+                .gaps
+                .iter()
+                .map(|(spring, min)| (spring * stretch).max(*min))
+                .sum::<f32>();
+        w.max(self.least)
+    }
+}
+
+/// A system as drawn.
+#[derive(Clone, Debug)]
+struct SystemInfo {
+    /// Each row's top line.
+    tops: Vec<f32>,
+    /// Where its staves start and end.
+    x0: f32,
+    x1: f32,
+    /// Where its first bar's music starts.
+    music: f32,
+    /// Its items, not counting ties, slurs and what is drawn after the bars.
+    items: Range<usize>,
 }
 
 impl<'a> Layout<'a> {
@@ -226,6 +499,7 @@ impl<'a> Layout<'a> {
                 top += 4.0 + GAP_IN_PART;
             }
         }
+        let row_offsets = rows.iter().map(|r| r.top - TOP_MARGIN).collect();
         let mut symbols = vec![Vec::new(); score.measure_count()];
         for (_, h) in score.harmony_spans() {
             if let Some(m) = score.measure_index(h.start.measure) {
@@ -236,6 +510,14 @@ impl<'a> Layout<'a> {
         Layout {
             symbols,
             symbol_end: f32::MIN,
+            row_offsets,
+            x_origin: 0.0,
+            stretch: 1.0,
+            force_end: None,
+            springs: Vec::new(),
+            systems: Vec::new(),
+            bar_system: Vec::new(),
+            under: Vec::new(),
             score,
             font,
             d: font.defaults,
@@ -331,7 +613,8 @@ impl<'a> Layout<'a> {
         });
     }
 
-    fn run(mut self) -> Display {
+    /// The whole score as one strip.
+    fn galley(mut self) -> Display {
         if self.rows.is_empty() || self.score.measure_count() == 0 {
             return Display {
                 items: Vec::new(),
@@ -340,74 +623,152 @@ impl<'a> Layout<'a> {
                 ..Display::default()
             };
         }
-        let x_staff = self.opening_names_and_braces();
-        let mut x = x_staff + 0.8;
-        x = self.opening_clefs(x);
-        let key = self.score.key_signature_at(0);
-        x = self.key_signatures(x, None, key);
-        let shapes = self.score.measure_shapes();
-        let first_kind = self.measure_kind(0);
-        if !matches!(first_kind, MeasureKind::Free { .. }) {
-            let mid = self.score.measure_id_at(0).expect("bar 0");
-            x = self.time_signatures(x, shapes[0].0, mid);
-        }
-        let last = shapes.len() - 1;
-        for (m, &shape) in shapes.iter().enumerate() {
-            let mid = self.score.measure_id_at(m).expect("index in range");
-            let measure = self.score.measure(mid).expect("measure exists").clone();
-            if m > 0 {
-                if let Some(k) = measure.key {
-                    let old = self.score.key_signature_at(m - 1);
-                    if old != k {
-                        x = self.key_signatures(x, Some(old), k);
-                    }
-                }
-                let free = matches!(measure.kind, MeasureKind::Free { .. });
-                if let (Some(t), false) = (measure.time, free) {
-                    x = self.time_signatures(x, t, mid);
-                }
-            }
-            self.bar_starts.push(x);
-            let end = self.bar(m, x, shape);
-            self.bar_line(end, mid, m == last);
-            x = end + if m == last { 0.0 } else { 0.2 };
-        }
-        let end_x = x + if self.d.thick_barline > 0.0 { 1.0 } else { 0.0 };
+        let n = self.score.measure_count();
+        let end = self.system(0..n, TOP_MARGIN, true);
+        self.after_bars();
+        let end_x = end + if self.d.thick_barline > 0.0 { 1.0 } else { 0.0 };
+        let mut d = self.finish(None);
+        d.width = end_x;
+        let bottom = self.rows.last().map_or(0.0, |r| r.top + 4.0);
+        d.height = d.items.iter().map(|i| i.bounds.y1).fold(bottom, f32::max) + BOTTOM_MARGIN;
+        d
+    }
+
+    /// Ties, slurs, chord symbols and tempo marks, which are placed once every
+    /// bar is.
+    fn after_bars(&mut self) {
         self.ties();
         self.slurs();
         self.chord_symbols();
         self.tempo_marks();
-        // Staff lines, under everything else.
-        let mut lines = Vec::new();
+    }
+
+    fn finish(&mut self, pages: Option<Vec<Rect>>) -> Display {
+        let mut items = std::mem::take(&mut self.under);
+        items.append(&mut self.items);
+        let systems = self
+            .systems
+            .iter()
+            .map(|s| System {
+                staves: self
+                    .rows
+                    .iter()
+                    .zip(&s.tops)
+                    .map(|(r, t)| (r.staff, *t))
+                    .collect(),
+                x0: s.x0,
+                x1: s.x1,
+            })
+            .collect();
+        Display {
+            items,
+            width: 0.0,
+            height: 0.0,
+            systems,
+            bars: (0..self.bars.len())
+                .filter_map(|m| self.bar_timeline(m))
+                .collect(),
+            pages: pages.unwrap_or_default(),
+        }
+    }
+
+    /// The width of a system's opening (names, braces, clefs, key, and the time
+    /// signature on the first), drawing nothing.
+    fn opening_width(&mut self, first: usize) -> f32 {
+        let keep = self.items.len();
+        let x_staff = self.opening_names_and_braces(first == 0);
+        let mut x = self.opening_clefs(x_staff + 0.8, first);
+        x = self.key_signatures(x, first, None, self.score.key_signature_at(first));
+        if first == 0 && !matches!(self.measure_kind(0), MeasureKind::Free { .. }) {
+            let shapes = self.score.measure_shapes();
+            let mid = self.score.measure_id_at(0).expect("bar 0");
+            x = self.time_signatures(x, shapes[0].0, mid);
+        }
+        self.items.truncate(keep);
+        x - self.x_origin
+    }
+
+    /// Draws a system of `bars` with its first staff's top line at `y`; returns
+    /// where it ends.
+    fn system(&mut self, bars: Range<usize>, y: f32, names: bool) -> f32 {
+        for (r, off) in self.row_offsets.iter().enumerate() {
+            self.rows[r].top = y + off;
+        }
+        self.symbol_end = f32::MIN;
+        let first_item = self.items.len();
+        let first = bars.start;
+        let x_staff = self.opening_names_and_braces(names);
+        let mut x = x_staff + 0.8;
+        x = self.opening_clefs(x, first);
+        let key = self.score.key_signature_at(first);
+        x = self.key_signatures(x, first, None, key);
+        let shapes = self.score.measure_shapes();
+        if first == 0 && !matches!(self.measure_kind(0), MeasureKind::Free { .. }) {
+            let mid = self.score.measure_id_at(0).expect("bar 0");
+            x = self.time_signatures(x, shapes[0].0, mid);
+        }
+        let music = x;
+        let last = shapes.len() - 1;
+        let force = self.force_end.take();
+        let mut end = x;
+        for m in bars.clone() {
+            let shape = shapes[m];
+            let mid = self.score.measure_id_at(m).expect("index in range");
+            let measure = self.score.measure(mid).expect("measure exists").clone();
+            let mut springs = BarSprings::default();
+            if m > 0 {
+                let before = x;
+                if let Some(k) = measure.key {
+                    let old = self.score.key_signature_at(m - 1);
+                    if old != k && m != first {
+                        x = self.key_signatures(x, m, Some(old), k);
+                    }
+                }
+                springs.key = x - before;
+                let free = matches!(measure.kind, MeasureKind::Free { .. });
+                if let (Some(t), false) = (measure.time, free) {
+                    let before = x;
+                    x = self.time_signatures(x, t, mid);
+                    springs.time = x - before;
+                }
+            }
+            self.springs.push(springs);
+            self.bar_starts.push(x);
+            self.bar_system.push(self.systems.len());
+            if m + 1 == bars.end {
+                self.force_end = force;
+            }
+            end = self.bar(m, x, shape, m == first);
+            self.force_end = None;
+            self.bar_line(end, mid, m == last);
+            x = end + if m == last { 0.0 } else { 0.2 };
+        }
+        // Staff lines.
         for r in 0..self.rows.len() {
             for l in 0..5 {
                 let y = self.rows[r].top + l as f32;
                 let h = self.d.staff_line / 2.0;
-                lines.push(Item {
+                self.under.push(Item {
                     shape: Shape::Line {
                         x0: x_staff,
                         y0: y,
-                        x1: x,
+                        x1: end,
                         y1: y,
                         thickness: self.d.staff_line,
                     },
                     owner: Owner::Score,
-                    bounds: Rect::new(x_staff, y - h, x, y + h),
+                    bounds: Rect::new(x_staff, y - h, end, y + h),
                 });
             }
         }
-        lines.append(&mut self.items);
-        let bottom = self.rows.last().map_or(0.0, |r| r.top + 4.0);
-        let lowest = lines.iter().map(|i| i.bounds.y1).fold(bottom, f32::max);
-        Display {
-            items: lines,
-            width: end_x,
-            height: lowest + BOTTOM_MARGIN,
-            staves: self.rows.iter().map(|r| (r.staff, r.top)).collect(),
-            bars: (0..self.bars.len())
-                .filter_map(|m| self.bar_timeline(m))
-                .collect(),
-        }
+        self.systems.push(SystemInfo {
+            tops: self.rows.iter().map(|r| r.top).collect(),
+            x0: x_staff,
+            x1: end,
+            music,
+            items: first_item..self.items.len(),
+        });
+        end
     }
 
     fn measure_kind(&self, m: usize) -> MeasureKind {
@@ -418,7 +779,7 @@ impl<'a> Layout<'a> {
     }
 
     /// Part names, braces and the line joining the staves; returns where staves start.
-    fn opening_names_and_braces(&mut self) -> f32 {
+    fn opening_names_and_braces(&mut self, names: bool) -> f32 {
         let parts: Vec<(PartId, String, Vec<usize>)> = self
             .score
             .parts()
@@ -429,20 +790,26 @@ impl<'a> Layout<'a> {
                 (p.id, p.name.clone(), rows)
             })
             .collect();
-        let names_w = parts
-            .iter()
-            .map(|(_, n, _)| text_width(n, NAME_SIZE))
-            .fold(0.0, f32::max);
+        let names_w = if names {
+            parts
+                .iter()
+                .map(|(_, n, _)| text_width(n, NAME_SIZE))
+                .fold(0.0, f32::max)
+        } else {
+            0.0
+        };
         let braces = parts.iter().any(|(_, _, rows)| rows.len() > 1);
-        let x_staff =
-            1.0 + if names_w > 0.0 { names_w + 1.0 } else { 0.0 } + if braces { 1.8 } else { 0.0 };
+        let x_staff = self.x_origin
+            + 1.0
+            + if names_w > 0.0 { names_w + 1.0 } else { 0.0 }
+            + if braces { 1.8 } else { 0.0 };
         for (id, name, rows) in &parts {
             let (Some(&first), Some(&last)) = (rows.first(), rows.last()) else {
                 continue;
             };
             let top = self.rows[first].top;
             let bottom = self.rows[last].top + 4.0;
-            if !name.is_empty() {
+            if names && !name.is_empty() {
                 let x = x_staff - if rows.len() > 1 { 2.0 } else { 0.8 };
                 let y = (top + bottom) / 2.0 + NAME_SIZE * 0.3;
                 self.text(name.clone(), x, y, NAME_SIZE, Anchor::End, Owner::Part(*id));
@@ -471,11 +838,11 @@ impl<'a> Layout<'a> {
         x_staff
     }
 
-    fn opening_clefs(&mut self, x: f32) -> f32 {
+    fn opening_clefs(&mut self, x: f32, measure: usize) -> f32 {
         let mut w: f32 = 0.0;
         for r in 0..self.rows.len() {
             let staff = self.rows[r].staff;
-            let clef = self.score.staff(staff).map_or(Clef::Treble, |s| s.clef);
+            let clef = self.score.clef_at(staff, measure, Fraction::ZERO);
             let (ch, pos) = g::clef(clef, false);
             let y = self.y(r, pos);
             self.glyph(ch, x, y, 1.0, Owner::Staff(staff));
@@ -486,9 +853,14 @@ impl<'a> Layout<'a> {
 
     /// Key signatures on every staff (with naturals cancelling `old`'s accidentals
     /// when they go); returns where the music goes on.
-    fn key_signatures(&mut self, x: f32, old: Option<KeySignature>, key: KeySignature) -> f32 {
+    fn key_signatures(
+        &mut self,
+        x: f32,
+        measure: usize,
+        old: Option<KeySignature>,
+        key: KeySignature,
+    ) -> f32 {
         let mut w: f32 = 0.0;
-        let measure = self.bar_starts.len();
         for r in 0..self.rows.len() {
             let staff = self.rows[r].staff;
             let t = self.rows[r].transposition;
@@ -567,7 +939,13 @@ impl<'a> Layout<'a> {
     }
 
     /// Prepares, spaces and draws one bar; returns where it ends.
-    fn bar(&mut self, m: usize, x_start: f32, (time, len): (TimeSignature, Fraction)) -> f32 {
+    fn bar(
+        &mut self,
+        m: usize,
+        x_start: f32,
+        (time, len): (TimeSignature, Fraction),
+        opens_system: bool,
+    ) -> f32 {
         let score = self.score;
         let mid = score.measure_id_at(m).expect("index in range");
         let kind = self.measure_kind(m);
@@ -576,6 +954,7 @@ impl<'a> Layout<'a> {
         // Beam groups: (indexes into preps, the beams of each).
         let mut groups: Vec<BeamGroup> = Vec::new();
         let mut clef_changes: Vec<(usize, Fraction, Clef)> = Vec::new();
+        let mut springs = BarSprings::default();
         for r in 0..self.rows.len() {
             let staff = self.rows[r].staff;
             let t = self.rows[r].transposition;
@@ -583,7 +962,10 @@ impl<'a> Layout<'a> {
                 continue;
             };
             for (o, c) in score.clef_changes(staff, mid) {
-                clef_changes.push((r, o, c));
+                // A system's opening clef already shows a change on its first beat.
+                if !(opens_system && o == Fraction::ZERO) {
+                    clef_changes.push((r, o, c));
+                }
             }
             let accidentals = notation::accidentals(score, staff, m, t);
             let several = sm.voices.len() > 1;
@@ -700,7 +1082,9 @@ impl<'a> Layout<'a> {
                 x + 1.2 + left
             } else {
                 let gap = o - offsets[k - 1];
-                (x + spring(gap)).max(x + prev_right + 0.5 + left)
+                let min = prev_right + 0.5 + left;
+                springs.gaps.push((spring(gap), min));
+                (x + spring(gap) * self.stretch).max(x + min)
             };
             // A chord symbol starts after the one before it ends.
             if let Some(&(_, w)) = symbols.iter().find(|s| s.0 == o) {
@@ -714,17 +1098,30 @@ impl<'a> Layout<'a> {
                 .map(|p| p.shift + p.right)
                 .fold(0.0, f32::max);
         }
+        let first_left = columns.first().map_or(0.0, |c| c.1 - x_start);
+        springs.fixed = first_left;
         let end = match (offsets.last(), columns.last()) {
             (Some(&o), Some(&(_, cx))) => {
-                let room = (cx + spring(len - o)).max(cx + prev_right + 1.0);
+                let min = prev_right + 1.0;
+                springs.gaps.push((spring(len - o), min));
+                let room = (cx + spring(len - o) * self.stretch).max(cx + min);
                 if preps.iter().all(|p| p.whole_bar_rest) {
+                    springs.least = 8.0;
                     room.max(x_start + 8.0)
                 } else {
                     room
                 }
             }
-            _ => x_start + 6.0,
+            _ => {
+                springs.least = 6.0;
+                x_start + 6.0
+            }
         };
+        let end = self.force_end.map_or(end, |f| end.max(f));
+        let keep = self.springs.last_mut().expect("pushed for this bar");
+        keep.fixed = springs.fixed;
+        keep.gaps = springs.gaps;
+        keep.least = springs.least;
         let col_x = |o: Fraction| {
             columns
                 .iter()
@@ -1134,6 +1531,7 @@ impl<'a> Layout<'a> {
                 x1: hx + head_w,
                 y,
                 stem_up: p.stem_up,
+                system: self.systems.len(),
             };
             self.heads.insert(n.id, h);
             heads.push((n.id, h));
@@ -1233,6 +1631,7 @@ impl<'a> Layout<'a> {
         self.drawn.insert(
             p.id,
             Drawn {
+                system: self.systems.len(),
                 row: r,
                 voice: p.voice,
                 several_voices: p.several_voices,
@@ -1358,8 +1757,22 @@ impl<'a> Layout<'a> {
                     (to.x0 + inset, to.y + 0.6 * dir),
                 )
             };
-            let bow = dir * (0.5 + ((end.0 - start.0) * 0.04).min(0.5));
-            self.curve(start, end, bow, self.d.tie_midpoint, Owner::Tie(e, n));
+            let bow = |a: (f32, f32), b: (f32, f32)| dir * (0.5 + ((b.0 - a.0) * 0.04).min(0.5));
+            let pieces = if from.system == to.system {
+                vec![(start, end)]
+            } else {
+                // Broken across systems: to the end of the one, and from the start
+                // of the other's music.
+                let a = &self.systems[from.system];
+                let b = &self.systems[to.system];
+                vec![
+                    (start, (a.x1 - 0.2, start.1)),
+                    ((b.music - 1.0, end.1), end),
+                ]
+            };
+            for (a, b) in pieces {
+                self.curve(a, b, bow(a, b), self.d.tie_midpoint, Owner::Tie(e, n));
+            }
         }
     }
 
@@ -1399,7 +1812,13 @@ impl<'a> Layout<'a> {
                 .filter_map(|(e, hs)| {
                     let d = self.drawn.get(e)?;
                     let x = centre(hs);
-                    (d.row == da.row && d.voice == da.voice && x >= xa && x <= xb).then_some(*d)
+                    let after =
+                        |s: usize, sx: f32, t: usize, tx: f32| s > t || (s == t && sx >= tx);
+                    (d.row == da.row
+                        && d.voice == da.voice
+                        && after(d.system, x, da.system, xa)
+                        && after(db.system, xb, d.system, x))
+                    .then_some(*d)
                 })
                 .collect();
             let above = if da.several_voices {
@@ -1434,68 +1853,105 @@ impl<'a> Layout<'a> {
                 Some((sx, tip)) if d.stem_up == above => (sx, tip + 0.5 * dir),
                 _ => ((h.x0 + h.x1) / 2.0, h.y + 0.9 * dir),
             };
-            let mut start = end_at(h0, da);
-            let mut end = end_at(h1, db);
-            let len = end.0 - start.0;
-            let mut bow = dir * (len.abs() * 0.08).clamp(0.6, 2.0);
-            if len > 1.0 {
-                // What lies between the ends, on this staff.
-                let middles: Vec<f32> = self.rows.iter().map(|r| r.top + 2.0).collect();
-                let row_of = |y: f32| {
-                    (0..middles.len())
-                        .min_by(|&i, &j| (middles[i] - y).abs().total_cmp(&(middles[j] - y).abs()))
-                        .unwrap_or(0)
-                };
-                let (lo, hi) = (start.0 + 0.4, end.0 - 0.4);
-                const MOST: f32 = 3.0;
-                let mut need_bow: f32 = bow.abs();
-                let (mut lift_a, mut lift_b): (f32, f32) = (0.0, 0.0);
-                let obstacles: Vec<(f32, f32)> = self
-                    .items
-                    .iter()
-                    .filter(|i| {
-                        matches!(i.owner, Owner::Event(_) | Owner::Note(..) | Owner::Beam(_))
-                            && i.bounds.x1 > lo
-                            && i.bounds.x0 < hi
-                            && row_of((i.bounds.y0 + i.bounds.y1) / 2.0) == da.row
-                    })
-                    .flat_map(|i| {
-                        let edge = if above { i.bounds.y0 } else { i.bounds.y1 };
-                        [(i.bounds.x0.max(lo), edge), (i.bounds.x1.min(hi), edge)]
-                    })
-                    .collect();
-                for &(x, edge) in &obstacles {
-                    let t = ((x - start.0) / len).clamp(0.05, 0.95);
-                    let base = start.1 + (end.1 - start.1) * t;
-                    // How far past the straight line the slur must reach here.
-                    let reach = (edge + 0.5 * dir - base) * dir;
-                    if reach <= 0.0 {
-                        continue;
-                    }
-                    let k = 3.0 * t * (1.0 - t);
-                    need_bow = need_bow.max((reach / k).min(MOST));
-                }
-                for &(x, edge) in &obstacles {
-                    let t = ((x - start.0) / len).clamp(0.05, 0.95);
-                    let base = start.1 + (end.1 - start.1) * t;
-                    let reach = (edge + 0.5 * dir - base) * dir;
-                    let short = reach - need_bow * 3.0 * t * (1.0 - t);
-                    if short > 0.0 {
-                        // The end nearer the obstacle moves more.
-                        let w = (1.0 - t) * (1.0 - t) + t * t;
-                        lift_a = lift_a.max(short * (1.0 - t) / w);
-                        lift_b = lift_b.max(short * t / w);
-                    }
-                }
-                bow = dir * need_bow;
-                start.1 += lift_a * dir;
-                end.1 += lift_b * dir;
+            let start = end_at(h0, da);
+            let end = end_at(h1, db);
+            let owner = Owner::Slur(s.id);
+            if da.system == db.system {
+                self.arch(start, end, dir, da.system, da.row, owner);
+                continue;
             }
-            self.curve(start, end, bow, self.d.slur_midpoint, Owner::Slur(s.id));
+            // Broken across systems: to the end of the first, over any between,
+            // and from the start of the last one's music.
+            let a = self.systems[da.system].x1 - 0.2;
+            self.arch(start, (a, start.1), dir, da.system, da.row, owner);
+            for sys in da.system + 1..db.system {
+                let info = &self.systems[sys];
+                let y = info.tops[da.row] + if above { -1.5 } else { 5.5 };
+                let (x0, x1) = (info.music - 1.0, info.x1 - 0.2);
+                self.arch((x0, y), (x1, y), dir, sys, da.row, owner);
+            }
+            let b = self.systems[db.system].music - 1.0;
+            self.arch((b, end.1), end, dir, db.system, da.row, owner);
         }
     }
 
+    /// A slur, or a piece of one, from `start` to `end` on one system, bowed in
+    /// `dir` (-1 up) over whatever of that staff lies between.
+    fn arch(
+        &mut self,
+        mut start: (f32, f32),
+        mut end: (f32, f32),
+        dir: f32,
+        system: usize,
+        row: usize,
+        owner: Owner,
+    ) {
+        let above = dir < 0.0;
+        let len = end.0 - start.0;
+        let mut bow = dir * (len.abs() * 0.08).clamp(0.6, 2.0);
+        if len > 1.0 {
+            let info = &self.systems[system];
+            let middles: Vec<f32> = info.tops.iter().map(|t| t + 2.0).collect();
+            let row_of = |y: f32| {
+                (0..middles.len())
+                    .min_by(|&i, &j| (middles[i] - y).abs().total_cmp(&(middles[j] - y).abs()))
+                    .unwrap_or(0)
+            };
+            let (lo, hi) = (start.0 + 0.4, end.0 - 0.4);
+            const MOST: f32 = 3.0;
+            let mut need_bow: f32 = bow.abs();
+            let (mut lift_a, mut lift_b): (f32, f32) = (0.0, 0.0);
+            let obstacles: Vec<(f32, f32)> = self.items[info.items.clone()]
+                .iter()
+                .filter(|i| {
+                    matches!(i.owner, Owner::Event(_) | Owner::Note(..) | Owner::Beam(_))
+                        && i.bounds.x1 > lo
+                        && i.bounds.x0 < hi
+                        && row_of((i.bounds.y0 + i.bounds.y1) / 2.0) == row
+                })
+                .flat_map(|i| {
+                    let edge = if above { i.bounds.y0 } else { i.bounds.y1 };
+                    [(i.bounds.x0.max(lo), edge), (i.bounds.x1.min(hi), edge)]
+                })
+                .collect();
+            let reach = |x: f32, edge: f32| {
+                let t = ((x - start.0) / len).clamp(0.05, 0.95);
+                let base = start.1 + (end.1 - start.1) * t;
+                // How far past the straight line the slur must reach here.
+                (t, (edge + 0.5 * dir - base) * dir)
+            };
+            for &(x, edge) in &obstacles {
+                let (t, r) = reach(x, edge);
+                if r > 0.0 {
+                    need_bow = need_bow.max((r / (3.0 * t * (1.0 - t))).min(MOST));
+                }
+            }
+            for &(x, edge) in &obstacles {
+                let (t, r) = reach(x, edge);
+                let short = r - need_bow * 3.0 * t * (1.0 - t);
+                if short > 0.0 {
+                    // The end nearer the obstacle moves more.
+                    let w = (1.0 - t) * (1.0 - t) + t * t;
+                    lift_a = lift_a.max(short * (1.0 - t) / w);
+                    lift_b = lift_b.max(short * t / w);
+                }
+            }
+            bow = dir * need_bow;
+            start.1 += lift_a * dir;
+            end.1 += lift_b * dir;
+        }
+        self.curve(start, end, bow, self.d.slur_midpoint, owner);
+    }
+
     /// The x of a point in a bar, between its columns.
+    /// The top line of the first staff in a bar's system.
+    fn bar_top_line(&self, m: usize) -> f32 {
+        self.bar_system
+            .get(m)
+            .and_then(|s| self.systems.get(*s))
+            .map_or(TOP_MARGIN, |s| s.tops[0])
+    }
+
     fn x_at(&self, m: usize, offset: Fraction) -> Option<f32> {
         Some(self.bar_timeline(m)?.x_at(offset))
     }
@@ -1506,6 +1962,7 @@ impl<'a> Layout<'a> {
             start: self.bar_starts.get(m).copied().unwrap_or(0.0),
             columns: cols.clone(),
             end: *end,
+            system: self.bar_system.get(m).copied().unwrap_or(0),
         })
     }
 
@@ -1516,11 +1973,11 @@ impl<'a> Layout<'a> {
             .into_iter()
             .map(|(id, h)| (id, h.start, h.harmony.symbol.clone()))
             .collect();
-        let top = self.rows[0].top;
         for (id, start, symbol) in spans {
             let Some(m) = self.score.measure_index(start.measure) else {
                 continue;
             };
+            let top = self.bar_top_line(m);
             let Some(x) = self.x_at(m, start.offset) else {
                 continue;
             };
@@ -1544,11 +2001,11 @@ impl<'a> Layout<'a> {
     }
 
     fn tempo_marks(&mut self) {
-        let top = self.rows[0].top;
         for m in 0..self.score.measure_count() {
             let Some(mid) = self.score.measure_id_at(m) else {
                 continue;
             };
+            let top = self.bar_top_line(m);
             let Some(t) = self.score.measure(mid).and_then(|mm| mm.tempo.clone()) else {
                 continue;
             };
@@ -1733,6 +2190,74 @@ mod tests {
             symbol_pieces("Ebb"),
             vec![t("E"), Glyph(g::CSYM_DOUBLE_FLAT)]
         );
+    }
+
+    #[test]
+    fn pages_hold_systems_that_fill_the_width() {
+        let font = Font::bravura();
+        let n = 30;
+        // A tie across every bar line, so some cross a system break, and a slur
+        // over the whole bass.
+        let mut bars = vec!["A5:8 D5:8 E5:8 F5:8 G5:4 A5:4~"; n];
+        bars[n - 1] = "A5:8 D5:8 E5:8 F5:8 G5:4 A5:4";
+        let mut bass = vec!["C3:1"; n];
+        bass[0] = "C3:1(";
+        bass[n - 1] = "C3:1)";
+        let text = format!(
+            "ptf 1\ntitle \"T\"\npart p \"P\" clefs treble bass\nglobal 1-{n}: | time 4/4 |{}\np.1 1-{n}: | {} |\np.2 1-{n}: | {} |\n",
+            " |".repeat(n - 1),
+            bars.join(" | "),
+            bass.join(" | "),
+        );
+        let doc = playford_io::ptf::load(&text).unwrap();
+        let page = PageSize::letter();
+        let d = layout_pages(doc.score(), &font, &page);
+        assert!(d.pages.len() >= 2, "{} pages", d.pages.len());
+        assert!(d.systems.len() > d.pages.len());
+        assert_eq!(d.bars.len(), n);
+        // Bars go in order, system by system.
+        for w in d.bars.windows(2) {
+            assert!(w[1].system == w[0].system || w[1].system == w[0].system + 1);
+            if w[1].system == w[0].system {
+                assert!(w[1].start > w[0].start);
+            }
+        }
+        // Every system but a short last one reaches the right margin.
+        let right = page.width - page.margin;
+        for s in &d.systems[..d.systems.len() - 1] {
+            assert!((s.x1 - right).abs() < 0.01, "{} against {right}", s.x1);
+        }
+        // Everything drawn lies on a page, inside its edges.
+        for i in &d.items {
+            let b = i.bounds;
+            assert!(
+                d.pages
+                    .iter()
+                    .any(|p| b.x0 >= p.x0 && b.x1 <= p.x1 && b.y0 >= p.y0 && b.y1 <= p.y1),
+                "{:?} at {b:?} is off the pages",
+                i.owner
+            );
+        }
+        // Each tie that crosses a system break is drawn in two pieces, one each side.
+        let mut ties: HashMap<Owner, usize> = HashMap::new();
+        for i in &d.items {
+            if let Owner::Tie(..) = i.owner {
+                *ties.entry(i.owner).or_default() += 1;
+            }
+        }
+        let broken = d.systems.len() - 1;
+        assert_eq!(ties.values().filter(|c| **c == 2).count(), broken);
+        // The slur over the whole bass is drawn once on each system.
+        let slur = d
+            .items
+            .iter()
+            .filter(|i| matches!(i.owner, Owner::Slur(_)))
+            .count();
+        assert_eq!(slur, d.systems.len());
+        // A staff's top line is found by bar, in that bar's system.
+        let staff = doc.score().parts().next().unwrap().staves[0];
+        let last = d.staff_top(n - 1, staff).unwrap();
+        assert!(last > d.staff_top(0, staff).unwrap());
     }
 
     #[test]

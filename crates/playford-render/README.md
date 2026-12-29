@@ -28,7 +28,7 @@ let picture = svg(&display, &font, DEFAULT_SCALE);
 assert!(picture.starts_with("<svg"));
 ```
 
-The layout is still plain. The whole score is drawn as one continuous strip, with simple spacing in proportion to duration and straight beams. It will improve one feature at a time behind the same display list.
+`layout` draws the whole score as one continuous strip. `layout_pages` lays it out on pages (`PageSize::letter()`, `PageSize::a4()`, or any size): the bars are broken into systems as wide as the page allows, each system but a short last one is stretched to fill the width, and the systems are stacked down pages that lie one under another. Ties and slurs that cross a system break are drawn in pieces. Spacing follows duration; beams slope with the music; voices sharing a staff keep apart; slurs arch over the notes between their ends.
 
 The crate reads no files. A font comes in as bytes (`Font::new`), or you use the bundled Bravura (`Font::bravura`, from the default `bravura` feature). Bravura is © Steinberg Media Technologies GmbH and licensed under the SIL Open Font License; see `assets/OFL.txt`.
 

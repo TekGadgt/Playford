@@ -62,6 +62,8 @@ pub enum Action {
     ToggleTools,
     ToggleAiPanel,
     ToggleBottom,
+    /// Lay the score out on pages, or as one long line.
+    PageView,
     /// Hide every panel, or bring back the ones hidden that way.
     ScoreOnly,
 }
@@ -157,6 +159,7 @@ pub const KEYS: &[Binding] = &[
     b(Key::Num2, CMD_ALT, ToggleAiPanel),
     b(Key::Num3, CMD_ALT, ToggleBottom),
     b(Key::Num0, CMD_ALT, ScoreOnly),
+    b(Key::P, CMD_ALT, PageView),
     b(Key::N, NONE, ToggleEntry),
     b(Key::Space, NONE, Play),
     b(Key::P, NONE, Play),
@@ -264,7 +267,7 @@ pub fn group(action: Action) -> &'static str {
         Where | ReadScreen | SayAll => "Reading",
         Undo | Redo | CommandLine => "Editing",
         ZoomIn | ZoomOut | ZoomReset | NextPane | PrevPane | ToggleTools | ToggleAiPanel
-        | ToggleBottom | ScoreOnly => "View",
+        | ToggleBottom | ScoreOnly | PageView => "View",
         New | Open | Save | SaveAs | Export | Close => "Files",
         Keys => "Help",
         Play | Mute | Solo => "Playback",
@@ -379,6 +382,7 @@ pub fn name(action: Action) -> String {
         ToggleAiPanel => "AI Panel".into(),
         ToggleBottom => "Command Line and Output".into(),
         ScoreOnly => "Score Only".into(),
+        PageView => "Page View".into(),
         Entry(key) => match key {
             E::Letter(s) => s.letter().to_string(),
             E::Rest => "Rest".into(),
@@ -441,6 +445,7 @@ pub fn what(action: Action) -> String {
         ToggleAiPanel => "show or hide the AI panel".into(),
         ToggleBottom => "show or hide the command line and its output".into(),
         ScoreOnly => "hide every panel, or bring them back".into(),
+        PageView => "lay the score out on pages, or as one long line".into(),
         Entry(key) => match key {
             E::Letter(s) => format!("write {}", s.letter()),
             E::Rest => "write a rest".into(),

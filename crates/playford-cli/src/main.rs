@@ -207,8 +207,8 @@ enum Cmd {
         ai_budget: u64,
     },
     /// Write a score as MusicXML 4.0, for other notation programs, as a MIDI file, or
-    /// as an SVG picture drawn by Playford's own engraving (plain for now: one long
-    /// line of music).
+    /// as an SVG picture drawn by Playford's own engraving, on pages or as one long
+    /// line of music.
     Export {
         path: String,
         /// Where to write it (- for standard output). The default is the score's
@@ -219,6 +219,9 @@ enum Cmd {
         /// .midi for MIDI, .svg for SVG), or is MusicXML.
         #[arg(long, value_enum)]
         format: Option<files::Format>,
+        /// For SVG: the pages to lay the music out on, or `strip` for one long line.
+        #[arg(long, value_enum, default_value_t = files::Paper::Letter)]
+        paper: files::Paper,
     },
     /// Read a MusicXML file (.musicxml or .xml) into a new score. What cannot be kept
     /// (dynamics, lyrics, grace notes and so on, for now) is listed; layout is not.
@@ -504,9 +507,10 @@ fn run(cmd: Cmd) -> Result<(), Failure> {
             path,
             output,
             format,
+            paper,
         } => {
             let doc = files::load(&path)?;
-            let out = files::export(&doc, &path, output.as_deref(), format)?;
+            let out = files::export(&doc, &path, output.as_deref(), format, paper)?;
             if out != "-" {
                 println!("wrote {}", report::safe(&out));
             }

@@ -24,7 +24,22 @@ pub fn svg(display: &Display, font: &Font, scale: f32) -> String {
         pw = r(display.width * scale),
         ph = r(display.height * scale),
     );
-    out.push_str("<rect width=\"100%\" height=\"100%\" fill=\"white\"/>\n");
+    if display.pages.is_empty() {
+        out.push_str("<rect width=\"100%\" height=\"100%\" fill=\"white\"/>\n");
+    } else {
+        // Pages, white on grey.
+        out.push_str("<rect width=\"100%\" height=\"100%\" fill=\"#d8d8d8\"/>\n");
+        for p in &display.pages {
+            let _ = writeln!(
+                out,
+                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"white\"/>",
+                r(p.x0),
+                r(p.y0),
+                r(p.width()),
+                r(p.height())
+            );
+        }
+    }
     let used: BTreeSet<char> = display
         .items
         .iter()

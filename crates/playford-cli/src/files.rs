@@ -100,11 +100,12 @@ pub fn export(
     path: &str,
     out: Option<&str>,
     format: Option<Format>,
+    paper: Paper,
 ) -> Result<String, Failure> {
     let format = format
         .or_else(|| out.and_then(Format::of_path))
         .unwrap_or(Format::Musicxml);
-    let bytes = render(doc, path, format)?;
+    let bytes = render(doc, path, format, paper)?;
     let out = match out {
         Some(o) => o.to_string(),
         None => Path::new(path)
@@ -125,16 +126,45 @@ pub fn export(
 }
 
 /// The score as a file of this format; `path` is for messages.
-pub fn render(doc: &Document, path: &str, format: Format) -> Result<Vec<u8>, Failure> {
+pub fn render(
+    doc: &Document,
+    path: &str,
+    format: Format,
+    paper: Paper,
+) -> Result<Vec<u8>, Failure> {
     Ok(match format {
         Format::Musicxml => playford_session::musicxml(doc.score(), path)?.into_bytes(),
         Format::Midi => playford_session::midi(doc.score()),
         Format::Svg => {
             let font = playford_render::Font::bravura();
-            let display = playford_render::layout(doc.score(), &font);
+            let display = match paper.size() {
+                Some(page) => playford_render::layout_pages(doc.score(), &font, &page),
+                None => playford_render::layout(doc.score(), &font),
+            };
             playford_render::svg(&display, &font, playford_render::DEFAULT_SCALE).into_bytes()
         }
     })
+}
+
+/// The paper engraved music is laid out on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Paper {
+    /// US Letter, 8.5 by 11 inches.
+    Letter,
+    /// ISO A4.
+    A4,
+    /// No pages: one long line of music.
+    Strip,
+}
+
+impl Paper {
+    pub fn size(self) -> Option<playford_render::PageSize> {
+        match self {
+            Paper::Letter => Some(playford_render::PageSize::letter()),
+            Paper::A4 => Some(playford_render::PageSize::a4()),
+            Paper::Strip => None,
+        }
+    }
 }
 
 /// Writes text to a file atomically (or to standard output for `-`).

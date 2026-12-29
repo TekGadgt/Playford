@@ -9,7 +9,7 @@ use lyon_tessellation::path::Path;
 use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers,
 };
-use playford_render::{Anchor, Cmd, Display, Font, Owner, Shape};
+use playford_render::{Anchor, Cmd, Display, Font, Owner, Rect, Shape};
 
 /// How wide a strip is, in staff spaces.
 const STRIP: f32 = 48.0;
@@ -63,12 +63,14 @@ pub enum Mark {
     Changed,
 }
 
-/// A vertical strip of the score.
+/// A tile of the score: a stretch of a line, or of a page.
 #[derive(Clone, Debug, Default)]
 pub struct Strip {
-    /// The left and right edges of everything in it.
+    /// The edges of everything in it.
     pub x0: f32,
     pub x1: f32,
+    pub y0: f32,
+    pub y1: f32,
     pub tris: Tris,
     /// Each vertex's mark.
     pub marks: Vec<Mark>,
@@ -89,19 +91,27 @@ impl ScoreMesh {
     /// Built with each shape marked by `mark`, from what it draws.
     pub fn marked(display: &Display, font: &Font, mark: &dyn Fn(Owner) -> Mark) -> ScoreMesh {
         let mut glyphs: HashMap<char, Tris> = HashMap::new();
-        let count = (display.width / STRIP).ceil().max(1.0) as usize;
-        let mut strips: Vec<Strip> = (0..count)
+        // Tiles a strip wide and a strip high, so a tall page of systems is cut
+        // across as well as along.
+        let across = (display.width / STRIP).ceil().max(1.0) as usize;
+        let down = (display.height / STRIP).ceil().max(1.0) as usize;
+        let mut strips: Vec<Strip> = (0..across * down)
             .map(|_| Strip {
                 x0: f32::MAX,
                 x1: f32::MIN,
+                y0: f32::MAX,
+                y1: f32::MIN,
                 ..Strip::default()
             })
             .collect();
         for item in &display.items {
-            let i = ((item.bounds.x0.max(0.0) / STRIP) as usize).min(count - 1);
-            let s = &mut strips[i];
+            let i = ((item.bounds.x0.max(0.0) / STRIP) as usize).min(across - 1);
+            let j = ((item.bounds.y0.max(0.0) / STRIP) as usize).min(down - 1);
+            let s = &mut strips[j * across + i];
             s.x0 = s.x0.min(item.bounds.x0);
             s.x1 = s.x1.max(item.bounds.x1);
+            s.y0 = s.y0.min(item.bounds.y0);
+            s.y1 = s.y1.max(item.bounds.y1);
             let m = mark(item.owner);
             match &item.shape {
                 Shape::Glyph { ch, x, y, scale } => {
@@ -179,9 +189,11 @@ impl ScoreMesh {
         ScoreMesh { strips }
     }
 
-    /// The strips that overlap `x0..x1`.
-    pub fn visible(&self, x0: f32, x1: f32) -> impl Iterator<Item = &Strip> {
-        self.strips.iter().filter(move |s| s.x1 >= x0 && s.x0 <= x1)
+    /// The tiles that overlap `seen`.
+    pub fn visible(&self, seen: Rect) -> impl Iterator<Item = &Strip> {
+        self.strips.iter().filter(move |s| {
+            s.x1 >= seen.x0 && s.x0 <= seen.x1 && s.y1 >= seen.y0 && s.y0 <= seen.y1
+        })
     }
 }
 
@@ -259,12 +271,23 @@ mod tests {
             );
         }
         assert_eq!(
-            mesh.visible(-10.0, display.width + 10.0).count(),
+            mesh.visible(Rect::new(
+                -10.0,
+                -10.0,
+                display.width + 10.0,
+                display.height + 10.0
+            ))
+            .count(),
             mesh.strips.len()
         );
         assert_eq!(
-            mesh.visible(display.width + 10.0, display.width + 20.0)
-                .count(),
+            mesh.visible(Rect::new(
+                display.width + 10.0,
+                0.0,
+                display.width + 20.0,
+                10.0
+            ))
+            .count(),
             0
         );
     }
