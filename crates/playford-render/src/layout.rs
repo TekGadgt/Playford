@@ -340,10 +340,29 @@ fn text_width(text: &str, size: f32) -> f32 {
             'm' | 'w' => 0.8,
             'M' | 'W' => 0.95,
             c if c.is_ascii_uppercase() => 0.7,
+            c if wide(c) => 1.0,
             _ => 0.52,
         })
         .sum::<f32>()
         * size
+}
+
+/// Whether a character is set a full em wide, as the Chinese, Japanese and
+/// Korean scripts are (Unicode's East Asian wide and fullwidth ranges, roughly).
+fn wide(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x20000..=0x3FFFD)
 }
 
 /// How big a chord symbol's accidentals are drawn: about the height of its

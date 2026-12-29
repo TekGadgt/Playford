@@ -164,7 +164,8 @@ pub fn render(
             if let Some(p) = part.and_then(|p| doc.score().part(p)) {
                 title = format!("{title} ({})", p.name);
             }
-            playford_render::pdf(&display, &font, &title)
+            let text = playford_render::TextFont::for_display(&display);
+            playford_render::pdf(&display, &font, &title, &text)
         }
     })
 }

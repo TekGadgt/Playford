@@ -22,7 +22,7 @@ playford-core.workspace = true
 playford-theory.workspace = true
 playford-io.workspace = true
 playford-session.workspace = true
-playford-render.workspace = true
+playford-render = { workspace = true, features = ["system-fonts"] }
 playford-ai.workspace = true
 cap-std = "4.0.3"
 dirs = "7"

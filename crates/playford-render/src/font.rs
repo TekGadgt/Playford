@@ -193,9 +193,10 @@ impl Font {
     }
 }
 
-struct Builder {
-    unit: f32,
-    cmds: Vec<Cmd>,
+/// Collects a glyph's outline, scaled by `unit` and with y turned down.
+pub(crate) struct Builder {
+    pub(crate) unit: f32,
+    pub(crate) cmds: Vec<Cmd>,
 }
 
 impl ttf_parser::OutlineBuilder for Builder {

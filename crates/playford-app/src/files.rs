@@ -131,7 +131,8 @@ pub fn export(
             if let Some(p) = view.part.and_then(|p| doc.score().part(p)) {
                 title = format!("{title} ({})", p.name);
             }
-            playford_render::pdf(&display, &font, &title)
+            let text = playford_render::TextFont::for_display(&display);
+            playford_render::pdf(&display, &font, &title, &text)
         }
         _ => {
             return Err(Failure(format!(

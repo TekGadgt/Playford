@@ -19,7 +19,7 @@ path = "src/main.rs"
 playford-core.workspace = true
 playford-io.workspace = true
 playford-session.workspace = true
-playford-render.workspace = true
+playford-render = { workspace = true, features = ["system-fonts"] }
 playford-audio.workspace = true
 playford-theory.workspace = true
 playford-ai.workspace = true
