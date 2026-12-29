@@ -462,7 +462,7 @@ impl Speaker<'_> {
                     });
                 }
                 if b.transposition != a.transposition {
-                    what.push("its transposition changes".into());
+                    what.push(format!("now {}", a.transposition.words()));
                 }
                 if b.index != a.index {
                     what.push(format!("moves to place {}", a.index + 1));

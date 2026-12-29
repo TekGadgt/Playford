@@ -785,3 +785,80 @@ fn check_groups_are_kept_in_the_score() {
     );
     assert!(doc.score().check_groups().is_empty());
 }
+
+#[test]
+fn a_part_is_renamed_and_its_transposition_changed_keeping_what_sounds() {
+    let mut doc = doc_with(&["Flute", "Oboe"], 1);
+    let before = doc.score().clone();
+    run(
+        &mut doc,
+        json!({"command": "set_part", "part": {"name": "flute"}, "name": " Clarinet ",
+               "transposition": {"diatonic": 1, "chromatic": 2}}),
+    );
+    let part = doc.score().parts().next().unwrap().clone();
+    assert_eq!(part.name, "Clarinet");
+    assert_eq!(part.transposition.words(), "written a major second higher");
+    assert!(validate(doc.score()).is_empty());
+    let d = diff(&before, doc.score());
+    let full = DescribeOptions {
+        verbosity: Verbosity::Full,
+        ..DescribeOptions::default()
+    };
+    let said = describe_diff(&before, doc.score(), &d, full);
+    assert!(said.contains("renamed Clarinet"), "{said}");
+    assert!(said.contains("now written a major second higher"), "{said}");
+    // The music's concert pitches are kept.
+    assert_eq!(
+        voice_text(doc.score(), "Clarinet", 1, 1),
+        voice_text(&before, "Flute", 1, 1)
+    );
+
+    // A name another part has, an empty one or an impossible interval is refused.
+    let e = try_run(
+        &mut doc,
+        json!({"command": "set_part", "part": {"name": "Clarinet"}, "name": "OBOE"}),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("already a part named"), "{e}");
+    assert!(
+        try_run(
+            &mut doc,
+            json!({"command": "set_part", "part": {"name": "Clarinet"}, "name": "  "}),
+        )
+        .is_err()
+    );
+    let e = try_run(
+        &mut doc,
+        json!({"command": "set_part", "part": {"name": "Clarinet"},
+               "transposition": {"diatonic": 1, "chromatic": 7}}),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("not an interval"), "{e}");
+    // Renaming a part to its own name in other letters is allowed.
+    run(
+        &mut doc,
+        json!({"command": "set_part", "part": {"name": "Clarinet"}, "name": "clarinet"}),
+    );
+    doc.undo().unwrap();
+    doc.undo().unwrap();
+    assert_eq!(doc.score().parts().next().unwrap().name, "Flute");
+}
+
+#[test]
+fn transpositions_are_named_and_checked() {
+    let t = |d, c| Transposition {
+        diatonic: d,
+        chromatic: c,
+    };
+    assert_eq!(t(0, 0).words(), "concert pitch");
+    assert_eq!(t(-7, -12).words(), "written a perfect octave lower");
+    assert_eq!(t(5, 9).words(), "written a major sixth higher");
+    assert_eq!(t(-2, -3).words(), "written a minor third lower");
+    assert!(t(8, 14).check().is_ok(), "a bass clarinet's major ninth");
+    assert!(
+        t(1, -2).check().is_err(),
+        "a step up and two semitones down"
+    );
+    assert!(t(22, 38).check().is_err());
+    assert_eq!(interval_words(2, 3), "minor third");
+}

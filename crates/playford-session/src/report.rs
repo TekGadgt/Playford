@@ -237,8 +237,23 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
                 after: a,
                 ..
             } => {
+                let mut said = Vec::new();
                 if b.name != a.name {
-                    format!("part {:?} renamed to {:?}", b.name, a.name)
+                    said.push(format!(
+                        "part {:?} renamed to {:?}",
+                        safe(&b.name),
+                        safe(&a.name)
+                    ));
+                }
+                if b.transposition != a.transposition {
+                    said.push(format!(
+                        "part {:?} now {}",
+                        safe(&a.name),
+                        a.transposition.words()
+                    ));
+                }
+                if !said.is_empty() {
+                    said.join("; ")
                 } else if b.clefs != a.clefs {
                     let names =
                         |c: &[Clef]| c.iter().map(|c| clef(*c)).collect::<Vec<_>>().join(", ");

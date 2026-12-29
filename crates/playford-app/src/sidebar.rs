@@ -36,6 +36,7 @@ pub enum Used {
 #[derive(Default)]
 pub struct Fields {
     seen: Option<Props>,
+    name: String,
     time: String,
     per_minute: String,
     beat: usize,
@@ -48,6 +49,7 @@ impl Fields {
         }
         self.seen = p.cloned();
         let Some(p) = p else { return };
+        self.name = p.part.clone();
         self.time = format!("{}/{}", p.time.numerator, p.time.denominator);
         self.per_minute = p
             .tempo
@@ -294,10 +296,7 @@ fn properties(
     ids: &mut Vec<egui::Id>,
 ) -> Option<Used> {
     let mut used = None;
-    ui.label(format!("Bar {}, {}", p.bar, p.part));
-    if p.transposition != "concert pitch" {
-        ui.weak(keys::capital(&p.transposition));
-    }
+    ui.label(format!("Bar {}", p.bar));
     let entered = |ui: &egui::Ui, r: &egui::Response| {
         r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     };
@@ -305,6 +304,38 @@ fn properties(
         .num_columns(2)
         .spacing([8.0, 6.0])
         .show(ui, |ui| {
+            let label = ui.label("Part");
+            let r = ui
+                .add(egui::TextEdit::singleline(&mut f.name).desired_width(150.0))
+                .labelled_by(label.id);
+            ids.push(r.id);
+            if entered(ui, &r) {
+                let name = f.name.trim();
+                if name != p.part && !name.is_empty() {
+                    used = Some(Used::Change(Change::Name(name.to_string())));
+                }
+            }
+            ui.end_row();
+
+            let label = ui.label("Written");
+            let r = egui::ComboBox::from_id_salt("transposition")
+                .selected_text(keys::capital(&p.transposition.words()))
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for t in props::TRANSPOSITIONS.map(props::transposition) {
+                        let words = keys::capital(&t.words());
+                        if ui.selectable_label(t == p.transposition, words).clicked()
+                            && t != p.transposition
+                        {
+                            used = Some(Used::Change(Change::Transposition(t)));
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+            ids.push(r.id);
+            ui.end_row();
+
             let label = ui.label("Clef");
             let r = egui::ComboBox::from_id_salt("clef")
                 .selected_text(keys::capital(playford_core::clef_words(p.clef)))

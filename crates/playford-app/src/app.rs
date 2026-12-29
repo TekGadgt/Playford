@@ -1541,13 +1541,10 @@ mod tests {
     #[test]
     fn the_sidebar_changes_the_key_and_time_at_the_caret_and_gives_the_keyboard_back() {
         let mut h = harness();
-        assert!(h.query_by_label("Bar 1, Flute").is_some());
+        assert!(h.query_by_label("Bar 1").is_some());
         h.key_press_modifiers(egui::Modifiers::COMMAND, Key::ArrowRight);
         h.run_ok();
-        assert!(
-            h.query_by_label("Bar 2, Flute").is_some(),
-            "it follows the caret"
-        );
+        assert!(h.query_by_label("Bar 2").is_some(), "it follows the caret");
         h.get_by_label("Key").click();
         h.run_ok();
         h.run_ok();
@@ -1586,6 +1583,16 @@ mod tests {
         h.key_press(Key::Enter);
         h.run_ok();
         assert_eq!(said(&h), "a time signature is written like 3/4");
+        // The part's name, changed in place.
+        h.get_by_label("Part").click();
+        h.run_ok();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.run_ok();
+        h.get_by_label("Part").type_text("Alto Flute");
+        h.run_ok();
+        h.key_press(Key::Enter);
+        h.run_ok();
+        assert_eq!(said(&h), "part \"Flute\" renamed to \"Alto Flute\"");
         if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
             let image = h.render().expect("renders");
             image
@@ -1611,7 +1618,7 @@ mod tests {
         };
         f6(&mut h, false);
         assert!(
-            h.get_by_label("Clef").is_focused(),
+            h.get_by_label("Part").is_focused(),
             "the sidebar's first control"
         );
         // In the sidebar, keys are the sidebar's: N does not turn entry on.

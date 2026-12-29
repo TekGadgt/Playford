@@ -429,8 +429,9 @@ impl Editor {
             (t.clone(), own)
         });
         Some(crate::props::Props {
+            part_id: part.id,
             part: part.name.clone(),
-            transposition: crate::props::transposition_words(part.transposition),
+            transposition: part.transposition,
             bar,
             clef: score.clef_at(loc.staff, index, offset),
             key: score.key_signature_at(index),
@@ -824,7 +825,7 @@ mod tests {
         e.act(Action::Move("next", "bar"));
         let p = e.props().unwrap();
         assert_eq!((p.part.as_str(), p.bar), ("Flute", 2));
-        assert_eq!(p.transposition, "concert pitch");
+        assert_eq!(p.transposition.words(), "concert pitch");
         assert_eq!(p.time, TimeSignature::new(2, 4));
         assert_eq!(p.clef, Clef::Treble);
         assert!(p.tempo.is_none());
@@ -854,6 +855,15 @@ mod tests {
         assert_eq!(e.props().unwrap().key, start, "three steps undone");
         e.change(Change::Time(TimeSignature::new(9, 7)));
         assert!(e.said.starts_with("error: "), "{}", e.said);
+        e.change(Change::Name("Alto Flute".into()));
+        assert_eq!(e.said, "part \"Flute\" renamed to \"Alto Flute\"");
+        e.change(Change::Transposition(crate::props::transposition((3, 5))));
+        assert_eq!(
+            e.said,
+            "part \"Alto Flute\" now written a perfect fourth higher"
+        );
+        e.change(Change::Name("cello".into()));
+        assert!(e.said.contains("already a part named"), "{}", e.said);
     }
 
     #[test]

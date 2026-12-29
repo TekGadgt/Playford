@@ -329,6 +329,87 @@ impl Transposition {
             mode: k.mode,
         }
     }
+
+    /// Whether this is an interval a part could be written at: up to three octaves
+    /// either way, no more than doubly augmented or diminished, and going one way.
+    pub fn check(self) -> Result<(), String> {
+        let (d, c) = (i32::from(self.diatonic), i32::from(self.chromatic));
+        if d.abs() > 21 {
+            return Err("a transposition is at most three octaves".into());
+        }
+        let (steps, semis) = if d < 0 || (d == 0 && c < 0) {
+            (-d, -c)
+        } else {
+            (d, c)
+        };
+        let deviation = semis - natural_semitones(steps);
+        if deviation.abs() > 2 || (semis < 0) {
+            return Err(format!(
+                "{d} staff steps and {c} semitones is not an interval a part is written at"
+            ));
+        }
+        Ok(())
+    }
+
+    /// How a part with this transposition is written, in words: "concert pitch",
+    /// "written a major second higher".
+    pub fn words(self) -> String {
+        if self == Transposition::default() {
+            return "concert pitch".into();
+        }
+        let (d, c) = (i32::from(self.diatonic), i32::from(self.chromatic));
+        let up = d > 0 || (d == 0 && c > 0);
+        let way = if up { "higher" } else { "lower" };
+        format!("written a {} {way}", interval_words(d, c))
+    }
+}
+
+/// Semitones of the major or perfect interval of `steps` staff steps up.
+fn natural_semitones(steps: i32) -> i32 {
+    const NATURAL: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
+    NATURAL[(steps % 7) as usize] + 12 * (steps / 7)
+}
+
+/// An interval of `steps` staff steps and `semitones` semitones, either way, by
+/// name: "augmented second", "minor third", "perfect fifth", "major tenth".
+pub fn interval_words(steps: i32, semitones: i32) -> String {
+    let (steps, semis) = if steps < 0 || (steps == 0 && semitones < 0) {
+        (-steps, -semitones)
+    } else {
+        (steps, semitones)
+    };
+    let deviation = semis - natural_semitones(steps);
+    let perfect = matches!(steps % 7, 0 | 3 | 4);
+    let quality = match (perfect, deviation) {
+        (_, 1) => "augmented",
+        (_, d) if d >= 2 => "doubly augmented",
+        (true, 0) => "perfect",
+        (true, -1) | (false, -2) => "diminished",
+        (false, 0) => "major",
+        (false, -1) => "minor",
+        _ => "doubly diminished",
+    };
+    const NAMES: [&str; 15] = [
+        "unison",
+        "second",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+        "seventh",
+        "octave",
+        "ninth",
+        "tenth",
+        "eleventh",
+        "twelfth",
+        "thirteenth",
+        "fourteenth",
+        "double octave",
+    ];
+    let size = NAMES
+        .get(steps as usize)
+        .map_or_else(|| format!("{}th", steps + 1), |s| s.to_string());
+    format!("{quality} {size}")
 }
 
 /// What length a measure must have (DESIGN §3.5).

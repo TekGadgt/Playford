@@ -50,6 +50,7 @@ fn transaction_schema_includes_every_command() {
         "create_tuplet",
         "remove_tuplet",
         "set_check_groups",
+        "set_part",
     ] {
         assert!(
             schema.contains(&format!("\"{name}\"")),

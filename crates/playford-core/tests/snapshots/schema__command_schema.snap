@@ -1,6 +1,6 @@
 ---
 source: crates/playford-core/tests/schema.rs
-expression: command_schema()
+expression: "sorted(serde_json::to_value(command_schema()).unwrap())"
 ---
 {
   "$defs": {
@@ -1117,6 +1117,40 @@ expression: command_schema()
       "required": [
         "command",
         "name"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Rename a part and/or change how it is written. Fields left out are\nunchanged. A new transposition keeps the music's concert pitches, so the\nwritten notes move: a part changed from concert pitch to clarinet in B flat\n(`{\"diatonic\": 1, \"chromatic\": 2}`) sounds the same and is written a major\nsecond higher.",
+      "properties": {
+        "command": {
+          "const": "set_part",
+          "type": "string"
+        },
+        "name": {
+          "description": "The new name, unique within the score.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "part": {
+          "$ref": "#/$defs/PartRef"
+        },
+        "transposition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transposition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "part"
       ],
       "type": "object"
     },

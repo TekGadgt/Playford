@@ -1,18 +1,18 @@
 //! The properties at the caret, for the sidebar: the part's name and transposition,
-//! and the clef, key, time and tempo in force, the last four changeable, each change
-//! one command and so one undo step.
+//! and the clef, key, time and tempo in force, each changeable, each change one
+//! command and so one undo step.
 
 use playford_core::{
-    BaseValue, Clef, Command, KeySignature, MeasureRef, Mode, NoteValue, Position, Tempo,
-    TimeSignature, Transposition,
+    BaseValue, Clef, Command, KeySignature, MeasureRef, Mode, NoteValue, PartId, PartRef, Position,
+    Tempo, TimeSignature, Transposition,
 };
 
 /// What is in force at the caret.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Props {
+    pub part_id: PartId,
     pub part: String,
-    /// "concert pitch", "written a major second higher".
-    pub transposition: String,
+    pub transposition: Transposition,
     /// The caret's bar number.
     pub bar: i64,
     pub clef: Clef,
@@ -32,6 +32,9 @@ pub enum Change {
     Time(TimeSignature),
     /// A tempo mark in this bar, or none.
     Tempo(Option<Tempo>),
+    /// The part's new name.
+    Name(String),
+    Transposition(Transposition),
 }
 
 impl Change {
@@ -46,6 +49,16 @@ impl Change {
             Change::Key(key) => Command::SetKeySignature { measure, key },
             Change::Time(time) => Command::SetTimeSignature { measure, time },
             Change::Tempo(tempo) => Command::SetTempo { measure, tempo },
+            Change::Name(name) => Command::SetPart {
+                part: PartRef::Id { id: p.part_id },
+                name: Some(name),
+                transposition: None,
+            },
+            Change::Transposition(t) => Command::SetPart {
+                part: PartRef::Id { id: p.part_id },
+                name: None,
+                transposition: Some(t),
+            },
         }
     }
 }
@@ -93,18 +106,30 @@ pub fn parse_time(text: &str) -> Option<TimeSignature> {
     ))
 }
 
-/// A transposition in words: how its written notes stand to how they sound.
-pub fn transposition_words(t: Transposition) -> String {
-    if t == Transposition::default() {
-        return "concert pitch".into();
+/// The transpositions parts are commonly written at, for choosing: concert
+/// pitch, then higher (B flat and A instruments, F horn, E flat alto saxophone,
+/// guitar, tenor and baritone saxophones), then lower (E flat clarinet, piccolo).
+pub const TRANSPOSITIONS: [(i8, i8); 13] = [
+    (0, 0),
+    (1, 2),
+    (2, 3),
+    (3, 5),
+    (4, 7),
+    (5, 9),
+    (7, 12),
+    (8, 14),
+    (12, 21),
+    (-1, -2),
+    (-2, -3),
+    (-7, -12),
+    (-14, -24),
+];
+
+pub fn transposition((diatonic, chromatic): (i8, i8)) -> Transposition {
+    Transposition {
+        diatonic,
+        chromatic,
     }
-    let d = playford_theory::Distance {
-        steps: i32::from(t.diatonic),
-        semitones: i32::from(t.chromatic),
-    };
-    let up = t.diatonic > 0 || (t.diatonic == 0 && t.chromatic > 0);
-    let way = if up { "higher" } else { "lower" };
-    format!("written a {} {way}", d.name())
 }
 
 #[cfg(test)]
@@ -112,22 +137,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn times_and_transpositions_read_as_people_say_them() {
+    fn times_read_as_people_write_them_and_the_transpositions_are_real() {
         assert_eq!(parse_time(" 6 / 8"), Some(TimeSignature::new(6, 8)));
         assert_eq!(parse_time("6"), None);
-        let clarinet = Transposition {
-            diatonic: 1,
-            chromatic: 2,
-        };
-        assert_eq!(
-            transposition_words(clarinet),
-            "written a major second higher"
-        );
-        let bass = Transposition {
-            diatonic: -7,
-            chromatic: -12,
-        };
-        assert_eq!(transposition_words(bass), "written a perfect octave lower");
         assert_eq!(keys().len(), 30);
+        for t in TRANSPOSITIONS {
+            assert!(transposition(t).check().is_ok(), "{t:?}");
+        }
     }
 }

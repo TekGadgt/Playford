@@ -74,6 +74,28 @@ pub(crate) fn execute(
             score.check_groups = out;
             Vec::new()
         }
+        Command::SetPart {
+            part,
+            name,
+            transposition,
+        } => {
+            let pid = resolve::part(score, part)?;
+            let name = match name {
+                Some(n) => Some(part_name(score, n, Some(pid))?),
+                None => None,
+            };
+            if let Some(t) = transposition {
+                t.check().map_err(CommandError::invalid)?;
+            }
+            let p = score.part_data.get_mut(&pid).expect("resolved");
+            if let Some(n) = name {
+                p.name = n;
+            }
+            if let Some(t) = transposition {
+                p.transposition = *t;
+            }
+            Vec::new()
+        }
         Command::RemovePart { part } => {
             remove_part(score, resolve::part(score, part)?);
             Vec::new()
@@ -249,6 +271,29 @@ pub(crate) fn execute(
 // Parts
 // ---------------------------------------------------------------------------
 
+/// A part's name, trimmed, checked and unique among the parts other than `this`.
+fn part_name(score: &Score, name: &str, this: Option<PartId>) -> Result<String, CommandError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CommandError::invalid("a part needs a name"));
+    }
+    if let Some(problem) = text_problem("part name", name) {
+        return Err(CommandError::invalid(problem));
+    }
+    if let Some(p) = score
+        .parts()
+        .find(|p| Some(p.id) != this && p.name.to_lowercase() == name.to_lowercase())
+    {
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            format!("there is already a part named {:?}", p.name),
+        )
+        .at(p.id)
+        .hint("part names must be unique; try adding a number, e.g. \"Violin II\""));
+    }
+    Ok(name.to_string())
+}
+
 fn add_part(
     score: &mut Score,
     ids: &mut IdAllocator,
@@ -271,28 +316,16 @@ fn add_part(
         ))
         .hint("this score is already very large; remove measures or parts first"));
     }
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(CommandError::invalid("a part needs a name"));
-    }
-    for (what, v) in [
-        ("part name", Some(name)),
-        ("instrument name", instrument.as_deref()),
-    ] {
-        if let Some(problem) = v.and_then(|v| text_problem(what, v)) {
-            return Err(CommandError::invalid(problem));
-        }
-    }
-    if let Some(p) = score
-        .parts()
-        .find(|p| p.name.to_lowercase() == name.to_lowercase())
+    let name = part_name(score, name, None)?;
+    let name = name.as_str();
+    if let Some(problem) = instrument
+        .as_deref()
+        .and_then(|v| text_problem("instrument name", v))
     {
-        return Err(CommandError::new(
-            ErrorCode::Conflict,
-            format!("there is already a part named {:?}", p.name),
-        )
-        .at(p.id)
-        .hint("part names must be unique; try adding a number, e.g. \"Violin II\""));
+        return Err(CommandError::invalid(problem));
+    }
+    if let Some(t) = transposition {
+        t.check().map_err(CommandError::invalid)?;
     }
     // A recognized instrument supplies the staves and transposition left out.
     let known = instrument.as_deref().and_then(crate::instrument::find);

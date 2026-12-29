@@ -141,55 +141,23 @@ impl Distance {
 
     /// How far the interval is from major or perfect: 0 for major or perfect, -1 for
     /// minor (or diminished, for unisons, fourths, fifths and octaves), 1 for augmented.
-    fn deviation(self) -> (i32, bool) {
+    fn deviation(self) -> i32 {
         let (steps, semis) = if self.steps < 0 || (self.steps == 0 && self.semitones < 0) {
             (-self.steps, -self.semitones)
         } else {
             (self.steps, self.semitones)
         };
         let simple = (steps % 7) as usize;
-        let natural = NATURAL[simple] + 12 * (steps / 7);
-        (semis - natural, matches!(simple, 0 | 3 | 4))
+        semis - (NATURAL[simple] + 12 * (steps / 7))
     }
 
     pub fn is_augmented(self) -> bool {
-        self.deviation().0 >= 1
+        self.deviation() >= 1
     }
 
     /// "augmented second", "minor third", "perfect fifth", "major tenth".
     pub fn name(self) -> String {
-        let (dev, perfect) = self.deviation();
-        let quality = match (perfect, dev) {
-            (_, 1) => "augmented",
-            (_, d) if d >= 2 => "doubly augmented",
-            (true, 0) => "perfect",
-            (true, -1) | (false, -2) => "diminished",
-            (false, 0) => "major",
-            (false, -1) => "minor",
-            _ => "doubly diminished",
-        };
-        let number = self.steps.unsigned_abs() as usize;
-        const NAMES: [&str; 15] = [
-            "unison",
-            "second",
-            "third",
-            "fourth",
-            "fifth",
-            "sixth",
-            "seventh",
-            "octave",
-            "ninth",
-            "tenth",
-            "eleventh",
-            "twelfth",
-            "thirteenth",
-            "fourteenth",
-            "double octave",
-        ];
-        let size = NAMES
-            .get(number)
-            .map_or_else(|| format!("{}th", number + 1), |s| s.to_string());
-        format!("{quality} {size}")
+        playford_core::interval_words(self.steps, self.semitones)
     }
 }
 

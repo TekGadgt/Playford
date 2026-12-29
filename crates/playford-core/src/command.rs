@@ -312,6 +312,19 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<PartRef>,
     },
+    /// Rename a part and/or change how it is written. Fields left out are
+    /// unchanged. A new transposition keeps the music's concert pitches, so the
+    /// written notes move: a part changed from concert pitch to clarinet in B flat
+    /// (`{"diatonic": 1, "chromatic": 2}`) sounds the same and is written a major
+    /// second higher.
+    SetPart {
+        part: PartRef,
+        /// The new name, unique within the score.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transposition: Option<Transposition>,
+    },
     /// Remove a part and everything in it.
     RemovePart {
         part: PartRef,
@@ -575,6 +588,7 @@ impl Command {
             Command::SetMetadata { .. } => "set_metadata",
             Command::SetCheckGroups { .. } => "set_check_groups",
             Command::AddPart { .. } => "add_part",
+            Command::SetPart { .. } => "set_part",
             Command::RemovePart { .. } => "remove_part",
             Command::InsertMeasures { .. } => "insert_measures",
             Command::RemoveMeasures { .. } => "remove_measures",
