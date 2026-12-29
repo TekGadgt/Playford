@@ -2,12 +2,14 @@
 //!
 //! `playford-app [FILE]` opens a score (PTF, or MusicXML to import), or a new one.
 
+mod about;
 mod ai;
 mod app;
 mod editor;
 mod files;
 mod help;
 mod keys;
+mod logo;
 mod mesh;
 mod props;
 mod sidebar;
@@ -32,7 +34,10 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Playford")
-            .with_inner_size([1100.0, 700.0]),
+            .with_inner_size([1100.0, 700.0])
+            .with_icon(
+                eframe::icon_data::from_png_bytes(logo::ICON_PNG).expect("the icon is a PNG"),
+            ),
         ..Default::default()
     };
     eframe::run_native(

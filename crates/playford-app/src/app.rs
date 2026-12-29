@@ -66,6 +66,10 @@ pub struct App {
     /// The sidebar's glyphs.
     icons: crate::sidebar::Icons,
     ai: crate::ai::Panel,
+    /// The logo, tessellated once.
+    logo: crate::logo::Logo,
+    /// Whether the About window is open.
+    about: bool,
     /// The AI panel's controls as of the last frame.
     ai_ids: Vec<egui::Id>,
 }
@@ -109,6 +113,8 @@ impl App {
             icons: crate::sidebar::Icons::new(playford_render::Font::bravura()),
             ai: crate::ai::Panel::new(crate::ai::configured()),
             ai_ids: Vec::new(),
+            logo: crate::logo::Logo::new(),
+            about: false,
         }
     }
 
@@ -750,6 +756,8 @@ impl App {
     fn menus(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let mut chosen = None;
         egui::MenuBar::new().ui(ui, |ui| {
+            // The small logo, the P, as the brand guide gives it under 24 pixels.
+            self.logo.show(ui, 14.0);
             ui.menu_button("File", |ui| {
                 for action in [
                     Action::New,
@@ -965,6 +973,14 @@ impl App {
                 if ui.button("Commands").clicked() {
                     let said = self.help.show_page(HelpPage::Commands);
                     self.editor.say(said);
+                }
+                ui.separator();
+                if ui.button("About Playford").clicked() {
+                    self.about = true;
+                    self.editor.say(format!(
+                        "About Playford, version {}. Escape closes.",
+                        env!("CARGO_PKG_VERSION")
+                    ));
                 }
             });
             // The panels' switches, at the far right, right to left.
@@ -1240,14 +1256,20 @@ impl eframe::App for App {
         if self.sound.playing() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
             if !self.help.open
+                && !self.about
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
             {
                 self.stop("stopped");
             }
         }
 
-        // Escape closes the help window, whatever has the keyboard, and the score
-        // gets it back; the key does nothing else.
+        // Escape closes the About window, then the help window, whatever has the
+        // keyboard, and the score gets it back; the key does nothing else.
+        if self.about && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.about = false;
+            self.focus = Focus::Score;
+            self.editor.say("About closed".into());
+        }
         if self.help.open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             self.help.close();
             self.focus = Focus::Score;
@@ -1450,6 +1472,9 @@ impl eframe::App for App {
         } else {
             String::new()
         };
+        if crate::about::ui(&ctx, &mut self.about, &self.logo) {
+            self.focus = Focus::Score;
+        }
         match self.help.ui(&ctx, &commands) {
             help::Done::Nothing => {}
             help::Done::Closed => self.focus = Focus::Score,
@@ -1632,6 +1657,38 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn about_shows_the_logo_and_the_version_and_escape_closes_it() {
+        let mut h = harness();
+        h.get_by_label("Help").click();
+        h.run_ok();
+        h.get_by_label("About Playford").click();
+        h.run_ok();
+        h.run_ok();
+        assert!(said(&h).starts_with("About Playford, version "));
+        assert!(
+            h.query_by_label(&format!("Version {}", env!("CARGO_PKG_VERSION")))
+                .is_some()
+        );
+        if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+            for (name, theme) in [
+                ("about-dark", egui::Theme::Dark),
+                ("about-light", egui::Theme::Light),
+            ] {
+                h.ctx.set_theme(theme);
+                h.run_ok();
+                let image = h.render().expect("renders");
+                image
+                    .save(std::path::Path::new(&dir).join(format!("{name}.png")))
+                    .unwrap();
+            }
+        }
+        h.key_press(Key::Escape);
+        h.run_ok();
+        assert_eq!(said(&h), "About closed");
+        assert!(h.query_by_label("About Playford").is_none());
     }
 
     fn said(h: &Harness<'_, App>) -> String {
