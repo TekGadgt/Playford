@@ -22,6 +22,7 @@ playford-session.workspace = true
 playford-render.workspace = true
 playford-audio.workspace = true
 playford-theory.workspace = true
+playford-ai.workspace = true
 serde_json.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"] }
 lyon_tessellation = "1"

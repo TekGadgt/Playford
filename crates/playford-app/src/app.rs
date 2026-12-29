@@ -14,6 +14,7 @@ use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, Messag
 use crate::editor::{Ask, Editor, HelpPage};
 use crate::help::{self, Help};
 use crate::keys::{self, Action};
+use crate::mesh::Mark;
 use crate::sound::{Output, Sound, Tick};
 use crate::soundfonts::{Download, KNOWN, Known, Progress};
 use playford_audio::KeyEvent;
@@ -23,6 +24,12 @@ use playford_session::entry::Key as EntryKey;
 const ZOOM: f32 = 10.0;
 /// Room around the score, in staff spaces.
 const MARGIN: f32 = 2.0;
+
+/// The inks of a change on offer: what it adds, changes and takes away. Green
+/// and purple stay apart for most colour blindness; each change is also said.
+const ADDED: Color32 = Color32::from_rgb(26, 127, 55);
+const CHANGED: Color32 = Color32::from_rgb(130, 80, 223);
+const REMOVED: Color32 = Color32::from_rgb(207, 34, 46);
 
 pub struct App {
     editor: Editor,
@@ -57,12 +64,18 @@ pub struct App {
     fields: crate::sidebar::Fields,
     /// The sidebar's glyphs.
     icons: crate::sidebar::Icons,
+    /// Whether the AI panel is shown.
+    ai_shown: bool,
+    ai: crate::ai::Panel,
+    /// The AI panel's controls as of the last frame.
+    ai_ids: Vec<egui::Id>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Score,
     Sidebar,
+    Ai,
     CommandLine,
     Unchanged,
 }
@@ -90,6 +103,106 @@ impl App {
             tool_ids: Vec::new(),
             fields: Default::default(),
             icons: crate::sidebar::Icons::new(playford_render::Font::bravura()),
+            ai_shown: false,
+            ai: crate::ai::Panel::new(crate::ai::configured()),
+            ai_ids: Vec::new(),
+        }
+    }
+
+    /// The app, running AI features with this provider instead of the one
+    /// configured.
+    #[cfg(test)]
+    pub fn with_provider(mut self, make: crate::ai::MakeProvider) -> App {
+        self.ai = crate::ai::Panel::new(make);
+        self
+    }
+
+    /// Starts the chosen feature on the score, or on the selected bars.
+    fn run_ai(&mut self, ctx: &egui::Context) {
+        if self.ai.job.is_some() {
+            self.editor.say("an AI run is already under way".into());
+            return;
+        }
+        let at = self.ai.at;
+        let args = match crate::ai::args(&self.ai.forms[at]) {
+            Ok(a) => a,
+            Err(e) => return self.editor.say(e),
+        };
+        let budget = match self.ai.budget() {
+            Ok(b) => b,
+            Err(e) => return self.editor.say(e),
+        };
+        let bars = if self.ai.only_selection {
+            self.editor.selected_bars()
+        } else {
+            None
+        };
+        let info = self.ai.feature().clone();
+        let score = self.editor.score().clone();
+        let version = self.editor.doc().version();
+        self.ai.answer.clear();
+        self.ai.job = Some(crate::ai::Job::start(
+            self.ai.make.clone(),
+            score,
+            version,
+            &info,
+            args,
+            bars,
+            budget,
+            Some(ctx.clone()),
+        ));
+        self.editor.say(format!("{}: running", info.title));
+    }
+
+    /// Takes in what the AI run has done since the last frame.
+    fn ai_progress(&mut self) {
+        let Some(job) = &mut self.ai.job else {
+            return;
+        };
+        let (finished, said) = job.poll();
+        for s in said {
+            self.editor.say(s);
+        }
+        let Some(finished) = finished else {
+            return;
+        };
+        let job = self.ai.job.take().expect("polled");
+        use crate::ai::Finished;
+        match finished {
+            Finished::Said(s) => {
+                self.editor.output.push(s.clone());
+                self.editor.say(s);
+            }
+            Finished::Outcome(o, usage) => {
+                self.ai.answer = playford_session::report::safe_lines(o.text.trim());
+                self.editor.output.push(format!("{} {usage}", job.title));
+                if self.editor.doc().version() != job.version
+                    && (o.transaction.is_some() || !o.alternatives.is_empty())
+                {
+                    let s = format!(
+                        "{}: the score changed while the model worked, so its change was set aside; run it again",
+                        job.title
+                    );
+                    self.editor.output.push(s.clone());
+                    self.editor.say(s);
+                } else {
+                    self.editor.offer(&job.title, o);
+                }
+            }
+        }
+    }
+
+    /// Shows the AI panel and gives it the keyboard, or, when it has the keyboard,
+    /// hides it.
+    fn toggle_ai(&mut self, ctx: &egui::Context) {
+        if self.ai_shown && self.pane(ctx) == Focus::Ai {
+            self.ai_shown = false;
+            self.focus = Focus::Score;
+            self.editor.say("AI panel hidden".into());
+        } else {
+            self.ai_shown = true;
+            self.focus = Focus::Ai;
+            self.editor.say("AI panel".into());
         }
     }
 
@@ -98,6 +211,7 @@ impl App {
         match ctx.memory(|m| m.focused()) {
             Some(id) if id == command_line_id() => Focus::CommandLine,
             Some(id) if self.tool_ids.contains(&id) => Focus::Sidebar,
+            Some(id) if self.ai_ids.contains(&id) => Focus::Ai,
             _ => Focus::Score,
         }
     }
@@ -108,6 +222,9 @@ impl App {
         let mut panes = vec![Focus::Score];
         if self.tools {
             panes.push(Focus::Sidebar);
+        }
+        if self.ai_shown {
+            panes.push(Focus::Ai);
         }
         panes.push(Focus::CommandLine);
         let now = self.pane(ctx);
@@ -160,6 +277,15 @@ impl App {
             }
             Ask::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Ask::Pane(forward) => self.next_pane(ctx, forward),
+            Ask::Ai => self.toggle_ai(ctx),
+            Ask::StopAi => match &mut self.ai.job {
+                Some(job) if !job.stopping => {
+                    job.stop();
+                    self.editor.say("stopping the AI run".into());
+                }
+                Some(_) => self.editor.say("the AI run is stopping".into()),
+                None => self.editor.say("no AI run under way".into()),
+            },
             Ask::CommandLine => self.focus = Focus::CommandLine,
             Ask::Play => self.play_or_stop(),
             Ask::Mute | Ask::Solo => {
@@ -661,6 +787,29 @@ impl App {
                     self.toggle_mix(id, solo);
                 }
             });
+            ui.menu_button("AI", |ui| {
+                for (i, f) in self.ai.features.iter().enumerate() {
+                    if ui.button(format!("{}…", f.title)).clicked() {
+                        self.ai.at = i;
+                        self.ai_shown = true;
+                        self.focus = Focus::Ai;
+                        self.editor.say(format!("AI panel, {}", f.title));
+                    }
+                }
+                ui.separator();
+                for action in [
+                    Action::Ai,
+                    Action::StopAi,
+                    Action::Accept,
+                    Action::Reject,
+                    Action::NextChoice,
+                    Action::PrevChoice,
+                ] {
+                    if menu_item(ui, action) {
+                        chosen = Some(action);
+                    }
+                }
+            });
             ui.menu_button("Help", |ui| {
                 if menu_item(ui, Action::Keys) {
                     chosen = Some(Action::Keys);
@@ -780,6 +929,15 @@ impl App {
                     self.editor.follow = false;
                 }
             }
+            // Where a change on offer takes events away: a red band under the ink.
+            for r in &self.editor.removed {
+                painter.rect_filled(to_screen(*r), 3.0, REMOVED.gamma_multiply(0.35));
+            }
+            let mark = |m: Mark| match m {
+                Mark::Ink => ink,
+                Mark::Added => ADDED,
+                Mark::Changed => CHANGED,
+            };
             let mut mesh = Mesh::default();
             for strip in self
                 .editor
@@ -787,8 +945,8 @@ impl App {
                 .visible(self.seen.0 - 1.0, self.seen.1 + 1.0)
             {
                 let base = mesh.vertices.len() as u32;
-                for v in &strip.tris.vertices {
-                    mesh.colored_vertex(at(v[0], v[1]), ink);
+                for (v, m) in strip.tris.vertices.iter().zip(&strip.marks) {
+                    mesh.colored_vertex(at(v[0], v[1]), mark(*m));
                 }
                 mesh.indices
                     .extend(strip.tris.indices.iter().map(|i| i + base));
@@ -802,6 +960,7 @@ impl App {
                     // little below it.
                     let font = FontId::proportional(t.size * sp);
                     let pos = at(t.x, t.y + t.size * 0.22);
+                    let ink = mark(t.mark);
                     if t.italic {
                         let mut job = egui::text::LayoutJob::default();
                         job.append(
@@ -870,6 +1029,7 @@ impl eframe::App for App {
         self.midi_keys();
         self.download_progress(&ctx);
         self.soundfont_chosen();
+        self.ai_progress();
         if self.sound.choosing() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -1019,6 +1179,53 @@ impl eframe::App for App {
             self.focus = Focus::Score;
         }
         self.tool_ids = ids;
+
+        let mut ai_ids = Vec::new();
+        if self.ai_shown {
+            let selection = self.editor.selected_bars().map(|r| {
+                let s = self.editor.score();
+                let (a, b) = (s.measure_number(r.start), s.measure_number(r.end - 1));
+                if a == b {
+                    format!("bar {a}")
+                } else {
+                    format!("bars {a} to {b}")
+                }
+            });
+            let shown = crate::ai::Shown {
+                offer: self.editor.offer.as_ref(),
+                selection,
+            };
+            let mut used = None;
+            egui::Panel::right("ai")
+                .resizable(true)
+                .default_size(380.0)
+                .show(ui, |ui| {
+                    used = crate::ai::ui(ui, &mut self.ai, &shown, &mut ai_ids);
+                });
+            use crate::ai::Used;
+            match used {
+                None => {}
+                Some(Used::Run) => self.run_ai(&ctx),
+                Some(Used::Action(a)) => actions.push(a),
+                Some(Used::KeepKey(kind, key)) => {
+                    let said = match playford_ai::keys::store(kind.id(), key.trim()) {
+                        Ok(()) => format!("kept the {} key in the system keychain", kind.id()),
+                        Err(e) => format!("could not keep the key: {e}"),
+                    };
+                    self.ai.provided = None;
+                    self.editor.say(said);
+                }
+            }
+            if self.focus == Focus::Ai {
+                if let Some(first) = ai_ids.first() {
+                    ctx.memory_mut(|m| m.request_focus(*first));
+                }
+                self.focus = Focus::Unchanged;
+            }
+        } else if self.focus == Focus::Ai {
+            self.focus = Focus::Score;
+        }
+        self.ai_ids = ai_ids;
 
         egui::CentralPanel::default().show(ui, |ui| self.score(ui));
 
@@ -1487,6 +1694,185 @@ mod tests {
             .unwrap();
         h.run_ok();
         assert_eq!(said(&h), "note entry off");
+    }
+
+    /// A window on `ptf`, its AI runs answered by `make`.
+    fn harness_ai(ptf: &str, make: crate::ai::MakeProvider) -> Harness<'static, App> {
+        let doc = playford_io::ptf::load(ptf).unwrap();
+        let editor = Editor::new(doc, None, "test.ptf".into());
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(1200.0, 800.0))
+            .build_eframe(move |_| {
+                let mut app = App::new(editor).with_provider(make);
+                app.ai.provided = Some(crate::ai::Provided {
+                    kind: playford_ai::Kind::Anthropic,
+                    line: "mock".into(),
+                    keyless: false,
+                });
+                app
+            });
+        h.run_ok();
+        h
+    }
+
+    /// Runs frames until `done`, or fails after a few seconds.
+    fn until(h: &mut Harness<'_, App>, what: &str, done: impl Fn(&App) -> bool) {
+        for _ in 0..500 {
+            h.run_ok();
+            if done(h.state()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("never {what}; said {:?}", h.state().editor.said);
+    }
+
+    const CHORALE: &str = r#"ptf 1
+part p "Piano" clefs treble bass
+global 1-4: | time 4/4 key C major | | | |
+p.1 1-4: | <C4 E4 G4>:2 <C4 E4 A4>:2 | <C4 F4 A4>:2 <B3 F4 G4>:2 | <B3 E4 G4>:2 <C#4 E4 G4>:2 | <A3 D4 F4>:1 |
+p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
+"#;
+
+    #[test]
+    fn an_ai_change_is_shown_marked_said_and_accepted_as_one_undo_step() {
+        let span = |bar: i64, beat: &str, symbol: &str, roman: &str| {
+            serde_json::json!({"bar": bar, "beat": beat, "symbol": symbol, "roman": roman,
+                "key": "C major", "confidence": 90, "rationale": "Because."})
+        };
+        let answer = serde_json::json!({"summary": "C major throughout.", "spans": [
+            span(1, "1", "C", "I"), span(1, "3", "Am", "vi"), span(2, "1", "Dm7", "ii7"),
+            span(2, "3", "G7", "V7"), span(3, "1", "Em", "iii"), span(3, "3", "A7", "V7/ii"),
+            span(4, "1", "Dm", "ii")]})
+        .to_string();
+        let make: crate::ai::MakeProvider = std::sync::Arc::new(move || {
+            Ok(Box::new(playford_ai::mock::Scripted::texts(&[&answer]))
+                as Box<dyn playford_ai::Provider>)
+        });
+        let mut h = harness_ai(CHORALE, make);
+        h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::A);
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "AI panel");
+        assert!(
+            h.get_by_label("Feature").is_focused(),
+            "the panel has the keyboard"
+        );
+        let at = h.state().ai.features.iter().position(|f| f.id == "harmony");
+        h.state_mut().ai.at = at.unwrap();
+        h.run_ok();
+        h.get_by_label("Run").click_accesskit();
+        until(&mut h, "offered the change", |a| a.editor.offer.is_some());
+        let app = h.state();
+        assert!(app.ai.job.is_none());
+        assert!(app.ai.answer.contains("A7"), "{}", app.ai.answer);
+        assert!(
+            app.editor.said.starts_with("Analyze the harmony, on show:"),
+            "{}",
+            app.editor.said
+        );
+        let marked = app
+            .editor
+            .mesh
+            .strips
+            .iter()
+            .flat_map(|s| s.texts.iter())
+            .filter(|t| t.mark == Mark::Added)
+            .count();
+        assert_eq!(marked, 7, "each new chord symbol is marked");
+        assert!(
+            app.editor.score().harmony_spans().is_empty(),
+            "not yet accepted"
+        );
+        h.run_ok();
+        if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
+            let image = h.render().expect("renders");
+            image
+                .save(std::path::Path::new(&dir).join("ai.png"))
+                .unwrap();
+        }
+        h.get_by_label("Accept").click_accesskit();
+        h.run_ok();
+        let app = h.state();
+        assert!(
+            app.editor.said.starts_with("accepted"),
+            "{}",
+            app.editor.said
+        );
+        assert_eq!(app.editor.score().harmony_spans().len(), 7);
+        assert_eq!(app.editor.doc().undo_labels().count(), 1, "one undo step");
+    }
+
+    /// A model that writes until it is told to stop.
+    struct Endless(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl playford_ai::Provider for Endless {
+        fn id(&self) -> &str {
+            "mock"
+        }
+        fn model(&self) -> &str {
+            "endless"
+        }
+        fn complete(
+            &self,
+            _: &playford_ai::Request,
+        ) -> Result<playford_ai::Response, playford_ai::AiError> {
+            unreachable!("runs from the app are watched")
+        }
+        fn complete_watched(
+            &self,
+            _: &playford_ai::Request,
+            watch: &mut playford_ai::OnDelta<'_>,
+        ) -> Result<playford_ai::Response, playford_ai::AiError> {
+            loop {
+                if watch(playford_ai::Delta::Text("la ")).is_break() {
+                    self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return Err(playford_ai::AiError::Cancelled);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
+    fn an_ai_run_shows_what_the_model_writes_and_stops_when_asked() {
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = dropped.clone();
+        let make: crate::ai::MakeProvider = std::sync::Arc::new(move || {
+            Ok(Box::new(Endless(seen.clone())) as Box<dyn playford_ai::Provider>)
+        });
+        let mut h = harness_ai(CHORALE, make);
+        h.state_mut().ai_shown = true;
+        h.run_ok();
+        // Ask is first, and needs its question.
+        h.get_by_label("Run").click_accesskit();
+        h.run_ok();
+        assert_eq!(said(&h), "Question is needed");
+        h.state_mut().ai.forms[0][0].text = "What key is it in?".into();
+        h.get_by_label("Run").click_accesskit();
+        until(&mut h, "streamed", |a| {
+            a.ai.job
+                .as_ref()
+                .is_some_and(|j| j.stream.contains("la la"))
+        });
+        let job = h.state().ai.job.as_ref().unwrap();
+        assert!(
+            job.stream
+                .starts_with("--- call 1 to endless ---\n[answer]\nla ")
+        );
+        assert_eq!(job.status, "call 1 to endless");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Period);
+        until(&mut h, "stopped", |a| a.ai.job.is_none());
+        assert!(
+            dropped.load(std::sync::atomic::Ordering::Relaxed),
+            "the reply was dropped"
+        );
+        assert!(
+            said(&h).starts_with("Ask about the score: stopped; nothing was changed"),
+            "{}",
+            said(&h)
+        );
+        assert!(h.state().editor.offer.is_none());
     }
 
     #[test]

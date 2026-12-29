@@ -6,13 +6,16 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use playford_audio::Span;
-use playford_core::{Document, EventId, Fraction, PartId, StaffId};
+use std::collections::HashMap;
+use std::ops::Range;
+
+use playford_core::{Document, EventId, Fraction, PartId, PreviewId, StaffId};
 use playford_render::{Display, Font, Rect};
 use playford_session::{Failure, Session, look};
 
 use crate::files;
 use crate::keys::Action;
-use crate::mesh::ScoreMesh;
+use crate::mesh::{Mark, ScoreMesh};
 
 /// What the window has to do for an action the editor cannot do alone.
 #[derive(Debug, PartialEq)]
@@ -39,6 +42,10 @@ pub enum Ask {
     Solo,
     /// Give the keyboard to the next pane (`true`) or the one before.
     Pane(bool),
+    /// Show or hide the AI panel.
+    Ai,
+    /// Stop the AI run under way.
+    StopAi,
 }
 
 /// The pages of the help window.
@@ -60,7 +67,14 @@ pub struct Editor {
     pub name: String,
     pub display: Display,
     pub mesh: ScoreMesh,
-    laid_out: Option<u64>,
+    /// The version laid out, and the offer shown, if one was.
+    laid_out: Option<(u64, Option<PreviewId>)>,
+    /// AI changes on offer: shown in place of the score until accepted or
+    /// rejected.
+    pub offer: Option<Offer>,
+    /// Where the change on show takes events away: a band at each, in staff
+    /// spaces (x0, x1, y0, y1).
+    pub removed: Vec<Rect>,
     /// Bar number to its left and right edges.
     bars: BTreeMap<i64, (f32, f32)>,
     /// The other end of the selection, when there is one.
@@ -81,6 +95,16 @@ pub struct Editor {
     pub entry_ok: bool,
 }
 
+/// Changes an AI feature offers, each a preview of the document.
+#[derive(Clone, Debug)]
+pub struct Offer {
+    /// Each change's title (a suggestion's few words, or the feature's name) and
+    /// its preview.
+    pub choices: Vec<(String, PreviewId)>,
+    /// The one on show.
+    pub at: usize,
+}
+
 /// A new score: one treble staff, four bars of 4/4.
 pub const NEW_SCORE: &str = "ptf 1\ntitle \"Untitled\"\npart pno \"Piano\" clefs treble bass\nglobal 1-4: | time 4/4 key C major | | | |\n";
 
@@ -94,6 +118,8 @@ impl Editor {
             display: Display::default(),
             mesh: ScoreMesh::default(),
             laid_out: None,
+            offer: None,
+            removed: Vec::new(),
             bars: BTreeMap::new(),
             anchor: None,
             said: String::new(),
@@ -143,15 +169,50 @@ impl Editor {
         self.work.dirty()
     }
 
-    /// Lays the score out again if it has changed.
+    /// Lays the score out again if it has changed, or the AI change on show has.
+    /// A change on offer is set aside once the score changes under it.
     pub fn refresh(&mut self) {
+        if let Some(o) = &self.offer
+            && !self.work.doc().is_current(o.choices[o.at].1)
+        {
+            self.drop_offer();
+            self.say("the AI's changes were set aside: the score changed".into());
+        }
         let version = self.work.doc().version();
-        if self.laid_out == Some(version) {
+        let shown = self.offer.as_ref().map(|o| o.choices[o.at].1);
+        if self.laid_out == Some((version, shown)) {
             return;
         }
-        let score = self.work.doc().score();
+        let doc = self.work.doc();
+        let preview = shown.and_then(|id| doc.get_preview(id));
+        let score = preview.map_or(doc.score(), |p| &p.score);
         self.display = playford_render::layout(score, &self.font);
-        self.mesh = ScoreMesh::build(&self.display, &self.font);
+        self.removed.clear();
+        match shown.and_then(|id| doc.diff_preview(id)) {
+            Some(diff) => {
+                let marks = marks(&diff);
+                self.mesh = ScoreMesh::marked(&self.display, &self.font, &|o| {
+                    owner_key(o)
+                        .and_then(|k| marks.get(&k).copied())
+                        .unwrap_or_default()
+                });
+                for c in &diff.changes {
+                    if let playford_core::Change::EventRemoved { before, .. } = c
+                        && let Some(i) = score.measure_index(before.measure)
+                        && let Some(x) = self.display.x_at(i, before.offset)
+                        && let Some(top) = self.display.staff_top(before.staff)
+                    {
+                        self.removed.push(Rect {
+                            x0: x - 0.4,
+                            x1: x + 1.6,
+                            y0: top - 1.0,
+                            y1: top + 5.0,
+                        });
+                    }
+                }
+            }
+            None => self.mesh = ScoreMesh::build(&self.display, &self.font),
+        }
         self.bars.clear();
         for item in &self.display.items {
             let Some(loc) = item.owner.event().and_then(|e| score.event_loc(e)) else {
@@ -167,13 +228,166 @@ impl Editor {
             edge.0 = edge.0.min(item.bounds.x0);
             edge.1 = edge.1.max(item.bounds.x1);
         }
-        self.laid_out = Some(version);
+        self.laid_out = Some((version, shown));
         if self
             .anchor
             .is_some_and(|a| self.work.doc().score().event(a).is_none())
         {
             self.anchor = None;
         }
+    }
+
+    /// The bars from the selection's start to its end (measure indexes), when
+    /// there is a selection.
+    pub fn selected_bars(&mut self) -> Option<Range<usize>> {
+        let a = self.anchor?;
+        let c = self.caret()?;
+        let score = self.work.doc().score();
+        let bar = |e| score.measure_index(score.event_loc(e)?.measure);
+        let (a, c) = (bar(a)?, bar(c)?);
+        Some(a.min(c)..a.max(c) + 1)
+    }
+
+    /// Shows what an AI run gave: its words in the output, and any change it
+    /// proposes as previews over the score, the first on show.
+    pub fn offer(&mut self, title: &str, outcome: playford_ai::Outcome) {
+        self.drop_offer();
+        if !outcome.text.trim().is_empty() {
+            self.output
+                .push(playford_session::report::safe_lines(&outcome.text));
+        }
+        let mut changes: Vec<(String, playford_core::Transaction)> = outcome
+            .alternatives
+            .into_iter()
+            .map(|a| (a.title, a.transaction))
+            .collect();
+        if let Some(tx) = outcome.transaction {
+            changes.insert(0, (title.to_string(), tx));
+        }
+        let mut choices = Vec::new();
+        for (name, tx) in changes {
+            match self.work.doc_mut().preview(&tx) {
+                Ok(id) => choices.push((playford_session::report::safe(&name), id)),
+                Err(e) => self.output.push(format!(
+                    "{}: the change does not apply: {}",
+                    playford_session::report::safe(&name),
+                    playford_session::report::command_error(&e)
+                )),
+            }
+        }
+        if choices.is_empty() {
+            let text = if outcome.text.trim().is_empty() {
+                format!("{title}: no change")
+            } else {
+                format!("{title}: {}", outcome.text.trim())
+            };
+            self.say(text);
+            return;
+        }
+        self.offer = Some(Offer { choices, at: 0 });
+        self.refresh();
+        self.say_offer();
+    }
+
+    /// Says the change on show: which of how many, and what it does.
+    fn say_offer(&mut self) {
+        let Some(o) = &self.offer else {
+            self.say("no AI changes on offer".into());
+            return;
+        };
+        let (name, id) = &o.choices[o.at];
+        let doc = self.work.doc();
+        let p = doc.get_preview(*id).expect("offered");
+        let d = doc.diff_preview(*id).expect("offered");
+        // Said briefly; the output keeps every change, to read line by line.
+        let describe = |verbosity| {
+            playford_session::report::safe(&playford_core::describe_diff(
+                doc.score(),
+                &p.score,
+                &d,
+                playford_core::DescribeOptions {
+                    verbosity,
+                    ..Default::default()
+                },
+            ))
+        };
+        let brief = describe(playford_core::Verbosity::Brief);
+        let full = describe(playford_core::Verbosity::Full);
+        let which = if o.choices.len() > 1 {
+            format!("{} of {}, {name}", o.at + 1, o.choices.len())
+        } else {
+            name.clone()
+        };
+        self.output.push(format!("{which}, on show: {full}"));
+        self.say(format!("{which}, on show: {brief}"));
+    }
+
+    /// Shows the next change on offer, or the one before.
+    pub fn next_choice(&mut self, forward: bool) {
+        let Some(o) = &mut self.offer else {
+            self.say("no AI changes on offer".into());
+            return;
+        };
+        let n = o.choices.len();
+        if n == 1 {
+            self.say("only one change on offer".into());
+            return;
+        }
+        o.at = if forward {
+            (o.at + 1) % n
+        } else {
+            (o.at + n - 1) % n
+        };
+        self.refresh();
+        self.say_offer();
+    }
+
+    /// Makes the change on show the score's, as one undo step.
+    pub fn accept(&mut self) {
+        let Some(o) = self.offer.take() else {
+            self.say("no AI changes on offer".into());
+            return;
+        };
+        let before = self.work.doc().score().clone();
+        let said = self
+            .work
+            .doc_mut()
+            .accept_preview(o.choices[o.at].1)
+            .map(|a| {
+                format!(
+                    "accepted: {}\n{}",
+                    playford_session::report::safe(&a.label),
+                    self.work.changes(&before)
+                )
+            })
+            .map_err(|e| Failure(playford_session::report::command_error(&e)));
+        self.drop_offer();
+        self.answer(said);
+        self.refresh();
+    }
+
+    /// Sets the changes on offer aside.
+    pub fn reject(&mut self) {
+        if self.offer.is_none() {
+            self.say("no AI changes on offer".into());
+            return;
+        }
+        self.drop_offer();
+        self.refresh();
+        self.answer(Ok("rejected; the score is as it was".into()));
+    }
+
+    fn drop_offer(&mut self) {
+        if let Some(o) = self.offer.take() {
+            for (_, id) in o.choices {
+                let _ = self.work.doc_mut().reject_preview(id);
+            }
+        }
+    }
+
+    /// The score as it is, without any change on offer.
+    pub fn score(&self) -> &playford_core::Score {
+        self.work.doc().score()
     }
 
     /// The event under the caret.
@@ -347,6 +561,12 @@ impl Editor {
             Action::Solo => return Ask::Solo,
             Action::NextPane => return Ask::Pane(true),
             Action::PrevPane => return Ask::Pane(false),
+            Action::Ai => return Ask::Ai,
+            Action::StopAi => return Ask::StopAi,
+            Action::Accept => self.accept(),
+            Action::Reject => self.reject(),
+            Action::NextChoice => self.next_choice(true),
+            Action::PrevChoice => self.next_choice(false),
             Action::ToggleEntry => self.toggle_entry(),
             Action::Entry(key) => {
                 let said = self.work.enter(key);
@@ -679,9 +899,163 @@ impl Editor {
     }
 }
 
+/// What a shape's mark is looked up by: the event, slur or annotation it draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Event(EventId),
+    Slur(playford_core::SlurId),
+    Annotation(playford_core::AnnotationId),
+}
+
+fn owner_key(o: playford_render::Owner) -> Option<Key> {
+    use playford_render::Owner;
+    match o {
+        Owner::Event(e) | Owner::Note(e, _) | Owner::Tie(e, _) | Owner::Beam(e) => {
+            Some(Key::Event(e))
+        }
+        Owner::Slur(s) => Some(Key::Slur(s)),
+        Owner::Annotation(a) => Some(Key::Annotation(a)),
+        _ => None,
+    }
+}
+
+/// The marks a previewed change gives what it adds and changes.
+fn marks(diff: &playford_core::ScoreDiff) -> HashMap<Key, Mark> {
+    use playford_core::Change as C;
+    let mut out = HashMap::new();
+    for c in &diff.changes {
+        let (k, m) = match c {
+            C::EventAdded { event, .. } => (Key::Event(*event), Mark::Added),
+            C::EventChanged { event, .. } => (Key::Event(*event), Mark::Changed),
+            C::SlurAdded { slur, .. } => (Key::Slur(*slur), Mark::Added),
+            C::SlurChanged { slur, .. } => (Key::Slur(*slur), Mark::Changed),
+            C::HarmonyAdded { annotation, .. } => (Key::Annotation(*annotation), Mark::Added),
+            C::HarmonyChanged { annotation, .. } => (Key::Annotation(*annotation), Mark::Changed),
+            _ => continue,
+        };
+        out.insert(k, m);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tx(commands: serde_json::Value) -> playford_core::Transaction {
+        serde_json::from_value(serde_json::json!({"commands": commands})).unwrap()
+    }
+
+    fn colours(e: &Editor) -> Vec<Mark> {
+        let mut m: Vec<Mark> = e.mesh.strips.iter().flat_map(|s| s.marks.clone()).collect();
+        m.dedup();
+        m.sort_by_key(|m| *m as u8);
+        m.dedup();
+        m
+    }
+
+    #[test]
+    fn ai_changes_are_shown_marked_switched_between_and_accepted_as_one_step() {
+        let mut e = editor();
+        let undo_before = e.doc().undo_labels().count();
+        let first = e.caret().unwrap();
+        let pitch = |p: &str| {
+            tx(serde_json::json!([{"command": "set_pitch", "note": {"event": first}, "pitch": p}]))
+        };
+        let outcome = playford_ai::Outcome {
+            text: "Two ways up.".into(),
+            alternatives: vec![
+                playford_ai::feature::Alternative {
+                    title: "Up a step".into(),
+                    transaction: pitch("D5"),
+                },
+                playford_ai::feature::Alternative {
+                    title: "Up a third".into(),
+                    transaction: pitch("E5"),
+                },
+            ],
+            ..Default::default()
+        };
+        e.offer("Suggest a few bars", outcome);
+        assert!(e.output.iter().any(|l| l == "Two ways up."));
+        assert!(
+            e.said.starts_with("1 of 2, Up a step, on show:"),
+            "{}",
+            e.said
+        );
+        assert!(e.said.contains("1 note in bar 1"), "{}", e.said);
+        let full = e.output.last().unwrap();
+        assert!(full.contains("C 5, quarter becomes D 5"), "{full}");
+        // The score is as it was; what is drawn is the change, marked.
+        assert_eq!(e.score().event_count(), editor().score().event_count());
+        assert!(colours(&e).contains(&Mark::Changed), "{:?}", colours(&e));
+        assert!(e.doc().previews().count() == 2);
+
+        e.act(Action::NextChoice);
+        assert!(e.said.starts_with("2 of 2, Up a third"), "{}", e.said);
+        e.act(Action::NextChoice);
+        assert!(e.said.starts_with("1 of 2"), "{}", e.said);
+        e.act(Action::PrevChoice);
+        assert!(e.said.starts_with("2 of 2"), "{}", e.said);
+
+        e.act(Action::Accept);
+        assert!(e.said.starts_with("accepted"), "{}", e.said);
+        assert!(e.offer.is_none());
+        assert_eq!(e.doc().previews().count(), 0);
+        assert_eq!(e.doc().undo_labels().count(), undo_before + 1);
+        assert_eq!(colours(&e), vec![Mark::Ink]);
+        let s = e.score();
+        let pitch_now = s
+            .event(first)
+            .unwrap()
+            .notes()
+            .next()
+            .unwrap()
+            .pitch
+            .to_string();
+        assert_eq!(pitch_now, "E5");
+
+        // Taking events away shows a band where each was; rejecting leaves the
+        // score alone.
+        let gone = tx(serde_json::json!([{"command": "delete_event", "event": {"event": first}}]));
+        e.offer(
+            "Ask",
+            playford_ai::Outcome {
+                transaction: Some(gone),
+                ..Default::default()
+            },
+        );
+        assert_eq!(e.removed.len(), 1);
+        assert!(e.said.starts_with("Ask, on show:"), "{}", e.said);
+        e.act(Action::Reject);
+        assert!(e.said.starts_with("rejected"), "{}", e.said);
+        assert!(e.removed.is_empty() && e.offer.is_none());
+        assert_eq!(e.doc().undo_labels().count(), undo_before + 1);
+
+        // A change on offer is set aside once the score changes under it.
+        e.offer(
+            "Ask",
+            playford_ai::Outcome {
+                transaction: Some(pitch("F5")),
+                ..Default::default()
+            },
+        );
+        e.command("undo");
+        e.refresh();
+        assert!(e.offer.is_none());
+        assert!(e.said.contains("set aside"), "{}", e.said);
+
+        // Words only: said, nothing offered.
+        e.offer(
+            "Ask about the score",
+            playford_ai::Outcome {
+                text: "It is in C.".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(e.said, "Ask about the score: It is in C.");
+        assert!(e.offer.is_none());
+    }
 
     fn editor() -> Editor {
         let doc = playford_io::ptf::load(

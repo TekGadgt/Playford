@@ -2,6 +2,7 @@
 //!
 //! `playford-app [FILE]` opens a score (PTF, or MusicXML to import), or a new one.
 
+mod ai;
 mod app;
 mod editor;
 mod files;

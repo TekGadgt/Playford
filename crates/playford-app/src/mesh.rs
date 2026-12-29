@@ -9,7 +9,7 @@ use lyon_tessellation::path::Path;
 use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers,
 };
-use playford_render::{Anchor, Cmd, Display, Font, Shape};
+use playford_render::{Anchor, Cmd, Display, Font, Owner, Shape};
 
 /// How wide a strip is, in staff spaces.
 const STRIP: f32 = 48.0;
@@ -51,6 +51,16 @@ pub struct Text {
     pub size: f32,
     pub anchor: Anchor,
     pub italic: bool,
+    pub mark: Mark,
+}
+
+/// How a shape is inked: plainly, or marked as part of a previewed change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mark {
+    #[default]
+    Ink,
+    Added,
+    Changed,
 }
 
 /// A vertical strip of the score.
@@ -60,6 +70,8 @@ pub struct Strip {
     pub x0: f32,
     pub x1: f32,
     pub tris: Tris,
+    /// Each vertex's mark.
+    pub marks: Vec<Mark>,
     pub texts: Vec<Text>,
 }
 
@@ -71,6 +83,11 @@ pub struct ScoreMesh {
 
 impl ScoreMesh {
     pub fn build(display: &Display, font: &Font) -> ScoreMesh {
+        ScoreMesh::marked(display, font, &|_| Mark::Ink)
+    }
+
+    /// Built with each shape marked by `mark`, from what it draws.
+    pub fn marked(display: &Display, font: &Font, mark: &dyn Fn(Owner) -> Mark) -> ScoreMesh {
         let mut glyphs: HashMap<char, Tris> = HashMap::new();
         let count = (display.width / STRIP).ceil().max(1.0) as usize;
         let mut strips: Vec<Strip> = (0..count)
@@ -85,6 +102,7 @@ impl ScoreMesh {
             let s = &mut strips[i];
             s.x0 = s.x0.min(item.bounds.x0);
             s.x1 = s.x1.max(item.bounds.x1);
+            let m = mark(item.owner);
             match &item.shape {
                 Shape::Glyph { ch, x, y, scale } => {
                     let g = glyphs.entry(*ch).or_insert_with(|| glyph(font, *ch));
@@ -151,8 +169,11 @@ impl ScoreMesh {
                     size: *size,
                     anchor: *anchor,
                     italic: *italic,
+                    mark: m,
                 }),
             }
+            let n = s.tris.vertices.len();
+            s.marks.resize(n, m);
         }
         strips.retain(|s| s.x0 <= s.x1);
         ScoreMesh { strips }

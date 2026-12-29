@@ -45,6 +45,17 @@ pub enum Action {
     /// line), or the one before.
     NextPane,
     PrevPane,
+    /// Show or hide the AI panel, and go to it.
+    Ai,
+    /// Stop the AI run under way.
+    StopAi,
+    /// Make the AI change on show the score's, as one undo step.
+    Accept,
+    /// Set the AI changes on offer aside.
+    Reject,
+    /// Show the next of several AI changes on offer, or the one before.
+    NextChoice,
+    PrevChoice,
 }
 
 /// Which modifiers a binding needs. `command` is ⌘ on macOS and Ctrl elsewhere.
@@ -126,6 +137,12 @@ pub const KEYS: &[Binding] = &[
     b(Key::Slash, CMD, Keys),
     b(Key::F6, NONE, NextPane),
     b(Key::F6, SHIFT, PrevPane),
+    b(Key::A, CMD_SHIFT, Ai),
+    b(Key::Period, CMD, StopAi),
+    b(Key::Enter, CMD, Accept),
+    b(Key::Backspace, CMD, Reject),
+    b(Key::CloseBracket, CMD, NextChoice),
+    b(Key::OpenBracket, CMD, PrevChoice),
     b(Key::N, NONE, ToggleEntry),
     b(Key::Space, NONE, Play),
     b(Key::P, NONE, Play),
@@ -199,6 +216,8 @@ pub fn global(action: Action) -> bool {
             | Play
             | Mute
             | Solo
+            | Accept
+            | Reject
     )
 }
 
@@ -233,6 +252,7 @@ pub fn group(action: Action) -> &'static str {
         New | Open | Save | SaveAs | Export | Close => "Files",
         Keys => "Help",
         Play | Mute | Solo => "Playback",
+        Ai | StopAi | Accept | Reject | NextChoice | PrevChoice => "AI",
         ToggleEntry => "Note entry",
         Entry(key) => match key {
             E::Letter(_) | E::Rest => "Note entry: writing notes",
@@ -332,6 +352,12 @@ pub fn name(action: Action) -> String {
         ToggleEntry => "Note Entry".into(),
         NextPane => "Next Pane".into(),
         PrevPane => "Previous Pane".into(),
+        Ai => "AI Panel".into(),
+        StopAi => "Stop the AI".into(),
+        Accept => "Accept".into(),
+        Reject => "Reject".into(),
+        NextChoice => "Next Choice".into(),
+        PrevChoice => "Previous Choice".into(),
         Entry(key) => match key {
             E::Letter(s) => s.letter().to_string(),
             E::Rest => "Rest".into(),
@@ -381,8 +407,14 @@ pub fn what(action: Action) -> String {
         Mute => "mute or unmute the caret's part".into(),
         Solo => "solo the caret's part, or end its solo".into(),
         ToggleEntry => "note entry on or off".into(),
-        NextPane => "the next pane: score, tools, command line".into(),
+        NextPane => "the next pane: score, tools, AI, command line".into(),
         PrevPane => "the pane before".into(),
+        Ai => "show or hide the AI panel, and go to it".into(),
+        StopAi => "stop the AI run under way".into(),
+        Accept => "make the AI's change on show part of the score (one undo step)".into(),
+        Reject => "set the AI's changes on offer aside".into(),
+        NextChoice => "show the next of the AI's changes on offer".into(),
+        PrevChoice => "show the one before".into(),
         Entry(key) => match key {
             E::Letter(s) => format!("write {}", s.letter()),
             E::Rest => "write a rest".into(),
