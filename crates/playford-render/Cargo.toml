@@ -1,6 +1,6 @@
 [package]
 name = "playford-render"
-description = "Engraving for Playford: lays a score out as positioned SMuFL glyphs, lines and curves, each tagged with what it draws, and writes SVG."
+description = "Engraving for Playford: lays a score out as positioned SMuFL glyphs, lines and curves, each tagged with what it draws, and writes SVG and PDF."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

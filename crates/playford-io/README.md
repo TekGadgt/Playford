@@ -25,6 +25,6 @@ assert!(midi.starts_with(b"MThd"));
 
 Errors in PTF text come back as a list, each with its line, column, bar and a hint.
 
-The library API is unstable at 0.1: expect breaking changes between minor versions until 1.0.
+The library API is unstable before 1.0: expect breaking changes between minor versions.
 
 Part of [Playford](https://github.com/TekGadgt/playford). Licensed under MIT or Apache-2.0, at your option.

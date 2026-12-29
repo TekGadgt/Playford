@@ -17,6 +17,6 @@ The mirror has 25 fonts: Latin, Greek and Cyrillic, Arabic, Hebrew, Armenian, Ge
 
 `PLAYFORD_FONT_DOWNLOADS=0` turns downloads off, and `PLAYFORD_FONT_MIRROR` names another mirror (a URL ending in `/`) with the same files.
 
-The library API is unstable: expect breaking changes between minor versions until 1.0.
+The library API is unstable before 1.0: expect breaking changes between minor versions.
 
 Part of [Playford](https://github.com/TekGadgt/playford). Licensed under MIT or Apache-2.0, at your option; the fonts it downloads are under the OFL.

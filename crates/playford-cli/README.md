@@ -48,6 +48,6 @@ Commands that change a score also take `--dry-run` (show the change, save nothin
 - [AI features](https://github.com/TekGadgt/playford#ai-features): `playford ai`, with your own Claude or OpenAI key, or a local model
 - [The PTF format](https://github.com/TekGadgt/playford/blob/main/crates/playford-cli/docs/PTF.md)
 
-Playford is at 0.1 and still changing: commands and the PTF format may change between versions.
+Playford is before 1.0 and still changing: commands and the PTF format may change between versions.
 
 Licensed under MIT or Apache-2.0, at your option.

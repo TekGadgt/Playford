@@ -32,6 +32,6 @@ assert!(picture.starts_with("<svg"));
 
 The crate reads no files. A font comes in as bytes (`Font::new`, `TextFont::new`), or you use the bundled Bravura (`Font::bravura`, from the default `bravura` feature). The PDF's text is set in the bundled Liberation Serif (the default `serif` feature), which has Times's widths, drawn from its outlines so no font file is embedded; without the feature, the PDF names Times. Fonts for text it cannot show come in as bytes too (`TextFont::new`); the `playford-fonts` crate finds them on the computer or downloads them. Bravura is © Steinberg Media Technologies GmbH and licensed under the SIL Open Font License; see `assets/OFL.txt`. Liberation Serif is © Google and Red Hat, under the same license; see `assets/LiberationSerif-OFL.txt`.
 
-The library API is unstable at 0.1: expect breaking changes between minor versions until 1.0.
+The library API is unstable before 1.0: expect breaking changes between minor versions.
 
 Part of [Playford](https://github.com/TekGadgt/playford). Licensed under MIT or Apache-2.0, at your option; the bundled font is under the OFL.

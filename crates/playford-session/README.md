@@ -25,6 +25,6 @@ assert!(said.starts_with("chord C 4, E 4, A 4, half"));
 assert!(work.undo().unwrap().starts_with("undo: Voice the harmony"));
 ```
 
-The library API is unstable at 0.1: expect breaking changes between minor versions until 1.0.
+The library API is unstable before 1.0: expect breaking changes between minor versions.
 
 Part of [Playford](https://github.com/TekGadgt/playford). Licensed under MIT or Apache-2.0, at your option.

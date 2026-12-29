@@ -22,6 +22,6 @@ doc.undo().unwrap();
 assert_eq!(doc.score().measure_count(), 0);
 ```
 
-The library API is unstable at 0.1: expect breaking changes between minor versions until 1.0.
+The library API is unstable before 1.0: expect breaking changes between minor versions.
 
 Part of [Playford](https://github.com/TekGadgt/playford). Licensed under MIT or Apache-2.0, at your option.

@@ -23,4 +23,6 @@ Playback for [Playford](https://playford.app), a scorewriter.
 Without the `synth` and `midi` features the crate needs no system libraries.
 With either, Linux builds need ALSA's development files (`libasound2-dev` on Debian and Ubuntu).
 
-Licensed under MIT OR Apache-2.0.
+The library API is unstable before 1.0: expect breaking changes between minor versions.
+
+Part of [Playford](https://github.com/TekGadgt/playford). Licensed under MIT OR Apache-2.0.

@@ -13,6 +13,6 @@ assert_eq!(readings[0].symbol, "G7");
 
 To analyze a whole score, use `playford_theory::analyze` on a `playford_core::Score`.
 
-The library API is unstable at 0.1: expect breaking changes between minor versions until 1.0.
+The library API is unstable before 1.0: expect breaking changes between minor versions.
 
 Part of [Playford](https://github.com/TekGadgt/playford). Licensed under MIT or Apache-2.0, at your option.

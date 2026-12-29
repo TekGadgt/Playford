@@ -13,6 +13,6 @@ for feature in playford_ai::feature::registry() {
 
 Most people use these features through the [`playford`](https://crates.io/crates/playford) command-line tool (`playford ai`) or its MCP server.
 
-The library API is unstable at 0.1: expect breaking changes between minor versions until 1.0.
+The library API is unstable before 1.0: expect breaking changes between minor versions.
 
 Part of [Playford](https://github.com/TekGadgt/playford). Licensed under MIT or Apache-2.0, at your option.
