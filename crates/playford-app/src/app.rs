@@ -1554,7 +1554,7 @@ mod tests {
         h.get_by_label("D major").click();
         h.run_ok();
         h.run_ok();
-        assert!(said(&h).starts_with("bar 2: key"), "{}", said(&h));
+        assert_eq!(said(&h), "bar 2: key change to D major");
         assert!(
             h.get_by_label("Score: test.ptf").is_focused(),
             "back in the score"

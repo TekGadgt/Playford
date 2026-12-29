@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use playford_core::{
-    Change, Clef, ClefInfo, CommandError, EventInfo, KeySignature, MeasureInfo, MeasureKind, Mode,
+    Change, Clef, ClefInfo, CommandError, EventInfo, KeySignature, MeasureInfo, MeasureKind,
     NoteValue, PartId, Score, ScoreDiff, SlurInfo, TimeSignature,
 };
 use playford_io::ptf::PtfError;
@@ -155,18 +155,25 @@ fn time(t: TimeSignature) -> String {
     format!("{}/{}", t.numerator, t.denominator)
 }
 
+/// "D major", or for a key without a mode "2 sharps", as descriptions say it.
 fn key(k: KeySignature) -> String {
-    let count = match k.fifths {
-        0 => "no sharps or flats".to_string(),
-        1 => "1 sharp".to_string(),
-        -1 => "1 flat".to_string(),
-        n if n > 0 => format!("{n} sharps"),
-        n => format!("{} flats", -n),
-    };
-    match k.mode {
-        Some(Mode::Major) => format!("{count}, major"),
-        Some(Mode::Minor) => format!("{count}, minor"),
-        None => count,
+    playford_core::key_words(k)
+}
+
+/// A bar's own change of `what` (time, key, tempo mark): added, removed or
+/// changed. A bar with none of its own keeps what came before.
+fn own_change<T: PartialEq>(
+    what: &str,
+    before: &Option<T>,
+    after: &Option<T>,
+    words: impl Fn(&T) -> String,
+) -> Option<String> {
+    match (before, after) {
+        (b, a) if b == a => None,
+        (None, Some(a)) => Some(format!("{what} change to {}", words(a))),
+        (Some(b), None) => Some(format!("{what} change to {} removed", words(b))),
+        (Some(b), Some(a)) => Some(format!("{what} {} becomes {}", words(b), words(a))),
+        (None, None) => None,
     }
 }
 
@@ -181,30 +188,14 @@ fn kind(k: MeasureKind) -> String {
 
 fn measure_changes(b: &MeasureInfo, a: &MeasureInfo) -> Vec<String> {
     let mut out = Vec::new();
-    if b.time != a.time {
-        out.push(format!(
-            "time {} becomes {}",
-            b.time.map_or("unchanged".into(), time),
-            a.time.map_or("none".into(), time)
-        ));
-    }
-    if b.key != a.key {
-        out.push(format!(
-            "key {} becomes {}",
-            b.key.map_or("unchanged".into(), key),
-            a.key.map_or("none".into(), key)
-        ));
-    }
-    if b.tempo != a.tempo {
-        let words = |t: &Option<playford_core::Tempo>| {
-            t.as_ref().map_or("none".into(), playford_core::tempo_words)
-        };
-        out.push(format!(
-            "tempo {} becomes {}",
-            words(&b.tempo),
-            words(&a.tempo)
-        ));
-    }
+    out.extend(own_change("time", &b.time, &a.time, |t| time(*t)));
+    out.extend(own_change("key", &b.key, &a.key, |k| key(*k)));
+    out.extend(own_change(
+        "tempo",
+        &b.tempo,
+        &a.tempo,
+        playford_core::tempo_words,
+    ));
     if b.kind != a.kind {
         out.push(format!("{} becomes {}", kind(b.kind), kind(a.kind)));
     }
@@ -419,4 +410,29 @@ pub fn losses(losses: &[playford_io::musicxml::Loss], all: bool) -> String {
         out += &line;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bar_s_own_changes_are_said_as_added_removed_or_changed() {
+        let k = |f, m| Some(KeySignature::new(f, Some(m)));
+        let words = |k: &KeySignature| key(*k);
+        use playford_core::Mode::{Major, Minor};
+        assert_eq!(
+            own_change("key", &None, &k(2, Major), words).as_deref(),
+            Some("key change to D major")
+        );
+        assert_eq!(
+            own_change("key", &k(-3, Minor), &None, words).as_deref(),
+            Some("key change to C minor removed")
+        );
+        assert_eq!(
+            own_change("key", &k(-1, Major), &k(2, Major), words).as_deref(),
+            Some("key F major becomes D major")
+        );
+        assert_eq!(own_change("key", &k(0, Major), &k(0, Major), words), None);
+    }
 }

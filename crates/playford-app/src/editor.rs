@@ -830,7 +830,7 @@ mod tests {
         assert!(p.tempo.is_none());
         let start = p.key;
         e.change(Change::Key(KeySignature::new(2, Some(Mode::Major))));
-        assert!(e.said.contains("2 sharps"), "{}", e.said);
+        assert_eq!(e.said, "bar 2: key change to D major");
         e.change(Change::Clef(Clef::Alto));
         e.change(Change::Tempo(Some(playford_core::Tempo {
             beat: playford_core::NoteValue::new(playford_core::BaseValue::Quarter, 0),
