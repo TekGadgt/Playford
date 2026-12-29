@@ -1151,7 +1151,18 @@ impl eframe::App for App {
         actions.extend(self.keys(ui, score_focused));
 
         let bottom = self.view.bottom;
-        egui::Panel::bottom("said").show(ui, |ui| {
+        // Shown, the panel is resized by its top edge, its output filling what it
+        // is given; hidden, it is one line, sized to fit (a panel of its own, so
+        // the size chosen is kept for when it comes back).
+        let panel = if bottom {
+            egui::Panel::bottom("said")
+                .resizable(true)
+                .default_size(190.0)
+                .min_size(110.0)
+        } else {
+            egui::Panel::bottom("said line").resizable(false)
+        };
+        panel.show(ui, |ui| {
             // Hidden, the panel keeps only its last line: what is said, which is
             // where the screen reader hears it.
             if bottom {
@@ -1190,8 +1201,12 @@ impl eframe::App for App {
                     let tail = self.editor.output.len().saturating_sub(40);
                     self.editor.output[tail..].join("\n")
                 };
+                // Room is left below for the status lines.
+                let line = ui.text_style_height(&egui::TextStyle::Body);
+                let reserve = 2.0 * line + 3.0 * ui.spacing().item_spacing.y + 6.0;
                 egui::ScrollArea::vertical()
-                    .max_height(120.0)
+                    .max_height((ui.available_height() - reserve).max(2.0 * line))
+                    .auto_shrink(false)
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
                         ui.add(
