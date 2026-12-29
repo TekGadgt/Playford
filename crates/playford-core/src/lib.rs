@@ -97,8 +97,8 @@ pub use pitch::{ParsePitchError, SpelledPitch, Step};
 pub use sound::{Sounding, Timeline};
 pub use validate::{Violation, validate};
 pub use values::{
-    BaseValue, Clef, KeySignature, MAX_DOTS, MAX_PER_MINUTE, MeasureKind, Mode, NoteValue, Tempo,
-    TimeSignature, Transposition, interval_words,
+    BaseValue, Clef, KeySignature, MAX_DOTS, MAX_PER_MINUTE, MeasureKind, Mode, NoteValue, Paper,
+    Tempo, TimeSignature, Transposition, interval_words,
 };
 
 /// The README's examples, compiled and run as doctests.

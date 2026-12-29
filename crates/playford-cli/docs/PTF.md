@@ -59,13 +59,14 @@ pno.2 0-3: | r:4 | G3:2. | R | R |
     - **In chunks**, a harmony line replaces every span in its bars (`replace_harmony`): spans that cross the edges are cut back to the outside, except that a span written with its ID from the chunk's first bar (or to its last) keeps its part outside. A chunk without harmony lines leaves harmony alone.
 
 16. **Check groups.** `groups pno | vln vla vc` says which parts the voice-leading checks compare together (DESIGN §6): parts' aliases, with `|` between groups, each part in at most one group. A part in no group follows the default: a score of up to eight parts is one texture, a larger one is checked by instrument family. A document has at most one `groups` line. Playford writes it after the part lines, and only when it writes every part; a chunk with a `groups` line replaces the score's groups (`set_check_groups`), and one without leaves them alone. MusicXML has no place for it, so it is not exported.
+17. **Paper.** `paper a4` says the score is engraved on A4 pages; `paper letter` (US Letter) is the default and goes unsaid when Playford writes a file. It is part of the score, saved and undone with it, and travels in MusicXML as the page layout. `paper` is a reserved word, so it cannot be a part's alias.
 
 ## Grammar
 
 ```
 document   = header* line*
 header     = "ptf" INT
-           | "title" STRING | "composer" STRING | "next-id" INT
+           | "title" STRING | "composer" STRING | "paper" ("letter" | "a4") | "next-id" INT
            | "part" ALIAS STRING part-opt* id?
            | "groups" ALIAS+ ("|" ALIAS+)*
 part-opt   = "instrument" STRING | "clefs" (CLEF id?)+ | "transpose" SIGNED "/" SIGNED
@@ -103,7 +104,7 @@ Key names map to signatures: `key D major` is 2 sharps, `key c minor` is 3 flats
 ## How documents are used
 
 - **Whole scores:** parse into a new `Score`, or write one out (with or without IDs).
-- **Chunks:** a model receives some parts and bars (written with edit IDs, plus computed facts) and returns PTF for some parts and bars. `ptf::chunk` checks the chunk against the score and turns it into one transaction: first the commands for its structural changes (below), then a `replace_bars` command per music line (plus `set_metadata` if the title or composer changed). It runs like any other edit, usually as a preview, so it is validated, undoable and diffable.
+- **Chunks:** a model receives some parts and bars (written with edit IDs, plus computed facts) and returns PTF for some parts and bars. `ptf::chunk` checks the chunk against the score and turns it into one transaction: first the commands for its structural changes (below), then a `replace_bars` command per music line (plus `set_metadata` if the title, composer or paper changed). It runs like any other edit, usually as a preview, so it is validated, undoable and diffable.
     - Each music line replaces those bars of that staff and voice. Events and tuplets that keep their `@` IDs are edited in place, and a kept event's notes keep their IDs by pitch; events without IDs are new; events in the replaced bars whose IDs are missing are removed. An event with the ID of one elsewhere in the score (another staff, voice or bar) is moved here and leaves a rest where it was; tuplet members cannot move. When lines take events from each other, the line an event is taken from is replaced after the line that takes it.
     - **Structural changes** become ordinary commands that run before the music, in the same transaction:
         - **Inserted bars.** The word `new` in a global cell marks a bar the chunk inserts before the bar that had that number (`global 5-6: | new | |` inserts a bar 5, and the old bar 5 becomes bar 6). Bar numbers in a chunk are always as the chunk reads, after its insertions. A new bar has no ID yet; every other bar with an ID must have the one the score gives it (a mismatch usually means the chunk is out of date). Bars cannot be inserted before a pickup. Runs of new bars become `insert_measures`.

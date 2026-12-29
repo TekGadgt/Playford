@@ -1,5 +1,6 @@
 ---
 source: crates/playford-core/tests/schema.rs
+assertion_line: 23
 expression: "sorted(serde_json::to_value(command_schema()).unwrap())"
 ---
 {
@@ -588,6 +589,21 @@ expression: "sorted(serde_json::to_value(command_schema()).unwrap())"
       ],
       "type": "object"
     },
+    "Paper": {
+      "description": "The paper a score is laid out on.",
+      "oneOf": [
+        {
+          "const": "letter",
+          "description": "US Letter, 8.5 by 11 inches: the default.",
+          "type": "string"
+        },
+        {
+          "const": "a4",
+          "description": "ISO A4, 210 by 297 mm.",
+          "type": "string"
+        }
+      ]
+    },
     "PartId": {
       "description": "A part (one instrument or player).",
       "format": "uint64",
@@ -1016,7 +1032,7 @@ expression: "sorted(serde_json::to_value(command_schema()).unwrap())"
   "description": "Every change to a score.",
   "oneOf": [
     {
-      "description": "Set the title and/or composer. Fields left out are unchanged; an empty string clears.",
+      "description": "Set the title, composer and/or paper. Fields left out are unchanged; an empty\ntitle or composer clears it.",
       "properties": {
         "command": {
           "const": "set_metadata",
@@ -1027,6 +1043,17 @@ expression: "sorted(serde_json::to_value(command_schema()).unwrap())"
             "string",
             "null"
           ]
+        },
+        "paper": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Paper"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The paper the score is laid out on: `letter` (the default) or `a4`."
         },
         "title": {
           "type": [

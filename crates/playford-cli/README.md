@@ -31,8 +31,8 @@ playford analyze prog.ptf                 # the key, the chord labels, the voice
 playford describe prog.ptf --full         # every note in sentences, a bar to a line
 playford export prog.ptf -o prog.musicxml # open in MuseScore, Dorico and so on, to see and hear it
 playford export prog.ptf -o prog.mid      # MIDI
-playford export prog.ptf -o prog.pdf      # engraved, on Letter pages, to print (--paper a4 for A4)
-playford export prog.ptf -o prog.svg      # the same as a picture (--paper strip for one long line)
+playford export prog.ptf -o prog.pdf      # engraved, on the score's paper (Letter unless it says `paper a4`), to print
+playford export prog.ptf -o prog.svg      # the same as a picture (--paper letter, a4 or strip overrides the score's)
 playford export prog.ptf --part Flute -o flute.pdf  # one part, as its player reads it
 playford shell prog.ptf                   # edit it interactively, with undo; type `help`
 playford --help                           # every command

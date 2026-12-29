@@ -11,8 +11,8 @@ use super::lex::{Tok, Token, lex_line_in};
 use super::{MAX_DOCUMENT_BYTES, MAX_ERRORS, MAX_ID, PtfError};
 
 /// Words that cannot be part aliases, because they start other kinds of line.
-pub(crate) const RESERVED: [&str; 8] = [
-    "ptf", "title", "composer", "next-id", "part", "global", "harmony", "groups",
+pub(crate) const RESERVED: [&str; 9] = [
+    "ptf", "title", "composer", "paper", "next-id", "part", "global", "harmony", "groups",
 ];
 
 /// Parses a PTF document. Every line is checked; all syntax errors are returned (up to a
@@ -242,6 +242,23 @@ impl Parser<'_> {
                     ));
                 }
                 *slot = Some(s);
+                Ok(())
+            }
+            "paper" => {
+                self.i += 1;
+                let (w, s) = self.word("letter or a4")?;
+                let paper = playford_core::Paper::parse(&w).ok_or_else(|| {
+                    PtfError::at(
+                        s.line,
+                        s.col,
+                        format!("{w:?} is not a paper; use letter or a4"),
+                    )
+                })?;
+                self.end()?;
+                if ast.paper.is_some() {
+                    return Err(PtfError::at(span.line, span.col, "paper is given twice"));
+                }
+                ast.paper = Some(paper);
                 Ok(())
             }
             "next-id" => {

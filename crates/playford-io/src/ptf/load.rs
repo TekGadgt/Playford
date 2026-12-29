@@ -144,6 +144,7 @@ pub fn load_ast(ast: &Ast) -> Result<Document, Vec<PtfError>> {
     builder.set_metadata(Metadata {
         title: ast.title.clone(),
         composer: ast.composer.clone(),
+        paper: ast.paper.unwrap_or_default(),
     });
 
     // Parts.

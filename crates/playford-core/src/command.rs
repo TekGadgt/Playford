@@ -276,12 +276,16 @@ pub enum TimeScope {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
-    /// Set the title and/or composer. Fields left out are unchanged; an empty string clears.
+    /// Set the title, composer and/or paper. Fields left out are unchanged; an empty
+    /// title or composer clears it.
     SetMetadata {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         composer: Option<String>,
+        /// The paper the score is laid out on: `letter` (the default) or `a4`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paper: Option<Paper>,
     },
     /// Say which parts the voice-leading checks compare as one group: each group a
     /// list of parts, no part in two. Parts in no group follow the default: a score

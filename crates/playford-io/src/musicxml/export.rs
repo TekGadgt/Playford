@@ -256,6 +256,22 @@ impl Writer<'_> {
         self.leaf("software", "Playford");
         self.close("encoding");
         self.close("identification");
+        // The page: a 7 mm staff is 40 tenths, so a millimetre is 40/7 of them.
+        let (w, h) = match meta.paper {
+            playford_core::Paper::Letter => (215.9, 279.4),
+            playford_core::Paper::A4 => (210.0, 297.0),
+        };
+        let tenths = |mm: f64| format!("{:.2}", mm * 40.0 / 7.0);
+        self.open("defaults");
+        self.open("scaling");
+        self.leaf("millimeters", "7");
+        self.leaf("tenths", "40");
+        self.close("scaling");
+        self.open("page-layout");
+        self.leaf("page-height", tenths(h));
+        self.leaf("page-width", tenths(w));
+        self.close("page-layout");
+        self.close("defaults");
 
         let parts: Vec<Part> = self.score.parts().cloned().collect();
         self.open("part-list");

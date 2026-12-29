@@ -30,7 +30,11 @@ pub(crate) fn execute(
     cmd: &Command,
 ) -> Result<CommandOutput, CommandError> {
     let created = match cmd {
-        Command::SetMetadata { title, composer } => {
+        Command::SetMetadata {
+            title,
+            composer,
+            paper,
+        } => {
             for (what, v) in [("title", title), ("composer", composer)] {
                 if let Some(problem) = v.as_deref().and_then(|v| text_problem(what, v)) {
                     return Err(CommandError::invalid(problem));
@@ -42,6 +46,9 @@ pub(crate) fn execute(
             }
             if let Some(c) = composer {
                 score.metadata.composer = clean(c);
+            }
+            if let Some(p) = paper {
+                score.metadata.paper = *p;
             }
             Vec::new()
         }

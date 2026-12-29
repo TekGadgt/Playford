@@ -102,6 +102,14 @@ impl PageSize {
     pub fn a4() -> PageSize {
         PageSize::mm(210.0, 297.0)
     }
+
+    /// The page for a score's paper.
+    pub fn of(paper: playford_core::Paper) -> PageSize {
+        match paper {
+            playford_core::Paper::Letter => PageSize::letter(),
+            playford_core::Paper::A4 => PageSize::a4(),
+        }
+    }
 }
 
 /// Between one system's lowest ink and the next one's highest.

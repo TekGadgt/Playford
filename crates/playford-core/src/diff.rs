@@ -525,6 +525,13 @@ pub fn diff(before: &Score, after: &Score) -> ScoreDiff {
             });
         }
     }
+    if before.metadata.paper != after.metadata.paper {
+        changes.push(Change::Metadata {
+            field: "paper".into(),
+            before: Some(before.metadata.paper.as_str().into()),
+            after: Some(after.metadata.paper.as_str().into()),
+        });
+    }
 
     // The groups for the checks, by part name.
     let groups = |s: &Score| {

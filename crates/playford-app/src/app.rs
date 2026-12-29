@@ -85,7 +85,6 @@ impl App {
         let (keys_tx, keys_rx) = std::sync::mpsc::channel();
         let view = crate::files::view();
         editor.set_pages(view.pages);
-        editor.set_paper(view.paper.size());
         App {
             editor,
             zoom: ZOOM,
@@ -210,14 +209,6 @@ impl App {
         crate::files::remember_view(&self.view);
     }
 
-    /// Chooses the paper for pages and PDFs, remembered between runs.
-    fn set_paper(&mut self, paper: crate::files::Paper) {
-        self.view.paper = paper;
-        self.editor.set_paper(paper.size());
-        crate::files::remember_view(&self.view);
-        self.editor.say(format!("{} paper", paper.name()));
-    }
-
     /// Shows or hides a panel, or (Score Only) all of them, and says what changed.
     /// A panel that goes takes the keyboard back to the score.
     fn toggle_panel(&mut self, action: Action, ctx: &egui::Context) {
@@ -247,18 +238,15 @@ impl App {
                     ai: false,
                     bottom: false,
                     pages: self.view.pages,
-                    paper: self.view.paper,
                 };
                 self.view = match self.hidden.take() {
                     // The panels come back; how the score is shown stays.
                     Some(v) => View {
                         pages: self.view.pages,
-                        paper: self.view.paper,
                         ..v
                     },
                     None if self.view == none => View {
                         pages: self.view.pages,
-                        paper: self.view.paper,
                         ..View::default()
                     },
                     None => {
@@ -825,11 +813,12 @@ impl App {
                         }
                     }
                 });
-                // The paper for pages and PDFs.
+                // The score's paper, for pages and PDFs: a change to the score.
                 ui.menu_button("Paper", |ui| {
-                    for paper in crate::files::Paper::ALL {
-                        if ui.radio(self.view.paper == paper, paper.name()).clicked() {
-                            self.set_paper(paper);
+                    let now = self.editor.doc().score().metadata().paper;
+                    for paper in playford_core::Paper::ALL {
+                        if ui.radio(now == paper, paper.name()).clicked() {
+                            self.editor.set_paper(paper);
                             ui.close();
                         }
                     }
@@ -2225,11 +2214,23 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
         h.run_ok();
         h.run_ok();
         assert_eq!(said(&h), "A4 paper");
-        assert_eq!(h.state().view.paper, crate::files::Paper::A4);
+        let paper = |h: &Harness<'_, App>| h.state().editor.doc().score().metadata().paper;
+        assert_eq!(paper(&h), playford_core::Paper::A4);
         let a4 = page(&h);
         let size = playford_render::PageSize::a4();
         assert!((a4.x1 - a4.x0 - size.width).abs() < 0.01);
         assert!((a4.y1 - a4.y0 - size.height).abs() < 0.01);
+        // It is a change to the score: saved with it, and undone like any other.
+        assert!(
+            playford_io::ptf::save(h.state().editor.doc())
+                .lines()
+                .any(|l| l == "paper a4")
+        );
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(paper(&h), playford_core::Paper::Letter);
+        assert!((page(&h).x1 - page(&h).x0 - letter.width()).abs() < 0.01);
         // The caret is where it was, and moves on, in either view.
         h.key_press(Key::ArrowRight);
         h.run_ok();

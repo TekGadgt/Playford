@@ -184,8 +184,13 @@ impl Checker<'_> {
             .composer
             .clone()
             .filter(|c| meta.composer.as_ref() != Some(c));
-        if title.is_some() || composer.is_some() {
-            commands.push(Command::SetMetadata { title, composer });
+        let paper = ast.paper.filter(|p| *p != meta.paper);
+        if title.is_some() || composer.is_some() || paper.is_some() {
+            commands.push(Command::SetMetadata {
+                title,
+                composer,
+                paper,
+            });
             lines.push(1);
         }
 

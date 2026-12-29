@@ -9,6 +9,16 @@
       <software>Playford</software>
     </encoding>
   </identification>
+  <defaults>
+    <scaling>
+      <millimeters>7</millimeters>
+      <tenths>40</tenths>
+    </scaling>
+    <page-layout>
+      <page-height>1596.57</page-height>
+      <page-width>1233.71</page-width>
+    </page-layout>
+  </defaults>
   <part-list>
     <score-part id="P1">
       <part-name>Piano</part-name>

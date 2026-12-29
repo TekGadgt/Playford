@@ -81,6 +81,8 @@ pub const MAX_VOICES: u8 = 4;
 pub struct Metadata {
     pub title: Option<String>,
     pub composer: Option<String>,
+    /// The paper the score is laid out on.
+    pub paper: Paper,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

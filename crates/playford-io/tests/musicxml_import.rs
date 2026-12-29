@@ -866,3 +866,43 @@ fn an_unknown_instrument_name_is_read_by_its_sound() {
         ]
     );
 }
+
+#[test]
+fn the_paper_comes_and_goes_as_the_page_layout() {
+    let text =
+        "ptf 1\npaper a4\npart p \"P\" clefs treble\nglobal 1: | time 4/4 |\np 1: | C5:1 |\n";
+    let doc = ptf::load(text).unwrap();
+    let xml = musicxml::export(doc.score()).unwrap();
+    assert!(xml.contains("<page-height>1697.14</page-height>"), "{xml}");
+    assert_eq!(import(&xml).document.score().metadata().paper, Paper::A4);
+    // Letter for a Letter page, and for a file that gives none.
+    let letter = xml
+        .replace("1697.14", "1596.57")
+        .replace("1200.00", "1233.71");
+    assert_eq!(
+        import(&letter).document.score().metadata().paper,
+        Paper::Letter
+    );
+    let start = xml.find("<defaults>").unwrap();
+    let end = xml.find("</defaults>").unwrap() + "</defaults>".len();
+    let none = format!("{}{}", &xml[..start], &xml[end..]);
+    assert_eq!(
+        import(&none).document.score().metadata().paper,
+        Paper::Letter
+    );
+    // A4 by its size, however the file scales its tenths, and either way round.
+    let scaled = xml
+        .replace(
+            "<millimeters>7</millimeters>",
+            "<millimeters>3.5</millimeters>",
+        )
+        .replace(
+            "<page-height>1697.14</page-height>",
+            "<page-height>2400</page-height>",
+        )
+        .replace(
+            "<page-width>1200.00</page-width>",
+            "<page-width>3394.29</page-width>",
+        );
+    assert_eq!(import(&scaled).document.score().metadata().paper, Paper::A4);
+}

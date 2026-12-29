@@ -637,3 +637,39 @@ fn check_group_mistakes_are_reported() {
         );
     }
 }
+
+#[test]
+fn the_paper_is_part_of_the_score() {
+    let body = "part p \"P\" clefs treble\nglobal 1: | time 4/4 |\np 1: | C5:1 |\n";
+    // Letter unless it says otherwise, and Letter goes unsaid.
+    let letter = load(&format!("ptf 1\n{body}"));
+    assert_eq!(letter.score().metadata().paper, Paper::Letter);
+    assert!(!plain(letter.score()).contains("paper"));
+    let a4 = load(&format!("ptf 1\ntitle \"T\"\npaper a4\n{body}"));
+    assert_eq!(a4.score().metadata().paper, Paper::A4);
+    let text = plain(a4.score());
+    assert!(text.contains("title \"T\"\npaper a4\n"), "{text}");
+    assert_eq!(load(&text).score().metadata().paper, Paper::A4);
+    // A chunk can change it, and says nothing about it when it is the same.
+    let ch = ptf::chunk(letter.score(), "paper A4\n").unwrap();
+    assert_eq!(
+        ch.transaction.commands,
+        vec![Command::SetMetadata {
+            title: None,
+            composer: None,
+            paper: Some(Paper::A4),
+        }]
+    );
+    assert!(
+        ptf::chunk(a4.score(), "paper a4\n")
+            .unwrap()
+            .transaction
+            .commands
+            .is_empty()
+    );
+    // Anything else is an error, as is saying it twice.
+    let e = errors(&format!("ptf 1\npaper legal\n{body}"));
+    assert!(e[0].message.contains("not a paper"), "{}", e[0].message);
+    let e = errors(&format!("ptf 1\npaper a4\npaper letter\n{body}"));
+    assert!(e[0].message.contains("twice"), "{}", e[0].message);
+}

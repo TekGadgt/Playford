@@ -1,5 +1,6 @@
 ---
 source: crates/playford-io/tests/musicxml.rs
+assertion_line: 30
 expression: "musicxml::export(doc.score()).unwrap()"
 ---
 <?xml version="1.0" encoding="UTF-8"?>
@@ -14,6 +15,16 @@ expression: "musicxml::export(doc.score()).unwrap()"
       <software>Playford</software>
     </encoding>
   </identification>
+  <defaults>
+    <scaling>
+      <millimeters>7</millimeters>
+      <tenths>40</tenths>
+    </scaling>
+    <page-layout>
+      <page-height>1596.57</page-height>
+      <page-width>1233.71</page-width>
+    </page-layout>
+  </defaults>
   <part-list>
     <score-part id="P1">
       <part-name>Violin</part-name>

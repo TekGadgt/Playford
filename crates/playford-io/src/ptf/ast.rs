@@ -20,6 +20,8 @@ pub type Group = Vec<(String, Span)>;
 pub struct Ast {
     pub title: Option<String>,
     pub composer: Option<String>,
+    /// The `paper` line, if there is one.
+    pub paper: Option<playford_core::Paper>,
     pub next_id: Option<u64>,
     pub parts: Vec<PartDecl>,
     pub globals: Vec<GlobalLine>,

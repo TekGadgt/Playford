@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use imbl::Vector;
+use playford_core::Paper;
 use playford_core::{
     Annotation, AnnotationKind, BaseValue, Clef, DEFAULT_KEY, DEFAULT_TIME, Event, EventId,
     EventKind, EventLoc, Fraction, Harmony, HarmonySpan, IdAllocator, KeySignature, MAX_EVENTS,
@@ -299,6 +300,37 @@ enum Item<'a> {
     Ev(&'a RawEvent),
 }
 
+/// The paper of the file's page layout: A4 when its pages are A4 (either way
+/// round), Letter otherwise.
+fn paper(root: Node) -> Paper {
+    let num = |n: Node, name: &str| text(n, name).and_then(|t| t.parse::<f64>().ok());
+    let Some(defaults) = child(root, "defaults") else {
+        return Paper::Letter;
+    };
+    // Millimetres to the tenth: as the file scales them, or the usual 7 mm staff.
+    let mm_per_tenth = child(defaults, "scaling")
+        .and_then(|s| Some(num(s, "millimeters")? / num(s, "tenths")?))
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .unwrap_or(7.0 / 40.0);
+    let size = child(defaults, "page-layout").and_then(|p| {
+        Some((
+            num(p, "page-width")? * mm_per_tenth,
+            num(p, "page-height")? * mm_per_tenth,
+        ))
+    });
+    match size {
+        Some((w, h)) => {
+            let (short, long) = (w.min(h), w.max(h));
+            if (short - 210.0).abs() < 3.0 && (long - 297.0).abs() < 3.0 {
+                Paper::A4
+            } else {
+                Paper::Letter
+            }
+        }
+        None => Paper::Letter,
+    }
+}
+
 fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     n.children().find(|c| c.has_tag_name(name))
 }
@@ -375,6 +407,7 @@ impl Reader {
             .map(clean)
             .filter(|t| !t.is_empty())
             .map(|t| self.shorten(t, "composer", root));
+        meta.paper = paper(root);
 
         // The part list: names and instruments by part ID.
         let mut listed: HashMap<&str, (Option<String>, Option<String>)> = HashMap::new();

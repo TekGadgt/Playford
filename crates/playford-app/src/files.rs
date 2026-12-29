@@ -97,7 +97,7 @@ pub fn save(doc: &Document, path: &Path) -> Result<(), Failure> {
 
 /// Writes the score as MusicXML, MIDI, SVG or PDF, by the path's extension. SVG
 /// follows the view (the full score or a part, on pages or as one long line); PDF
-/// is always on pages, on `paper` when the view has none.
+/// is always on pages, on `paper` (the score's) when the view has none.
 pub fn export(
     doc: &Document,
     path: &Path,
@@ -205,37 +205,6 @@ pub struct View {
     pub bottom: bool,
     /// The score on pages, rather than as one long line.
     pub pages: bool,
-    /// The paper for pages and PDFs.
-    pub paper: Paper,
-}
-
-/// The paper sizes the app offers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Paper {
-    /// US Letter, the default.
-    #[default]
-    Letter,
-    /// ISO A4.
-    A4,
-}
-
-impl Paper {
-    pub const ALL: [Paper; 2] = [Paper::Letter, Paper::A4];
-
-    pub fn size(self) -> playford_render::PageSize {
-        match self {
-            Paper::Letter => playford_render::PageSize::letter(),
-            Paper::A4 => playford_render::PageSize::a4(),
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Paper::Letter => "Letter",
-            Paper::A4 => "A4",
-        }
-    }
 }
 
 impl Default for View {
@@ -245,7 +214,6 @@ impl Default for View {
             ai: false,
             bottom: true,
             pages: false,
-            paper: Paper::Letter,
         }
     }
 }

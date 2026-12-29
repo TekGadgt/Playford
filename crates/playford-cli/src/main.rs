@@ -220,9 +220,10 @@ enum Cmd {
         #[arg(long, value_enum)]
         format: Option<files::Format>,
         /// For SVG and PDF: the paper to lay the music out on, or `strip` for one long
-        /// line.
-        #[arg(long, value_enum, default_value_t = files::Paper::Letter)]
-        paper: files::Paper,
+        /// line. The default is the score's own paper (`paper` in PTF; Letter when
+        /// it says none).
+        #[arg(long, value_enum)]
+        paper: Option<files::Paper>,
         /// For SVG and PDF: one part on its own, by name, as its player reads it
         /// (bars of rest in a row joined into one). The default is the full score.
         #[arg(long)]

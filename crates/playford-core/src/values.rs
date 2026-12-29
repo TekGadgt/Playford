@@ -277,6 +277,44 @@ impl KeySignature {
     }
 }
 
+/// The paper a score is laid out on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Paper {
+    /// US Letter, 8.5 by 11 inches: the default.
+    #[default]
+    Letter,
+    /// ISO A4, 210 by 297 mm.
+    A4,
+}
+
+impl Paper {
+    pub const ALL: [Paper; 2] = [Paper::Letter, Paper::A4];
+
+    /// As PTF and the JSON commands write it: `letter` or `a4`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Paper::Letter => "letter",
+            Paper::A4 => "a4",
+        }
+    }
+
+    /// As it is said and shown: `Letter` or `A4`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Paper::Letter => "Letter",
+            Paper::A4 => "A4",
+        }
+    }
+
+    /// The paper written `s` (`letter` or `a4`, any case).
+    pub fn parse(s: &str) -> Option<Paper> {
+        Paper::ALL
+            .into_iter()
+            .find(|p| p.as_str().eq_ignore_ascii_case(s))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Clef {

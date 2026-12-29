@@ -83,8 +83,6 @@ pub struct Editor {
     bars: BTreeMap<i64, Rect>,
     /// Whether the score is laid out on pages, rather than as one long line.
     pages: bool,
-    /// The paper the pages are, and PDFs are written on.
-    paper: playford_render::PageSize,
     /// The part shown on its own, or none for the full score.
     pub part: Option<PartId>,
     /// The other end of the selection, when there is one.
@@ -132,7 +130,6 @@ impl Editor {
             removed: Vec::new(),
             bars: BTreeMap::new(),
             pages: false,
-            paper: playford_render::PageSize::letter(),
             part: None,
             anchor: None,
             said: String::new(),
@@ -203,7 +200,14 @@ impl Editor {
         if self.part.is_some_and(|p| score.part(p).is_none()) {
             self.part = None;
         }
-        self.display = playford_render::layout_view(score, &self.font, &self.view());
+        // On the paper of the score shown, which a preview may change.
+        let view = playford_render::View {
+            page: self
+                .pages
+                .then(|| playford_render::PageSize::of(score.metadata().paper)),
+            part: self.part,
+        };
+        self.display = playford_render::layout_view(score, &self.font, &view);
         self.removed.clear();
         match shown.and_then(|id| doc.diff_preview(id)) {
             Some(diff) => {
@@ -811,7 +815,7 @@ impl Editor {
     /// What is laid out: the full score or a part, as a line or on pages.
     pub fn view(&self) -> playford_render::View {
         playford_render::View {
-            page: self.pages.then_some(self.paper),
+            page: self.pages.then(|| self.paper()),
             part: self.part,
         }
     }
@@ -876,13 +880,27 @@ impl Editor {
         }
     }
 
-    /// The paper for pages and PDFs.
-    pub fn set_paper(&mut self, paper: playford_render::PageSize) {
-        if paper != self.paper {
-            self.paper = paper;
-            self.laid_out = None;
-            self.follow = true;
+    /// The score's paper, for pages and PDFs.
+    pub fn paper(&self) -> playford_render::PageSize {
+        playford_render::PageSize::of(self.doc().score().metadata().paper)
+    }
+
+    /// Lays the score out on other paper, as one undo step, and says it.
+    pub fn set_paper(&mut self, paper: playford_core::Paper) {
+        if self.doc().score().metadata().paper == paper {
+            self.say(format!("already on {} paper", paper.name()));
+            return;
         }
+        let tx = playford_core::Transaction::single(playford_core::Command::SetMetadata {
+            title: None,
+            composer: None,
+            paper: Some(paper),
+        });
+        match self.work.apply(&tx) {
+            Ok(_) => self.say(format!("{} paper", paper.name())),
+            Err(e) => self.answer(Err(e)),
+        }
+        self.refresh();
     }
 
     /// The bars any part of which lies in `seen`, described in full.
@@ -1066,7 +1084,7 @@ impl Editor {
     }
 
     pub fn export(&mut self, path: &Path) -> Result<(), Failure> {
-        files::export(self.work.doc(), path, self.view(), self.paper)?;
+        files::export(self.work.doc(), path, self.view(), self.paper())?;
         self.answer(Ok(format!("wrote {}", path.display())));
         Ok(())
     }

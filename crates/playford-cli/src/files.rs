@@ -104,7 +104,7 @@ pub fn export(
     path: &str,
     out: Option<&str>,
     format: Option<Format>,
-    paper: Paper,
+    paper: Option<Paper>,
     part: Option<&str>,
 ) -> Result<String, Failure> {
     let format = format
@@ -130,12 +130,13 @@ pub fn export(
     Ok(out)
 }
 
-/// The score as a file of this format; `path` is for messages.
+/// The score as a file of this format; `path` is for messages. Engraving is on
+/// `paper`, or the score's own paper when that is none.
 pub fn render(
     doc: &Document,
     path: &str,
     format: Format,
-    paper: Paper,
+    paper: Option<Paper>,
     part: Option<&str>,
 ) -> Result<Vec<u8>, Failure> {
     let part = part.map(|name| part_named(doc, name)).transpose()?;
@@ -145,7 +146,10 @@ pub fn render(
         ));
     }
     let view = playford_render::View {
-        page: paper.size(),
+        page: match paper {
+            Some(p) => p.size(),
+            None => Some(playford_render::PageSize::of(doc.score().metadata().paper)),
+        },
         part,
     };
     Ok(match format {
@@ -205,7 +209,7 @@ fn title(doc: &Document, path: &str) -> String {
         })
 }
 
-/// The paper engraved music is laid out on.
+/// The paper engraved music is laid out on, instead of the score's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Paper {
     /// US Letter, 8.5 by 11 inches.

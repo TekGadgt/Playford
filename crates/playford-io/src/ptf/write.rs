@@ -522,6 +522,10 @@ fn write_with_next(score: &Score, opts: &WriteOptions, next_id: Option<u64>) -> 
     if let Some(c) = &meta.composer {
         let _ = writeln!(w.out, "composer {}", quote(c));
     }
+    // Letter, the default, goes unsaid.
+    if meta.paper != playford_core::Paper::Letter {
+        let _ = writeln!(w.out, "paper {}", meta.paper.as_str());
+    }
     if let (Some(n), IdMode::Full) = (next_id, opts.ids) {
         let _ = writeln!(w.out, "next-id {n}");
     }
