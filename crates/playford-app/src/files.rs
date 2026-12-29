@@ -183,7 +183,7 @@ impl Default for View {
             tools: true,
             ai: false,
             bottom: true,
-            pages: true,
+            pages: false,
         }
     }
 }

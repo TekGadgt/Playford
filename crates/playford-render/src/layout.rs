@@ -40,7 +40,7 @@ pub fn layout(score: &Score, font: &Font) -> Display {
 
 /// Lays a score out on pages: its bars broken into systems as wide as the page
 /// allows, each system but a short last one stretched to fill the width, and the
-/// systems stacked down pages, which lie one under another.
+/// systems stacked down pages, which lie side by side.
 pub fn layout_pages(score: &Score, font: &Font, page: &PageSize) -> Display {
     paged(score, font, page)
 }
@@ -80,7 +80,7 @@ impl PageSize {
 
 /// Between one system's lowest ink and the next one's highest.
 const SYSTEM_GAP: f32 = 4.0;
-/// Between pages as they lie one under another.
+/// Between pages as they lie side by side.
 pub const PAGE_GAP: f32 = 6.0;
 /// The title's size, and the composer's.
 const TITLE_SIZE: f32 = 4.0;
@@ -140,13 +140,16 @@ fn paged(score: &Score, font: &Font, page: &PageSize) -> Display {
         a = b;
     }
 
-    let draw = |ys: &[f32]| {
+    // Draws each system with its page's left edge at `at[k].0` and its top line
+    // at `at[k].1`.
+    let draw = |at: &[(f32, f32)]| {
         let mut l = Layout::new(score, font);
-        l.x_origin = page.margin;
         for (k, (bars, stretch, fill)) in plans.iter().enumerate() {
+            let (x, y) = at[k];
+            l.x_origin = x + page.margin;
             l.stretch = *stretch;
-            l.force_end = fill.then_some(page.margin + width);
-            l.system(bars.clone(), ys[k], k == 0);
+            l.force_end = fill.then_some(x + page.margin + width);
+            l.system(bars.clone(), y, k == 0);
         }
         l.after_bars();
         l
@@ -155,8 +158,8 @@ fn paged(score: &Score, font: &Font, page: &PageSize) -> Display {
     // How far each system reaches above its top line and below its bottom one,
     // laid out far apart to measure.
     const APART: f32 = 1000.0;
-    let probe_ys: Vec<f32> = (0..plans.len()).map(|k| k as f32 * APART).collect();
-    let measured = draw(&probe_ys);
+    let probe: Vec<(f32, f32)> = (0..plans.len()).map(|k| (0.0, k as f32 * APART)).collect();
+    let measured = draw(&probe);
     let rows_h = measured.row_offsets.last().copied().unwrap_or(0.0) + 4.0;
     let mut reach = vec![(0.0_f32, rows_h); plans.len()];
     for i in measured.items.iter().chain(&measured.under) {
@@ -210,15 +213,16 @@ fn paged(score: &Score, font: &Font, page: &PageSize) -> Display {
             }
         }
     }
-    let stride = page.height + PAGE_GAP;
-    let mut ys = vec![0.0; plans.len()];
+    // Pages lie side by side, as a printed score opens.
+    let stride = page.width + PAGE_GAP;
+    let mut at = vec![(0.0, 0.0); plans.len()];
     for (p, systems) in pages.iter().enumerate() {
         for &(k, y) in systems {
-            ys[k] = p as f32 * stride + y;
+            at[k] = (p as f32 * stride, y);
         }
     }
 
-    let mut l = draw(&ys);
+    let mut l = draw(&at);
     if let Some(t) = title {
         let y = page.margin + TITLE_SIZE;
         l.text(
@@ -237,17 +241,13 @@ fn paged(score: &Score, font: &Font, page: &PageSize) -> Display {
     }
     let rects = (0..pages.len())
         .map(|p| {
-            Rect::new(
-                0.0,
-                p as f32 * stride,
-                page.width,
-                p as f32 * stride + page.height,
-            )
+            let x = p as f32 * stride;
+            Rect::new(x, 0.0, x + page.width, page.height)
         })
         .collect();
     let mut d = l.finish(Some(rects));
-    d.width = page.width;
-    d.height = pages.len() as f32 * stride - PAGE_GAP;
+    d.width = pages.len() as f32 * stride - PAGE_GAP;
+    d.height = page.height;
     d
 }
 
@@ -2223,10 +2223,17 @@ mod tests {
             }
         }
         // Every system but a short last one reaches the right margin.
-        let right = page.width - page.margin;
         for s in &d.systems[..d.systems.len() - 1] {
+            let p = d.pages.iter().find(|p| s.x0 > p.x0 && s.x0 < p.x1).unwrap();
+            let right = p.x1 - page.margin;
             assert!((s.x1 - right).abs() < 0.01, "{} against {right}", s.x1);
         }
+        // Pages lie side by side.
+        assert!(
+            d.pages
+                .windows(2)
+                .all(|w| w[1].x0 > w[0].x1 && w[1].y0 == w[0].y0)
+        );
         // Everything drawn lies on a page, inside its edges.
         for i in &d.items {
             let b = i.bounds;
@@ -2256,8 +2263,12 @@ mod tests {
         assert_eq!(slur, d.systems.len());
         // A staff's top line is found by bar, in that bar's system.
         let staff = doc.score().parts().next().unwrap().staves[0];
-        let last = d.staff_top(n - 1, staff).unwrap();
-        assert!(last > d.staff_top(0, staff).unwrap());
+        for (m, bar) in d.bars.iter().enumerate() {
+            let want = d.systems[bar.system].staves[0].1;
+            assert_eq!(d.staff_top(m, staff), Some(want));
+        }
+        let second = d.bars.iter().position(|b| b.system == 1).unwrap();
+        assert!(d.staff_top(second, staff) > d.staff_top(0, staff));
     }
 
     #[test]

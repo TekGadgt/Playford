@@ -127,7 +127,7 @@ impl Editor {
             offer: None,
             removed: Vec::new(),
             bars: BTreeMap::new(),
-            pages: Some(playford_render::PageSize::letter()),
+            pages: None,
             anchor: None,
             said: String::new(),
             said_count: 0,

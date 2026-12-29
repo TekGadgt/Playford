@@ -177,8 +177,8 @@ pub struct Display {
     /// Each bar, by index: its system, where its music starts, its columns
     /// (offset in whole notes, x) and its end (length, x).
     pub bars: Vec<Bar>,
-    /// Each page, when the score is laid out on pages: they lie one under
-    /// another, with a gap between.
+    /// Each page, when the score is laid out on pages: they lie side by side,
+    /// with a gap between.
     pub pages: Vec<Rect>,
 }
 
@@ -260,8 +260,8 @@ impl Display {
     }
 
     /// The page a point is on, by index, when there are pages.
-    pub fn page_at(&self, y: f32) -> Option<usize> {
-        self.pages.iter().position(|p| y >= p.y0 && y <= p.y1)
+    pub fn page_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.pages.iter().position(|p| p.contains(x, y))
     }
 
     /// The box around an event: its notes, stem, rest, accidentals and the rest.

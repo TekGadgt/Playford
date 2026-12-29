@@ -2090,19 +2090,19 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
     fn the_score_is_shown_on_pages_or_as_one_long_line() {
         let mut h = harness();
         let pages = |h: &Harness<'_, App>| h.state().editor.display.pages.len();
-        assert_eq!(pages(&h), 1, "page view to start with");
+        assert_eq!(pages(&h), 0, "one long line to start with");
+        let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        h.key_press_modifiers(cmd_alt, Key::P);
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(said(&h), "page view");
+        assert_eq!(pages(&h), 1);
         if let Some(dir) = std::env::var_os("PLAYFORD_APP_SHOT") {
             let image = h.render().expect("renders");
             image
                 .save(std::path::Path::new(&dir).join("pages.png"))
                 .unwrap();
         }
-        let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
-        h.key_press_modifiers(cmd_alt, Key::P);
-        h.run_ok();
-        h.run_ok();
-        assert_eq!(said(&h), "one long line");
-        assert_eq!(pages(&h), 0);
         // The caret is where it was, and moves on, in either view.
         h.key_press(Key::ArrowRight);
         h.run_ok();
@@ -2110,8 +2110,8 @@ p.2 1-4: | C3:2 A2:2 | D3:2 G3:2 | E3:2 A2:2 | D3:1 |
         h.key_press_modifiers(cmd_alt, Key::P);
         h.run_ok();
         h.run_ok();
-        assert_eq!(said(&h), "page view");
-        assert_eq!(pages(&h), 1);
+        assert_eq!(said(&h), "one long line");
+        assert_eq!(pages(&h), 0);
         assert!(h.state_mut().editor.caret_band().is_some());
     }
 
