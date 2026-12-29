@@ -18,8 +18,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # One universal app, for Apple silicon and Intel Macs.
-          - os: macos-14
+          # One universal app, for Apple silicon and Intel Macs. (macOS 14's
+          # image was retired in November 2026.)
+          - os: macos-15
             targets: --target aarch64-apple-darwin --target x86_64-apple-darwin
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
             pattern: "*.dmg"
@@ -27,8 +28,9 @@ jobs:
             targets: ""
             rust-targets: ""
             pattern: "*.zip"
-          # An older Ubuntu, so the program runs on systems with an older glibc.
-          - os: ubuntu-22.04
+          # The oldest Ubuntu GitHub keeps (22.04 is being retired in April
+          # 2027), as the program needs the glibc it was built with or newer.
+          - os: ubuntu-24.04
             targets: ""
             rust-targets: ""
             pattern: "*.tar.gz"
