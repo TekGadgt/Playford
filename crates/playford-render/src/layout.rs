@@ -140,6 +140,17 @@ struct Head {
     stem_up: bool,
 }
 
+/// What ties and slurs need to know of an event once it is drawn.
+#[derive(Clone, Copy)]
+struct Drawn {
+    row: usize,
+    voice: u8,
+    several_voices: bool,
+    stem_up: bool,
+    /// The stem's x and the y of its far end, when it has one.
+    stem: Option<(f32, f32)>,
+}
+
 /// One note of an event, prepared for drawing.
 struct NotePrep {
     id: NoteId,
@@ -182,6 +193,7 @@ struct Layout<'a> {
     rows: Vec<Row>,
     heads: HashMap<NoteId, Head>,
     event_heads: HashMap<EventId, Vec<(NoteId, Head)>>,
+    drawn: HashMap<EventId, Drawn>,
     /// Each bar's columns (offset, x) and its end (length, x), for placing things
     /// that are not on a column, such as chord symbols.
     bars: Vec<BarColumns>,
@@ -231,6 +243,7 @@ impl<'a> Layout<'a> {
             rows,
             heads: HashMap::new(),
             event_heads: HashMap::new(),
+            drawn: HashMap::new(),
             bars: Vec::new(),
             bar_tops: Vec::new(),
             bar_starts: Vec::new(),
@@ -1192,6 +1205,7 @@ impl<'a> Layout<'a> {
             }
         }
         // Stem and flag.
+        let mut stem = None;
         if has_stem {
             let ys: Vec<f32> = p.notes.iter().map(|n| self.y(r, n.pos)).collect();
             let (high, low) = (
@@ -1208,6 +1222,7 @@ impl<'a> Layout<'a> {
                 (high + a, p.beam_end.unwrap_or((low + STEM).max(middle)))
             };
             self.line(sx, from, sx, to, self.d.stem, Owner::Event(p.id));
+            stem = Some((sx, to));
             if p.beam_end.is_none() {
                 let flags = notation::flags(playford_core::NoteValue::new(p.base, 0));
                 if let Some(f) = g::flag(flags, p.stem_up) {
@@ -1215,6 +1230,16 @@ impl<'a> Layout<'a> {
                 }
             }
         }
+        self.drawn.insert(
+            p.id,
+            Drawn {
+                row: r,
+                voice: p.voice,
+                several_voices: p.several_voices,
+                stem_up: p.stem_up,
+                stem,
+            },
+        );
     }
 
     /// Brackets and numbers over tuplets, on the side away from the noteheads.
@@ -1275,6 +1300,9 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// Ties curve away from the stem, or for several voices away from the other
+    /// voices; in a chord the upper notes' ties curve up and the lower ones' down,
+    /// a middle note's away from the stem, each starting close to its head.
     fn ties(&mut self) {
         let mut ties = Vec::new();
         for (&e, heads) in &self.event_heads {
@@ -1284,24 +1312,63 @@ impl<'a> Layout<'a> {
             let EventKind::Pitched { notes } = &ev.kind else {
                 continue;
             };
+            let info = self.drawn.get(&e).copied();
+            // The event's heads from the top down.
+            let mut ys: Vec<f32> = heads.iter().map(|(_, h)| h.y).collect();
+            ys.sort_by(f32::total_cmp);
+            ys.dedup();
             for n in notes.iter() {
                 if let (Some(to), Some(h)) = (n.tie_to, heads.iter().find(|(id, _)| *id == n.id))
                     && let Some(t) = self.heads.get(&to)
                 {
-                    ties.push((e, n.id, h.1, *t));
+                    let away = match info {
+                        Some(d) if d.several_voices => d.voice % 2 == 1,
+                        _ => !h.1.stem_up,
+                    };
+                    let up = if ys.len() < 2 {
+                        away
+                    } else {
+                        let k = ys.iter().position(|y| *y == h.1.y).unwrap_or(0);
+                        let mid = ys.len() - 1;
+                        if 2 * k < mid {
+                            true
+                        } else if 2 * k > mid {
+                            false
+                        } else {
+                            away
+                        }
+                    };
+                    ties.push((e, n.id, h.1, *t, up, ys.len() > 1));
                 }
             }
         }
         ties.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-        for (e, n, from, to) in ties {
-            let dir = if from.stem_up { 1.0 } else { -1.0 };
-            let start = (from.x1 + 0.1, from.y + 0.5 * dir);
-            let end = (to.x0 - 0.1, to.y + 0.5 * dir);
+        for (e, n, from, to, up, chord) in ties {
+            let dir = if up { -1.0 } else { 1.0 };
+            let (start, end) = if chord {
+                // Between the heads, beside them.
+                (
+                    (from.x1 + 0.15, from.y + 0.25 * dir),
+                    (to.x0 - 0.15, to.y + 0.25 * dir),
+                )
+            } else {
+                let inset = (from.x1 - from.x0) * 0.25;
+                (
+                    (from.x1 - inset, from.y + 0.6 * dir),
+                    (to.x0 + inset, to.y + 0.6 * dir),
+                )
+            };
             let bow = dir * (0.5 + ((end.0 - start.0) * 0.04).min(0.5));
             self.curve(start, end, bow, self.d.tie_midpoint, Owner::Tie(e, n));
         }
     }
 
+    /// Slurs go on the side of the heads when every stem under them points the
+    /// same way and above when they do not, or for several voices away from the
+    /// other voices. An end at a stem on the slur's side meets the stem's tip;
+    /// otherwise the head. A slur arches over what lies between its ends, and
+    /// when arching would make it too tall, its ends move out instead, the one
+    /// nearer what is in the way the more.
     fn slurs(&mut self) {
         let mut slurs: Vec<_> = self.score.slurs().copied().collect();
         slurs.sort_by_key(|s| s.id);
@@ -1312,7 +1379,45 @@ impl<'a> Layout<'a> {
             ) else {
                 continue;
             };
-            let below = a.first().is_some_and(|(_, h)| h.stem_up);
+            let (Some(da), Some(db)) = (
+                self.drawn.get(&s.start.event).copied(),
+                self.drawn.get(&s.end.event).copied(),
+            ) else {
+                continue;
+            };
+            let centre = |heads: &[(NoteId, Head)]| {
+                heads
+                    .iter()
+                    .map(|(_, h)| (h.x0 + h.x1) / 2.0)
+                    .fold(0.0, f32::max)
+            };
+            let (xa, xb) = (centre(a), centre(b));
+            // The events of the same staff and voice under the slur.
+            let under: Vec<Drawn> = self
+                .event_heads
+                .iter()
+                .filter_map(|(e, hs)| {
+                    let d = self.drawn.get(e)?;
+                    let x = centre(hs);
+                    (d.row == da.row && d.voice == da.voice && x >= xa && x <= xb).then_some(*d)
+                })
+                .collect();
+            let above = if da.several_voices {
+                da.voice % 2 == 1
+            } else {
+                let stems: Vec<bool> = under
+                    .iter()
+                    .chain([&da, &db])
+                    .filter(|d| d.stem.is_some())
+                    .map(|d| d.stem_up)
+                    .collect();
+                match stems.first() {
+                    Some(&first) if stems.iter().all(|&u| u == first) => !first,
+                    Some(_) => true,
+                    None => true,
+                }
+            };
+            let dir = if above { -1.0 } else { 1.0 };
             let pick = |heads: &[(NoteId, Head)], note: Option<NoteId>| -> Option<Head> {
                 if let Some(n) = note {
                     return heads.iter().find(|(id, _)| *id == n).map(|(_, h)| *h);
@@ -1320,15 +1425,72 @@ impl<'a> Layout<'a> {
                 heads
                     .iter()
                     .map(|(_, h)| *h)
-                    .reduce(|x, y| if (y.y > x.y) == below { y } else { x })
+                    .reduce(|x, y| if (y.y > x.y) != above { y } else { x })
             };
             let (Some(h0), Some(h1)) = (pick(a, s.start.note), pick(b, s.end.note)) else {
                 continue;
             };
-            let dir = if below { 1.0 } else { -1.0 };
-            let start = ((h0.x0 + h0.x1) / 2.0, h0.y + 1.0 * dir);
-            let end = ((h1.x0 + h1.x1) / 2.0, h1.y + 1.0 * dir);
-            let bow = dir * ((end.0 - start.0).abs() * 0.1).clamp(0.8, 2.5);
+            let end_at = |h: Head, d: Drawn| match d.stem {
+                Some((sx, tip)) if d.stem_up == above => (sx, tip + 0.5 * dir),
+                _ => ((h.x0 + h.x1) / 2.0, h.y + 0.9 * dir),
+            };
+            let mut start = end_at(h0, da);
+            let mut end = end_at(h1, db);
+            let len = end.0 - start.0;
+            let mut bow = dir * (len.abs() * 0.08).clamp(0.6, 2.0);
+            if len > 1.0 {
+                // What lies between the ends, on this staff.
+                let middles: Vec<f32> = self.rows.iter().map(|r| r.top + 2.0).collect();
+                let row_of = |y: f32| {
+                    (0..middles.len())
+                        .min_by(|&i, &j| (middles[i] - y).abs().total_cmp(&(middles[j] - y).abs()))
+                        .unwrap_or(0)
+                };
+                let (lo, hi) = (start.0 + 0.4, end.0 - 0.4);
+                const MOST: f32 = 3.0;
+                let mut need_bow: f32 = bow.abs();
+                let (mut lift_a, mut lift_b): (f32, f32) = (0.0, 0.0);
+                let obstacles: Vec<(f32, f32)> = self
+                    .items
+                    .iter()
+                    .filter(|i| {
+                        matches!(i.owner, Owner::Event(_) | Owner::Note(..) | Owner::Beam(_))
+                            && i.bounds.x1 > lo
+                            && i.bounds.x0 < hi
+                            && row_of((i.bounds.y0 + i.bounds.y1) / 2.0) == da.row
+                    })
+                    .flat_map(|i| {
+                        let edge = if above { i.bounds.y0 } else { i.bounds.y1 };
+                        [(i.bounds.x0.max(lo), edge), (i.bounds.x1.min(hi), edge)]
+                    })
+                    .collect();
+                for &(x, edge) in &obstacles {
+                    let t = ((x - start.0) / len).clamp(0.05, 0.95);
+                    let base = start.1 + (end.1 - start.1) * t;
+                    // How far past the straight line the slur must reach here.
+                    let reach = (edge + 0.5 * dir - base) * dir;
+                    if reach <= 0.0 {
+                        continue;
+                    }
+                    let k = 3.0 * t * (1.0 - t);
+                    need_bow = need_bow.max((reach / k).min(MOST));
+                }
+                for &(x, edge) in &obstacles {
+                    let t = ((x - start.0) / len).clamp(0.05, 0.95);
+                    let base = start.1 + (end.1 - start.1) * t;
+                    let reach = (edge + 0.5 * dir - base) * dir;
+                    let short = reach - need_bow * 3.0 * t * (1.0 - t);
+                    if short > 0.0 {
+                        // The end nearer the obstacle moves more.
+                        let w = (1.0 - t) * (1.0 - t) + t * t;
+                        lift_a = lift_a.max(short * (1.0 - t) / w);
+                        lift_b = lift_b.max(short * t / w);
+                    }
+                }
+                bow = dir * need_bow;
+                start.1 += lift_a * dir;
+                end.1 += lift_b * dir;
+            }
             self.curve(start, end, bow, self.d.slur_midpoint, Owner::Slur(s.id));
         }
     }
@@ -1571,6 +1733,61 @@ mod tests {
             symbol_pieces("Ebb"),
             vec![t("E"), Glyph(g::CSYM_DOUBLE_FLAT)]
         );
+    }
+
+    #[test]
+    fn slurs_and_ties_go_round_the_notes() {
+        let font = Font::bravura();
+        let doc = playford_io::ptf::load(
+            "ptf 1\npart p \"P\" clefs treble\nglobal 1-2: | time 4/4 | |\np 1-2: | E4:4( C6:4 G5:4 D5:4) | <C5 E5 G5>:2~ <C5 E5 G5>:2 |\n",
+        )
+        .unwrap();
+        let d = layout(doc.score(), &font);
+        let heads: Vec<Rect> = d
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(i.owner, Owner::Note(..)) && matches!(i.shape, Shape::Glyph { .. })
+            })
+            .map(|i| i.bounds)
+            .collect();
+        let mut curves = 0;
+        let mut tie_sides = Vec::new();
+        for i in &d.items {
+            let Shape::Curve {
+                start, c1, c2, end, ..
+            } = i.shape
+            else {
+                continue;
+            };
+            curves += 1;
+            if let Owner::Tie(..) = i.owner {
+                tie_sides.push(c1.1 < start.1);
+            }
+            for k in 0..=40 {
+                let t = k as f32 / 40.0;
+                let u = 1.0 - t;
+                let x = u * u * u * start.0
+                    + 3.0 * u * u * t * c1.0
+                    + 3.0 * u * t * t * c2.0
+                    + t * t * t * end.0;
+                let y = u * u * u * start.1
+                    + 3.0 * u * u * t * c1.1
+                    + 3.0 * u * t * t * c2.1
+                    + t * t * t * end.1;
+                for h in &heads {
+                    assert!(
+                        !(x > h.x0 && x < h.x1 && y > h.y0 && y < h.y1),
+                        "{:?} crosses a notehead {h:?} at ({x}, {y})",
+                        i.owner
+                    );
+                }
+            }
+        }
+        assert_eq!(curves, 4);
+        // The top and middle notes' ties curve up, the bottom one's down.
+        tie_sides.sort();
+        assert_eq!(tie_sides, [false, true, true]);
     }
 
     #[test]
