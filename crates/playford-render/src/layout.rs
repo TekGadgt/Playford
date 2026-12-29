@@ -142,7 +142,9 @@ fn paged(score: &Score, font: &Font, page: &PageSize, part: Option<PartId>) -> D
         }
         s.width(stretch) + s.time + if first { 0.0 } else { s.key } + 0.2
     };
-    let mut plans: Vec<(Range<usize>, f32, bool)> = Vec::new();
+    // Each system: its bars, stretch, whether it fills the width, and the room
+    // its courtesy signatures take.
+    let mut plans: Vec<(Range<usize>, f32, bool, f32)> = Vec::new();
     let mut a = 0;
     while a < n {
         let open = probe.opening_width(a, names);
@@ -152,13 +154,23 @@ fn paged(score: &Score, font: &Font, page: &PageSize, part: Option<PartId>) -> D
             // A joined rest goes whole onto one system.
             let unit = probe.run_from(b).map_or(b + 1, |r| r.end);
             let add: f32 = (b..unit).map(|m| bar_w(m, m == a, 1.0)).sum();
-            if b > a && w + add > width {
+            let next = probe.run_from(b).map_or(b + 1, |r| r.end);
+            let courtesy = match springs.get(next) {
+                Some(s) if next < n => (s.key + s.time - 0.3).max(0.0),
+                _ => 0.0,
+            };
+            if b > a && w + add + courtesy > width {
                 break;
             }
             w += add;
             b = unit;
         }
-        let total = |st: f32| open + (a..b).map(|m| bar_w(m, m == a, st)).sum::<f32>();
+        // Room for the next system's key and time, shown again before the break.
+        let courtesy = match springs.get(b) {
+            Some(s) if b < n && s.key + s.time > 0.0 => s.key + s.time - 0.3,
+            _ => 0.0,
+        };
+        let total = |st: f32| open + courtesy + (a..b).map(|m| bar_w(m, m == a, st)).sum::<f32>();
         // A short last system keeps its ideal spacing.
         let fill = b < n || total(1.0) >= 0.75 * width;
         let mut stretch = 1.0;
@@ -177,7 +189,7 @@ fn paged(score: &Score, font: &Font, page: &PageSize, part: Option<PartId>) -> D
             }
             stretch = lo;
         }
-        plans.push((a..b, stretch, fill));
+        plans.push((a..b, stretch, fill, courtesy));
         a = b;
     }
 
@@ -185,11 +197,11 @@ fn paged(score: &Score, font: &Font, page: &PageSize, part: Option<PartId>) -> D
     // at `at[k].1`.
     let draw = |at: &[(f32, f32)]| {
         let mut l = make();
-        for (k, (bars, stretch, fill)) in plans.iter().enumerate() {
+        for (k, (bars, stretch, fill, courtesy)) in plans.iter().enumerate() {
             let (x, y) = at[k];
             l.x_origin = x + page.margin;
             l.stretch = *stretch;
-            l.force_end = fill.then_some(x + page.margin + width);
+            l.force_end = fill.then_some(x + page.margin + width - courtesy);
             l.system(bars.clone(), y, k == 0 && names);
         }
         l.after_bars();
@@ -536,6 +548,9 @@ struct SystemInfo {
     /// Where its staves start and end.
     x0: f32,
     x1: f32,
+    /// Where its staff lines end: past a final bar line's thick line, or a
+    /// courtesy key or time signature.
+    lines_end: f32,
     /// Where its first bar's music starts.
     music: f32,
     /// Its items, not counting ties, slurs and what is drawn after the bars.
@@ -720,7 +735,7 @@ impl<'a> Layout<'a> {
                     .map(|(r, t)| (r.staff, *t))
                     .collect(),
                 x0: s.x0,
-                x1: s.x1,
+                x1: s.lines_end,
             })
             .collect();
         Display {
@@ -819,15 +834,37 @@ impl<'a> Layout<'a> {
             }
             let end_bar = unit_end - 1;
             let end_id = self.score.measure_id_at(end_bar).expect("index in range");
-            self.bar_line(end, end_id, end_bar == last);
+            let double = end_bar < last && self.key_changes(end_bar + 1);
+            self.bar_line(end, end_id, end_bar == last, double);
             x = end + if end_bar == last { 0.0 } else { 0.2 };
             m = unit_end;
         }
         // Staff lines, out to the far edge of a final bar line's thick line.
+        // Before a break, the next system's new key and time, after the bar line.
+        let mut courtesy = end;
+        if bars.end < shapes.len() {
+            let next = bars.end;
+            let mid = self.score.measure_id_at(next).expect("index in range");
+            let measure = self.score.measure(mid).expect("measure exists").clone();
+            let mut cx = end + 0.2;
+            if self.key_changes(next)
+                && let Some(k) = measure.key
+            {
+                let old = self.score.key_signature_at(next - 1);
+                cx = self.key_signatures(cx, next, Some(old), k);
+            }
+            let free = matches!(measure.kind, MeasureKind::Free { .. });
+            if let (Some(t), false) = (measure.time, free) {
+                cx = self.time_signatures(cx, t, mid);
+            }
+            if cx > end + 0.2 {
+                courtesy = cx - 0.5;
+            }
+        }
         let lines_end = if bars.end == shapes.len() {
             end + self.d.barline_separation + self.d.thick_barline
         } else {
-            end
+            courtesy
         };
         for r in 0..self.rows.len() {
             for l in 0..5 {
@@ -850,6 +887,7 @@ impl<'a> Layout<'a> {
             tops: self.rows.iter().map(|r| r.top).collect(),
             x0: x_staff,
             x1: end,
+            lines_end,
             music,
             items: first_item..self.items.len(),
         });
@@ -883,6 +921,17 @@ impl<'a> Layout<'a> {
             m = e;
         }
         out
+    }
+
+    /// Whether bar `m` changes the key.
+    fn key_changes(&self, m: usize) -> bool {
+        m > 0
+            && self
+                .score
+                .measure_id_at(m)
+                .and_then(|id| self.score.measure(id))
+                .and_then(|mm| mm.key)
+                .is_some_and(|k| k != self.score.key_signature_at(m - 1))
     }
 
     /// Whether bar `m` starts a new key, time or tempo.
@@ -1135,7 +1184,9 @@ impl<'a> Layout<'a> {
         x + w + 1.0
     }
 
-    fn bar_line(&mut self, x: f32, mid: playford_core::MeasureId, last: bool) {
+    /// A bar line at `x`: a final one at the end, and a double one before a key
+    /// change.
+    fn bar_line(&mut self, x: f32, mid: playford_core::MeasureId, last: bool, double: bool) {
         let parts: Vec<PartId> = self.score.parts().map(|p| p.id).collect();
         for p in parts {
             let rows: Vec<usize> = (0..self.rows.len())
@@ -1147,6 +1198,10 @@ impl<'a> Layout<'a> {
             let (top, bottom) = (self.rows[a].top, self.rows[b].top + 4.0);
             let owner = Owner::Measure(mid);
             self.line(x, top, x, bottom, self.d.thin_barline, owner);
+            if double && !last {
+                let dx = x - self.d.barline_separation - self.d.thin_barline;
+                self.line(dx, top, dx, bottom, self.d.thin_barline, owner);
+            }
             if last {
                 let tx = x + self.d.barline_separation + self.d.thick_barline / 2.0;
                 self.line(tx, top, tx, bottom, self.d.thick_barline, owner);
@@ -2437,6 +2492,87 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_system_before_a_change_ends_with_the_new_key_and_time() {
+        let font = Font::bravura();
+        // Every bar changes the key and the time, so every break comes before both.
+        let n = 24;
+        let global: Vec<String> = (0..n)
+            .map(|b| {
+                let (key, time) = if b % 2 == 0 {
+                    ("G", "2/4")
+                } else {
+                    ("D", "3/4")
+                };
+                format!("key {key} major time {time}")
+            })
+            .collect();
+        let notes: Vec<&str> = (0..n)
+            .map(|b| if b % 2 == 0 { "C5:2" } else { "C5:2." })
+            .collect();
+        let text = format!(
+            "ptf 1\npart p \"P\" clefs treble\nglobal 1-{n}: | {} |\np 1-{n}: | {} |\n",
+            global.join(" | "),
+            notes.join(" | "),
+        );
+        let doc = playford_io::ptf::load(&text).unwrap();
+        let score = doc.score();
+        let page = PageSize::letter();
+        let d = layout_pages(score, &font, &page);
+        assert!(d.systems.len() >= 2, "{} systems", d.systems.len());
+        let thin = |i: &Item| matches!(i.shape, Shape::Line { thickness, x0, x1, .. } if x0 == x1 && thickness < 0.3);
+        for (s, sys) in d.systems.iter().enumerate().take(d.systems.len() - 1) {
+            let last = d.bars.iter().rposition(|b| b.system == s).unwrap();
+            let end = d.bars[last].end.1;
+            let (top, bottom) = (sys.staves[0].1, sys.staves[0].1 + 4.0);
+            let here = |i: &&Item| i.bounds.y0 >= top - 3.0 && i.bounds.y1 <= bottom + 3.0;
+            // A double bar line ends the system: the next bar changes the key.
+            let lines = d
+                .items
+                .iter()
+                .filter(here)
+                .filter(|i| thin(i) && (i.bounds.x1 - end).abs() < 1.0)
+                .count();
+            assert_eq!(lines, 2, "system {s} ends with a double bar line");
+            // After it, the next bar's key (owned by the staff) and time, then the
+            // staff lines stop.
+            let glyphs: Vec<char> = d
+                .items
+                .iter()
+                .filter(here)
+                .filter(|i| i.bounds.x0 > end && i.bounds.x1 <= sys.x1 + 0.5)
+                .filter_map(|i| match i.shape {
+                    Shape::Glyph { ch, .. } => Some(ch),
+                    _ => None,
+                })
+                .collect();
+            let time = if (last + 1) % 2 == 0 { 2 } else { 3 };
+            assert!(
+                glyphs.contains(&g::time_digit(time)),
+                "system {s}: {glyphs:?}"
+            );
+            assert!(glyphs.contains(&g::time_digit(4)), "system {s}: {glyphs:?}");
+            assert!(
+                glyphs.iter().any(|c| *c == g::SHARP || *c == g::NATURAL),
+                "system {s}: {glyphs:?}"
+            );
+            assert!(sys.x1 > end + 2.0, "system {s}: lines end at {}", sys.x1);
+            let p = d
+                .pages
+                .iter()
+                .find(|p| sys.x0 > p.x0 && sys.x0 < p.x1)
+                .unwrap();
+            assert!(
+                (sys.x1 - (p.x1 - page.margin)).abs() < 0.01,
+                "system {s} fills the width"
+            );
+        }
+        // The last system ends on a final bar line, with nothing after it.
+        let sys = d.systems.last().unwrap();
+        let end = d.bars.last().unwrap().end.1;
+        assert!(sys.x1 - end < 1.0);
     }
 
     #[test]
