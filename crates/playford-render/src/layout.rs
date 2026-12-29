@@ -823,7 +823,12 @@ impl<'a> Layout<'a> {
             x = end + if end_bar == last { 0.0 } else { 0.2 };
             m = unit_end;
         }
-        // Staff lines.
+        // Staff lines, out to the far edge of a final bar line's thick line.
+        let lines_end = if bars.end == shapes.len() {
+            end + self.d.barline_separation + self.d.thick_barline
+        } else {
+            end
+        };
         for r in 0..self.rows.len() {
             for l in 0..5 {
                 let y = self.rows[r].top + l as f32;
@@ -832,12 +837,12 @@ impl<'a> Layout<'a> {
                     shape: Shape::Line {
                         x0: x_staff,
                         y0: y,
-                        x1: end,
+                        x1: lines_end,
                         y1: y,
                         thickness: self.d.staff_line,
                     },
                     owner: Owner::Score,
-                    bounds: Rect::new(x_staff, y - h, end, y + h),
+                    bounds: Rect::new(x_staff, y - h, lines_end, y + h),
                 });
             }
         }
@@ -2401,6 +2406,37 @@ mod tests {
             symbol_pieces("Ebb"),
             vec![t("E"), Glyph(g::CSYM_DOUBLE_FLAT)]
         );
+    }
+
+    #[test]
+    fn staff_lines_reach_the_final_bar_line_s_thick_line() {
+        let font = Font::bravura();
+        let doc = playford_io::ptf::load(
+            "ptf 1\npart p \"P\" clefs treble\nglobal 1: | time 4/4 |\np 1: | C5:1 |\n",
+        )
+        .unwrap();
+        for d in [
+            layout(doc.score(), &font),
+            layout_pages(doc.score(), &font, &PageSize::letter()),
+        ] {
+            let thick = d
+                .items
+                .iter()
+                .filter(|i| matches!(i.owner, Owner::Measure(_)))
+                .filter_map(|i| match i.shape {
+                    Shape::Line { thickness, .. } if thickness > 0.3 => Some(i.bounds),
+                    _ => None,
+                })
+                .next()
+                .expect("a final bar line");
+            for i in d.items.iter().filter(|i| i.owner == Owner::Score) {
+                if let Shape::Line { y0, y1, x1, .. } = i.shape
+                    && y0 == y1
+                {
+                    assert!((x1 - thick.x1).abs() < 0.01, "{x1} against {}", thick.x1);
+                }
+            }
+        }
     }
 
     #[test]
