@@ -207,19 +207,20 @@ enum Cmd {
         ai_budget: u64,
     },
     /// Write a score as MusicXML 4.0, for other notation programs, as a MIDI file, or
-    /// as an SVG picture drawn by Playford's own engraving, on pages or as one long
-    /// line of music.
+    /// engraved by Playford: a PDF to print, or an SVG picture, on pages or as one
+    /// long line of music.
     Export {
         path: String,
         /// Where to write it (- for standard output). The default is the score's
-        /// name with the format's extension (.musicxml, .mid or .svg).
+        /// name with the format's extension (.musicxml, .mid, .svg or .pdf).
         #[arg(short, long)]
         output: Option<String>,
-        /// MusicXML, MIDI or SVG. The default follows the output's extension (.mid or
-        /// .midi for MIDI, .svg for SVG), or is MusicXML.
+        /// MusicXML, MIDI, SVG or PDF. The default follows the output's extension
+        /// (.mid or .midi for MIDI, .svg for SVG, .pdf for PDF), or is MusicXML.
         #[arg(long, value_enum)]
         format: Option<files::Format>,
-        /// For SVG: the pages to lay the music out on, or `strip` for one long line.
+        /// For SVG and PDF: the paper to lay the music out on, or `strip` for one long
+        /// line.
         #[arg(long, value_enum, default_value_t = files::Paper::Letter)]
         paper: files::Paper,
     },

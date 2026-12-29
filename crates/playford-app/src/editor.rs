@@ -950,7 +950,7 @@ impl Editor {
     }
 
     pub fn export(&mut self, path: &Path) -> Result<(), Failure> {
-        files::export(self.work.doc(), path)?;
+        files::export(self.work.doc(), path, self.pages)?;
         self.answer(Ok(format!("wrote {}", path.display())));
         Ok(())
     }

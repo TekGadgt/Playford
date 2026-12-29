@@ -342,6 +342,7 @@ impl App {
                         .set_file_name(format!("{stem}.musicxml"))
                         .add_filter("MusicXML", &["musicxml"])
                         .add_filter("MIDI", &["mid"])
+                        .add_filter("PDF", &["pdf"])
                         .add_filter("SVG picture", &["svg"])
                         .save_file()
                 });

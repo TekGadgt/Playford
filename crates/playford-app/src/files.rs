@@ -22,6 +22,7 @@ pub enum Kind {
     Musicxml,
     Midi,
     Svg,
+    Pdf,
 }
 
 impl Kind {
@@ -32,6 +33,7 @@ impl Kind {
             "musicxml" | "xml" => Kind::Musicxml,
             "mid" | "midi" => Kind::Midi,
             "svg" => Kind::Svg,
+            "pdf" => Kind::Pdf,
             _ => return None,
         })
     }
@@ -81,8 +83,8 @@ pub fn open(path: &Path) -> Result<Opened, Failure> {
                 note: format!("opened {}", report::safe(&name)),
             })
         }
-        Some(Kind::Midi | Kind::Svg) => Err(Failure(format!(
-            "{}: Playford writes MIDI and SVG but does not read them; open a .ptf or MusicXML file",
+        Some(Kind::Midi | Kind::Svg | Kind::Pdf) => Err(Failure(format!(
+            "{}: Playford writes MIDI, SVG and PDF but does not read them; open a .ptf or MusicXML file",
             report::safe(&name)
         ))),
     }
@@ -93,20 +95,43 @@ pub fn save(doc: &Document, path: &Path) -> Result<(), Failure> {
     write(path, ptf::save(doc).as_bytes())
 }
 
-/// Writes the score as MusicXML, MIDI or SVG, by the path's extension.
-pub fn export(doc: &Document, path: &Path) -> Result<(), Failure> {
+/// Writes the score as MusicXML, MIDI, SVG or PDF, by the path's extension. SVG
+/// follows the view (on `pages`, or one long line); PDF is always on pages, of
+/// `pages`' size or else Letter.
+pub fn export(
+    doc: &Document,
+    path: &Path,
+    pages: Option<playford_render::PageSize>,
+) -> Result<(), Failure> {
     let name = path.display().to_string();
     let bytes = match Kind::of(path) {
         Some(Kind::Musicxml) => playford_session::musicxml(doc.score(), &name)?.into_bytes(),
         Some(Kind::Midi) => playford_session::midi(doc.score()),
         Some(Kind::Svg) => {
             let font = playford_render::Font::bravura();
-            let display = playford_render::layout(doc.score(), &font);
+            let display = match &pages {
+                Some(page) => playford_render::layout_pages(doc.score(), &font, page),
+                None => playford_render::layout(doc.score(), &font),
+            };
             playford_render::svg(&display, &font, playford_render::DEFAULT_SCALE).into_bytes()
+        }
+        Some(Kind::Pdf) => {
+            let font = playford_render::Font::bravura();
+            let page = pages.unwrap_or_else(playford_render::PageSize::letter);
+            let display = playford_render::layout_pages(doc.score(), &font, &page);
+            let title = doc
+                .score()
+                .metadata()
+                .title
+                .clone()
+                .filter(|t| !t.is_empty())
+                .or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()))
+                .unwrap_or_default();
+            playford_render::pdf(&display, &font, &title)
         }
         _ => {
             return Err(Failure(format!(
-                "{}: export to a .musicxml, .mid or .svg file",
+                "{}: export to a .musicxml, .mid, .svg or .pdf file",
                 report::safe(&name)
             )));
         }
@@ -270,13 +295,16 @@ mod tests {
         let again = open(&score).unwrap();
         assert!(!again.imported);
         assert_eq!(ptf::save(&again.doc), ptf::save(&doc));
-        for ext in ["musicxml", "mid", "svg"] {
-            export(&doc, &dir.path().join(format!("a.{ext}"))).unwrap();
+        for ext in ["musicxml", "mid", "svg", "pdf"] {
+            export(&doc, &dir.path().join(format!("a.{ext}")), None).unwrap();
         }
+        let pdf = fs::read(dir.path().join("a.pdf")).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        assert!(open(&dir.path().join("a.pdf")).is_err());
         let back = open(&dir.path().join("a.musicxml")).unwrap();
         assert!(back.imported);
         assert_eq!(back.doc.score().event_count(), doc.score().event_count());
         assert!(open(&dir.path().join("a.mid")).is_err());
-        assert!(export(&doc, &dir.path().join("a.txt")).is_err());
+        assert!(export(&doc, &dir.path().join("a.txt"), None).is_err());
     }
 }

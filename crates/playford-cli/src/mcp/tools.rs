@@ -716,8 +716,10 @@ struct VoiceArgs {
 enum Format {
     Musicxml,
     Midi,
-    /// A picture of the score (plain engraving: one long line of music).
+    /// A picture of the score, engraved on Letter pages.
     Svg,
+    /// The score engraved on Letter pages, ready to print.
+    Pdf,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -725,7 +727,8 @@ enum Format {
 struct ExportArgs {
     /// The score file (.ptf).
     path: String,
-    /// The file to write (.musicxml, .xml, .mid or .midi). Defaults to the score's
+    /// The file to write (.musicxml, .xml, .mid, .midi, .svg or .pdf; SVG and PDF
+    /// are engraved on Letter pages). Defaults to the score's
     /// name with the format's extension.
     #[serde(default)]
     output: Option<String>,
@@ -1071,13 +1074,15 @@ impl Playford {
             Format::Musicxml => files::Format::Musicxml,
             Format::Midi => files::Format::Midi,
             Format::Svg => files::Format::Svg,
+            Format::Pdf => files::Format::Pdf,
         });
         let out = match &a.output {
-            Some(o) => self.resolve(o, &["musicxml", "xml", "mid", "midi", "svg"])?,
+            Some(o) => self.resolve(o, &["musicxml", "xml", "mid", "midi", "svg", "pdf"])?,
             None => {
                 let ext = match format {
                     Some(files::Format::Midi) => "mid",
                     Some(files::Format::Svg) => "svg",
+                    Some(files::Format::Pdf) => "pdf",
                     _ => "musicxml",
                 };
                 let derived = p.with_extension(ext);

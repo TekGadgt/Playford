@@ -68,8 +68,10 @@ pub fn save(doc: &Document, path: &str) -> Result<(), Failure> {
 pub enum Format {
     Musicxml,
     Midi,
-    /// A picture of the score, drawn by Playford's own (plain, for now) engraving.
+    /// A picture of the score, drawn by Playford's own engraving.
     Svg,
+    /// The score engraved on pages, ready to print.
+    Pdf,
 }
 
 impl Format {
@@ -80,6 +82,7 @@ impl Format {
             "mid" | "midi" => Some(Format::Midi),
             "musicxml" | "xml" => Some(Format::Musicxml),
             "svg" => Some(Format::Svg),
+            "pdf" => Some(Format::Pdf),
             _ => None,
         }
     }
@@ -89,11 +92,12 @@ impl Format {
             Format::Musicxml => "musicxml",
             Format::Midi => "mid",
             Format::Svg => "svg",
+            Format::Pdf => "pdf",
         }
     }
 }
 
-/// Exports the score as MusicXML, MIDI or SVG: as `format` says, else as the output's
+/// Exports the score as MusicXML, MIDI, SVG or PDF: as `format` says, else as the output's
 /// extension says, else MusicXML. Returns where it was written.
 pub fn export(
     doc: &Document,
@@ -143,7 +147,31 @@ pub fn render(
             };
             playford_render::svg(&display, &font, playford_render::DEFAULT_SCALE).into_bytes()
         }
+        Format::Pdf => {
+            let font = playford_render::Font::bravura();
+            // A strip is printed as one long page.
+            let display = match paper.size() {
+                Some(page) => playford_render::layout_pages(doc.score(), &font, &page),
+                None => playford_render::layout(doc.score(), &font),
+            };
+            playford_render::pdf(&display, &font, &title(doc, path))
+        }
     })
+}
+
+/// The score's title, or its file's name.
+fn title(doc: &Document, path: &str) -> String {
+    doc.score()
+        .metadata()
+        .title
+        .clone()
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| {
+            Path::new(path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
 }
 
 /// The paper engraved music is laid out on.
