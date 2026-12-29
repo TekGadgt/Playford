@@ -252,9 +252,10 @@ impl Editor {
     /// proposes as previews over the score, the first on show.
     pub fn offer(&mut self, title: &str, outcome: playford_ai::Outcome) {
         self.drop_offer();
-        if !outcome.text.trim().is_empty() {
-            self.output
-                .push(playford_session::report::safe_lines(&outcome.text));
+        // The model's words are made safe once, for the output and for saying.
+        let words = playford_session::report::safe_lines(outcome.text.trim());
+        if !words.is_empty() {
+            self.output.push(words.clone());
         }
         let mut changes: Vec<(String, playford_core::Transaction)> = outcome
             .alternatives
@@ -276,10 +277,10 @@ impl Editor {
             }
         }
         if choices.is_empty() {
-            let text = if outcome.text.trim().is_empty() {
+            let text = if words.is_empty() {
                 format!("{title}: no change")
             } else {
-                format!("{title}: {}", outcome.text.trim())
+                format!("{title}: {words}")
             };
             self.say(text);
             return;
@@ -1054,6 +1055,19 @@ mod tests {
             },
         );
         assert_eq!(e.said, "Ask about the score: It is in C.");
+        // What the model writes is made safe before it is shown or said.
+        e.offer(
+            "Ask about the score",
+            playford_ai::Outcome {
+                text: "In C.\u{1b}[2J\u{202e}".into(),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !e.said.contains('\u{1b}') && !e.said.contains('\u{202e}'),
+            "{:?}",
+            e.said
+        );
         assert!(e.offer.is_none());
     }
 
