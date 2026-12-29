@@ -11,6 +11,8 @@ below that. Each icon size here follows it, on ivory.
     windows/playford.ico         16 to 256 pixels, square
     linux/hicolor/...            PNGs from 16 to 512 pixels and the SVG, named for
                                  the app's ID, app.playford.Playford
+    playford-cli/src/logo.txt    the compact logo in half blocks, 28 pixels tall,
+                                 for `playford --version` in a terminal
 
 Run from anywhere: python3 crates/playford-app/assets/icons/make.py
 It needs ImageMagick (magick) and, for the .icns, macOS's iconutil. The results
@@ -89,6 +91,32 @@ def png(svg, px, out):
         os.unlink(src)
 
 
+def terminal(px, out):
+    name, _ = COMPACT
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = os.path.join(tmp, "logo.gray")
+        subprocess.run(
+            ["magick", "-background", "white", "-density", "384",
+             f"MSVG:{os.path.join(LOGO, name)}", "-resize", f"{px}x{px}",
+             "-colorspace", "gray", "-depth", "8", f"gray:{raw}"],
+            check=True,
+        )
+        data = open(raw, "rb").read()
+    ink = [[data[y * px + x] < 140 for x in range(px)] for y in range(px)]
+    cols = [x for x in range(px) if any(ink[y][x] for y in range(px))]
+    rows = [y for y in range(px) if any(ink[y])]
+    lines = []
+    for y in range(min(rows), max(rows) + 1, 2):
+        line = ""
+        for x in range(min(cols), max(cols) + 1):
+            top = ink[y][x]
+            bottom = y + 1 < px and ink[y + 1][x]
+            line += "█" if top and bottom else "▀" if top else "▄" if bottom else " "
+        lines.append(line.rstrip())
+    with open(out, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
 def main():
     # macOS
     mac = os.path.join(HERE, "macos")
@@ -132,6 +160,10 @@ def main():
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, f"{APP_ID}.svg"), "w") as f:
         f.write(icon_svg(512).replace(' width="512" height="512"', ""))
+
+    # The command-line tool's: the compact logo (24 to 63 pixels), each text cell
+    # two pixels, one above the other, as half blocks.
+    terminal(28, os.path.join(HERE, "..", "..", "..", "playford-cli", "src", "logo.txt"))
 
     # The window's own icon, at run time.
     png(icon_svg(256), 256, os.path.join(HERE, "window.png"))

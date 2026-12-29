@@ -338,8 +338,45 @@ fn quiet_on_broken_pipe() {
     }));
 }
 
+/// Playford's logo, the compact one (the P and the f), in half blocks: made from
+/// the brand's SVG by `crates/playford-app/assets/icons/make.py`.
+const LOGO: &str = include_str!("logo.txt");
+
+/// Shows the logo above the version, for `playford --version` in a terminal that
+/// takes Unicode. Not when the output goes to a file or another program, which
+/// want the version alone, nor with `PLAYFORD_NO_LOGO` set (a screen reader reads
+/// each block aloud).
+fn logo_with_version() {
+    use std::io::IsTerminal;
+    let mut args = std::env::args_os().skip(1);
+    let (Some(flag), None) = (args.next(), args.next()) else {
+        return;
+    };
+    if flag != "--version" && flag != "-V" {
+        return;
+    }
+    if !std::io::stdout().is_terminal() || std::env::var_os("PLAYFORD_NO_LOGO").is_some() {
+        return;
+    }
+    // Windows's console takes Unicode as Rust writes it; elsewhere the locale
+    // must say UTF-8.
+    let unicode = cfg!(windows)
+        || ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .filter_map(|v| std::env::var(v).ok())
+            .find(|v| !v.is_empty())
+            .is_some_and(|v| {
+                let v = v.to_lowercase();
+                v.contains("utf-8") || v.contains("utf8")
+            });
+    if unicode {
+        println!("{LOGO}");
+    }
+}
+
 fn main() -> ExitCode {
     quiet_on_broken_pipe();
+    logo_with_version();
     let command = Cli::parse().command;
     if matches!(command, Cmd::Ai { .. } | Cmd::Mcp { .. }) {
         for w in &playford_ai::settings::file().warnings {

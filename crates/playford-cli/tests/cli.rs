@@ -815,3 +815,13 @@ fn voice_plays_parts_in_patterns() {
     );
     assert!(err.contains("a pattern is held, repeated, broken"), "{err}");
 }
+
+#[test]
+fn the_version_alone_when_it_goes_to_a_program() {
+    // The logo is for a terminal; a program reading the version gets one line.
+    let d = dir();
+    assert_eq!(
+        ok(&["--version"], &d.0),
+        format!("playford {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
