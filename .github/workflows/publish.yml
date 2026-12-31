@@ -91,12 +91,13 @@ jobs:
     permissions:
       contents: read # to check out the code
       id-token: write # to prove to crates.io that this is the workflow it trusts
+    # Nothing is compiled here: the token is in this job, and building would
+    # run every dependency's build script beside it. The check job's dry run
+    # has already built each crate as packaged.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Linux libraries (ALSA for sound and MIDI, D-Bus for the key store)
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev pkg-config
       - name: Rust (stable)
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -122,6 +123,7 @@ jobs:
               echo "$c $v is already on crates.io"
               continue
             fi
-            # Cargo waits for each crate to reach the index before the next.
-            cargo publish --locked -p "$c"
+            # Packaged and uploaded, not built (see above). Cargo waits for
+            # each crate to reach the index before the next.
+            cargo publish --locked --no-verify -p "$c"
           done
