@@ -1,0 +1,127 @@
+# Publishes the crates to crates.io with Trusted Publishing: GitHub vouches
+# for this workflow, crates.io swaps that for a token lasting 30 minutes, and
+# no crates.io secret is kept here. Each crate's trusted publisher names this
+# file and the `crates-io` environment, which waits for the owner's approval
+# and takes only `v*` tags.
+#
+# Push a `v*` tag, or run it from the Actions tab on one. It checks the tag
+# against the crates' version and runs the checks, then, once approved,
+# publishes in dependency order, skipping any crate already published at this
+# version, so a run that stopped part way can be run again.
+name: Publish
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # The crates in the order they must be published (a crate after those it
+  # depends on, dev-dependencies included). The check job fails if this list
+  # and the workspace's publishable crates differ.
+  CRATES: >-
+    playford-core playford-theory playford-io playford-session
+    playford-render playford-audio playford-fonts playford-ai playford
+
+jobs:
+  check:
+    name: check
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Linux libraries (ALSA for sound and MIDI, D-Bus for the key store)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev pkg-config
+      - name: Rust (stable, and 1.88 for the libraries' minimum)
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          rustup toolchain install 1.88.0 --profile minimal --no-self-update
+          rustup default stable
+      - name: The tag is the crates' version, and the list is the crates
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          read -ra crates <<< "$CRATES"
+          meta=$(cargo metadata --format-version 1 --no-deps --locked)
+          want=$(echo "$meta" | jq -r '.packages[] | select(.publish != []) | .name' | sort)
+          have=$(printf '%s\n' "${crates[@]}" | sort)
+          if [ "$want" != "$have" ]; then
+            echo "::error::CRATES in publish.yml is not the workspace's publishable crates:"; diff <(echo "$have") <(echo "$want"); exit 1
+          fi
+          for c in "${crates[@]}"; do
+            v=$(echo "$meta" | jq -r --arg c "$c" '.packages[] | select(.name == $c) | .version')
+            if [ "v$v" != "$TAG" ]; then
+              echo "::error::$c is version $v, but the tag is $TAG"; exit 1
+            fi
+          done
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy -q --workspace --all-targets --locked -- -D warnings
+      # The app's tests draw with the GPU, which the runner lacks; the app is
+      # not published.
+      - name: Tests
+        env:
+          PLAYFORD_FONT_DOWNLOADS: "0"
+        run: cargo test -q --workspace --exclude playford-app --locked
+      - name: The libraries build with Rust 1.88
+        run: |
+          cargo +1.88.0 check -q --locked -p playford-core -p playford-theory -p playford-io \
+            -p playford-session -p playford-render -p playford-audio -p playford-fonts
+      - name: The crates package and build as published
+        run: cargo publish --workspace --dry-run --locked
+
+  publish:
+    name: publish
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: crates-io
+    permissions:
+      contents: read # to check out the code
+      id-token: write # to prove to crates.io that this is the workflow it trusts
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Linux libraries (ALSA for sound and MIDI, D-Bus for the key store)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev pkg-config
+      - name: Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      # A token for this job only; the action revokes it when the job ends.
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          read -ra crates <<< "$CRATES"
+          meta=$(cargo metadata --format-version 1 --no-deps --locked)
+          for c in "${crates[@]}"; do
+            v=$(echo "$meta" | jq -r --arg c "$c" '.packages[] | select(.name == $c) | .version')
+            # The sparse index's path for the name: 1/, 2/, 3/x/ or ab/cd/.
+            case ${#c} in
+              1) path=1/$c ;; 2) path=2/$c ;; 3) path=3/${c:0:1}/$c ;;
+              *) path=${c:0:2}/${c:2:2}/$c ;;
+            esac
+            if curl -fsS -A "playford-publish" "https://index.crates.io/$path" 2>/dev/null \
+                | jq -e --arg v "$v" 'select(.vers == $v)' >/dev/null; then
+              echo "$c $v is already on crates.io"
+              continue
+            fi
+            # Cargo waits for each crate to reach the index before the next.
+            cargo publish --locked -p "$c"
+          done
