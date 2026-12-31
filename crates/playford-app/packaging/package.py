@@ -311,7 +311,7 @@ def macos(programs, sf, out, ver, targets):
 </plist>
 """, encoding="utf-8")
     # Signed ad hoc, as Apple silicon runs nothing unsigned; not notarized, so
-    # the first open is from the Finder's Open menu (see the README).
+    # the first open needs System Settings' Open Anyway (see the README).
     run("codesign", "--force", "--deep", "--sign", "-", app)
     name = f"Playford-{ver}-macos-{'universal' if len(programs) > 1 else arch(targets[0] if targets else None)}.dmg"
     stage = out / "dmg"
@@ -462,7 +462,14 @@ def main():
     a.add_argument("--target", action="append", default=[],
                    help="a Rust target to build for (twice on macOS for a universal app)")
     a.add_argument("--out", default=str(ROOT / "target/dist"), help="where the package goes")
+    a.add_argument("--licenses", metavar="DIR",
+                   help="only write the licenses into DIR, beside the SoundFont in DIR's "
+                        "parent (as the Flatpak's build does)")
     args = a.parse_args()
+    if args.licenses:
+        d = Path(args.licenses)
+        licenses(d, d.parent / f"{SOUNDFONT}.sf3", None)
+        return
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     if len(args.target) > 1 and system() != "macos":

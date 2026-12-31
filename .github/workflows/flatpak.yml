@@ -1,0 +1,32 @@
+# Builds Playford's Flatpak (crates/playford-app/packaging/flatpak) into a
+# single-file bundle, kept as the run's artifact. Run it from the Actions tab;
+# it is apart from the Package workflow until it has proved itself, and it
+# publishes nothing.
+name: Flatpak
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Flatpak, flatpak-builder, and the cargo generator's Python modules
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder python3-aiohttp python3-tomlkit
+          # Ubuntu 24.04 stops unprivileged user namespaces, which
+          # flatpak-builder's sandbox (bubblewrap) needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build
+        run: crates/playford-app/packaging/flatpak/make.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playford-Flatpak
+          path: dist/*.flatpak
+          if-no-files-found: error
