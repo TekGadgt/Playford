@@ -51,6 +51,8 @@ pub struct App {
     /// Keys from it, sent from MIDI's thread.
     keys_tx: std::sync::mpsc::Sender<KeyEvent>,
     keys_rx: std::sync::mpsc::Receiver<KeyEvent>,
+    /// Files the system asks to open while the app runs (the Finder, on macOS).
+    opened: Option<std::sync::mpsc::Receiver<PathBuf>>,
     /// The MIDI keys held down now: a key pressed while others are held joins
     /// their chord.
     held: std::collections::BTreeSet<u8>,
@@ -111,6 +113,7 @@ impl App {
             midi_in: None,
             keys_tx,
             keys_rx,
+            opened: None,
             held: Default::default(),
             inputs: None,
             download: None,
@@ -126,6 +129,12 @@ impl App {
             shown_head: None,
             fit: None,
         }
+    }
+
+    /// The app, opening the files that come from here too.
+    pub fn with_opened(mut self, opened: std::sync::mpsc::Receiver<PathBuf>) -> App {
+        self.opened = Some(opened);
+        self
     }
 
     /// The app, running AI features with this provider instead of the one
@@ -1316,6 +1325,10 @@ impl eframe::App for App {
             theme::install(&ctx, self.view.appearance);
         }
         self.editor.refresh();
+        let opened: Vec<PathBuf> = self.opened.iter().flat_map(|o| o.try_iter()).collect();
+        for path in opened {
+            self.open(&path);
+        }
         if self.fonts_installed != Some(self.editor.text_fonts_changed) {
             self.fonts_installed = Some(self.editor.text_fonts_changed);
             ctx.set_fonts(theme::fonts(self.editor.text_fonts()));

@@ -16,6 +16,7 @@ name = "playford-app"
 path = "src/main.rs"
 
 [dependencies]
+playford-macos = { path = "../playford-macos" }
 playford-core.workspace = true
 playford-io.workspace = true
 playford-session.workspace = true

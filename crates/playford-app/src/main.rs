@@ -26,6 +26,9 @@ use editor::Editor;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    // Before the event loop starts, so the files a launch is asked to open
+    // aren't missed.
+    let opened = playford_macos::listen();
     let editor = match std::env::args_os().nth(1).map(PathBuf::from) {
         Some(path) => Editor::open(&path).unwrap_or_else(|e| {
             let mut ed = Editor::untitled();
@@ -54,7 +57,9 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             // ⌘+ and ⌘- zoom the score, not the whole window.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
-            Ok(Box::new(app::App::new(editor)))
+            let ctx = cc.egui_ctx.clone();
+            playford_macos::set_waker(move || ctx.request_repaint());
+            Ok(Box::new(app::App::new(editor).with_opened(opened)))
         }),
     )
 }

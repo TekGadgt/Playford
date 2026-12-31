@@ -1,0 +1,26 @@
+[package]
+name = "playford-macos"
+description = "The few macOS calls Playford's app needs that its window library doesn't make: the files the Finder asks it to open."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+# Only the app uses it, and the app isn't published.
+publish = false
+
+# The one crate where `unsafe` is allowed: talking to Objective-C needs it.
+# Everything else in the workspace forbids it (the workspace's lints, which
+# this crate doesn't take).
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSObject", "NSString", "NSURL"] }

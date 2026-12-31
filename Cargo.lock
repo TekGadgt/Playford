@@ -3949,6 +3949,7 @@ dependencies = [
  "playford-core",
  "playford-fonts",
  "playford-io",
+ "playford-macos",
  "playford-render",
  "playford-session",
  "playford-theory",
@@ -4012,6 +4013,14 @@ dependencies = [
  "proptest",
  "roxmltree",
  "serde_json",
+]
+
+[[package]]
+name = "playford-macos"
+version = "0.2.0"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

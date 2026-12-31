@@ -209,6 +209,63 @@ def licenses(dest, sf, target):
     (dest / "Third-party-Rust-crates.txt").write_text(third_party(target), encoding="utf-8")
 
 
+# The files the Finder opens with the app (it takes them in playford-macos).
+# PTF is Playford's own type, and text; MusicXML's identifier is the one its
+# community group recommends (w3c/musicxml issue 50), declared as imported so
+# another app's declaration wins; a bare .xml is offered in Open With only.
+DOCUMENT_TYPES = """  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Playford score</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key><array><string>app.playford.ptf</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>MusicXML score</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>org.w3c.music-notation.musicxml.uncompressed</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>XML file</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.xml</string></array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>app.playford.ptf</string>
+      <key>UTTypeDescription</key><string>Playford score</string>
+      <key>UTTypeReferenceURL</key><string>https://playford.app</string>
+      <key>UTTypeIconFile</key><string>Playford</string>
+      <key>UTTypeConformsTo</key><array><string>public.plain-text</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><array><string>ptf</string></array>
+        <key>public.mime-type</key><array><string>text/x-playford</string></array>
+      </dict>
+    </dict>
+  </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.w3c.music-notation.musicxml.uncompressed</string>
+      <key>UTTypeDescription</key><string>MusicXML score</string>
+      <key>UTTypeReferenceURL</key><string>https://www.musicxml.com</string>
+      <key>UTTypeConformsTo</key><array><string>public.xml</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><array><string>musicxml</string></array>
+        <key>public.mime-type</key><array><string>application/vnd.recordare.musicxml+xml</string></array>
+      </dict>
+    </dict>
+  </array>
+"""
+
+
 def macos(programs, sf, out, ver, targets):
     app = out / "Playford.app"
     if app.exists():
@@ -241,7 +298,7 @@ def macos(programs, sf, out, ver, targets):
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>Playford: MIT OR Apache-2.0</string>
-</dict>
+{DOCUMENT_TYPES}</dict>
 </plist>
 """, encoding="utf-8")
     # Signed ad hoc, as Apple silicon runs nothing unsigned; not notarized, so
