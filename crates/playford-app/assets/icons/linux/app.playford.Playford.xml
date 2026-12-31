@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Playford's own score format, PTF, for the desktop's file types
+     (shared-mime-info). MusicXML's types come with the system's database. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="text/x-playford">
+    <comment>Playford score</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.ptf"/>
+    <icon name="app.playford.Playford"/>
+  </mime-type>
+</mime-info>

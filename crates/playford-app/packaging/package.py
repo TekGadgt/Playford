@@ -15,8 +15,9 @@ and makes:
 - Windows: a zip of a `Playford` folder: `Playford.exe`, the SoundFont beside
   it, and the licenses.
 - Linux: a tarball laid out as a prefix (`bin`, `share/applications`,
-  `share/icons`, `share/playford` with the SoundFont and licenses), with an
-  `install.sh` that copies it into `~/.local` or any prefix.
+  `share/icons`, `share/mime` with the `.ptf` file type, `share/playford`
+  with the SoundFont and licenses), with an `install.sh` that copies it into
+  `~/.local` or any prefix.
 
 Only the standard library is used, so it runs wherever Python 3.9+ does. The
 SoundFont is kept in `target/packaging` and downloaded once.
@@ -340,7 +341,12 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 prefix=${1:-$HOME/.local}
 mkdir -p "$prefix"
+prefix=$(cd "$prefix" && pwd)
 cp -R "$here/bin" "$here/share" "$prefix/"
+# The menu entry runs the program where it now is, found on PATH or not.
+desktop="$prefix/share/applications/app.playford.Playford.desktop"
+sed "s|^Exec=playford-app|Exec=$prefix/bin/playford-app|" "$desktop" > "$desktop.new" && mv "$desktop.new" "$desktop"
+command -v update-mime-database >/dev/null && update-mime-database "$prefix/share/mime" || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$prefix/share/applications" || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q "$prefix/share/icons/hicolor" || true
 echo "Playford is installed in $prefix: run playford-app, or open it from your applications."
@@ -359,6 +365,8 @@ def linux(programs, sf, out, ver, targets):
     (share / "applications").mkdir(parents=True)
     shutil.copy(APP / f"assets/icons/linux/{ID}.desktop", share / "applications")
     shutil.copytree(APP / "assets/icons/linux/hicolor", share / "icons/hicolor")
+    (share / "mime/packages").mkdir(parents=True)
+    shutil.copy(APP / f"assets/icons/linux/{ID}.xml", share / "mime/packages")
     data = share / "playford"
     data.mkdir()
     shutil.copy(sf, data / sf.name)

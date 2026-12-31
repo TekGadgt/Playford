@@ -8,5 +8,5 @@ Icon=app.playford.Playford
 Terminal=false
 Categories=AudioVideo;Audio;Music;Education;
 Keywords=music;notation;score;sheet music;MusicXML;accessibility;
-MimeType=application/vnd.recordare.musicxml+xml;application/vnd.recordare.musicxml;
+MimeType=text/x-playford;application/vnd.recordare.musicxml+xml;
 StartupWMClass=app.playford.Playford
