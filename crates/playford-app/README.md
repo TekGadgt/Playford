@@ -16,6 +16,6 @@ Each score has its own window. Arrow keys move through the score the way `playfo
 - **Windows**: a zip of a `Playford` folder with `Playford.exe`. It is not signed, so SmartScreen may warn the first time (More info → Run anyway).
 - **Linux**: a tarball laid out as a prefix, with `install.sh [PREFIX]` (default `~/.local`) for the program, its desktop entry and icons. It needs ALSA and D-Bus (`libasound2`, `libdbus-1-3`), and Vulkan or OpenGL drivers, at run time.
 
-The **Package** workflow (`.github/workflows/package.yml`) runs the script on all three, from the Actions tab or a pushed `v*` tag, and keeps the packages as the run's artifacts; it publishes nothing.
+The **Package** workflow (`.github/workflows/package.yml`) runs the script on all three, from the Actions tab or a pushed `v*` tag, and keeps the packages as the run's artifacts. On a `v*` tag it also puts them, with a `SHA256SUMS.txt`, in a draft release for the tag, which only the repository's owners see until it is published by hand; a release already published is left alone. When GitHub has no Apple-silicon Macs free, run it from the Actions tab on the tag with the Mac runner set to `macos-15-intel`: it builds the same universal app.
 
 Not published to crates.io; it ships as an app. Licensed under MIT or Apache-2.0, at your option; the Bravura font it draws with is under the SIL Open Font License.

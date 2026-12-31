@@ -1,11 +1,21 @@
 # Builds the app's packages for macOS, Windows and Linux (DESIGN M4 phase K),
 # with crates/playford-app/packaging/package.py, and keeps them as the run's
-# artifacts. Run it from the Actions tab, or push a tag such as v0.2.0. Nothing
-# is published or released: download the artifacts from the run.
+# artifacts.
+#
+# Run on a v* tag (pushed, or chosen under "Use workflow from" in a manual
+# run), it also puts the packages and a SHA256SUMS.txt in a *draft* release
+# for the tag. Only the repository's owners see a draft: look it over and
+# publish it by hand. A release that is already published is never changed.
 name: Package
 
 on:
   workflow_dispatch:
+    inputs:
+      mac-runner:
+        description: Mac runner (both build the same universal app; try Intel when Apple silicon has no capacity)
+        type: choice
+        options: [macos-15, macos-15-intel]
+        default: macos-15
   push:
     tags: ["v*"]
 
@@ -14,27 +24,35 @@ permissions:
 
 jobs:
   package:
+    name: package (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
           # One universal app, for Apple silicon and Intel Macs. (macOS 14's
-          # image was retired in November 2026.)
-          - os: macos-15
+          # image was retired in November 2026; the Intel runners are due to
+          # go in 2027.)
+          - name: macOS
+            os: ${{ inputs.mac-runner || 'macos-15' }}
             targets: --target aarch64-apple-darwin --target x86_64-apple-darwin
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
             pattern: "*.dmg"
-          - os: windows-latest
+          - name: Windows
+            os: windows-latest
             targets: ""
             rust-targets: ""
             pattern: "*.zip"
           # The oldest Ubuntu GitHub keeps (22.04 is being retired in April
           # 2027), as the program needs the glibc it was built with or newer.
-          - os: ubuntu-24.04
+          - name: Linux
+            os: ubuntu-24.04
             targets: ""
             rust-targets: ""
             pattern: "*.tar.gz"
     runs-on: ${{ matrix.os }}
+    # A stuck build fails instead of running for hours. (Time spent waiting
+    # for a runner doesn't count; GitHub gives up on that by itself.)
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -54,6 +72,48 @@ jobs:
         run: python crates/playford-app/packaging/package.py ${{ matrix.targets }} --out dist
       - uses: actions/upload-artifact@v4
         with:
-          name: playford-${{ runner.os }}
+          name: playford-${{ matrix.name }}
           path: dist/${{ matrix.pattern }}
           if-no-files-found: error
+
+  draft-release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: playford-*
+          path: dist
+          merge-multiple: true
+      - name: Check the packages match the tag
+        working-directory: dist
+        run: |
+          version="${TAG#v}"
+          ls -l
+          for f in ./*; do
+            case "${f#./}" in
+              *-"$version"-*) ;;
+              *) echo "::error::${f#./} is not version $version (the tag is $TAG)"; exit 1 ;;
+            esac
+          done
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Put them in a draft release
+        working-directory: dist
+        run: |
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$draft" != "true" ]; then
+              echo "::error::The release $TAG is already published; it is left alone. Download the run's artifacts to add them by hand."
+              exit 1
+            fi
+            gh release upload "$TAG" ./* --clobber
+          else
+            gh release create "$TAG" ./* --draft --verify-tag --title "Playford $TAG" --generate-notes
+          fi
