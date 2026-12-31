@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Playford for Linux software centres (AppStream): the AppImage and the
+     Flatpak carry it, and the tarball installs it. -->
+<component type="desktop-application">
+  <id>app.playford.Playford</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>Playford</name>
+  <summary>Write music from the keyboard, hear it, and read it with a screen reader</summary>
+  <developer id="app.playford">
+    <name>Playford</name>
+  </developer>
+  <description>
+    <p>
+      Playford is a scorewriter. Notes go in from the computer keyboard or a
+      MIDI keyboard, the score is engraved as you write, and it plays back
+      through a SoundFont. Everything the score shows is also said, so a
+      screen reader can follow and edit it.
+    </p>
+    <p>
+      Scores are kept in Playford's own text format, PTF, and MusicXML files
+      can be opened. Scores export to PDF, SVG, MIDI and MusicXML. AI help with
+      voicing and analysis is optional and uses your own key.
+    </p>
+  </description>
+  <launchable type="desktop-id">app.playford.Playford.desktop</launchable>
+  <url type="homepage">https://playford.app/</url>
+  <url type="bugtracker">https://github.com/TekGadgt/Playford/issues</url>
+  <url type="vcs-browser">https://github.com/TekGadgt/Playford</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Music</category>
+  </categories>
+  <keywords>
+    <keyword>music</keyword>
+    <keyword>notation</keyword>
+    <keyword>score</keyword>
+    <keyword>MusicXML</keyword>
+    <keyword>accessibility</keyword>
+  </keywords>
+  <provides>
+    <mediatype>text/x-playford</mediatype>
+    <mediatype>application/vnd.recordare.musicxml+xml</mediatype>
+  </provides>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.2.0" date="2026-12-29">
+      <description>
+        <p>The first release of the app, with packages for macOS, Windows and Linux.</p>
+      </description>
+    </release>
+  </releases>
+</component>

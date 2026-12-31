@@ -48,7 +48,7 @@ jobs:
             os: ubuntu-24.04
             targets: ""
             rust-targets: ""
-            pattern: "*.tar.gz"
+            pattern: "*-linux-*"
     runs-on: ${{ matrix.os }}
     # A stuck build fails instead of running for hours. (Time spent waiting
     # for a runner doesn't count; GitHub gives up on that by itself.)

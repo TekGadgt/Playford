@@ -19,7 +19,8 @@ and makes:
 - Linux: a tarball laid out as a prefix (`bin`, `share/applications`,
   `share/icons`, `share/mime` with the `.ptf` file type, `share/playford`
   with the SoundFont and licenses), with an `install.sh` that copies it into
-  `~/.local` or any prefix.
+  `~/.local` or any prefix; and, built on Linux, an AppImage of the same
+  files, with appimagetool and its runtime downloaded (pinned and checked).
 
 Only the standard library is used, so it runs wherever Python 3.9+ does. The
 SoundFont is kept in `target/packaging` and downloaded once.
@@ -89,9 +90,14 @@ def soundfont():
     url = "https://sounds.playford.app/" + url
     sha = re.search(r'sha256: "([0-9a-f]{64})"', entry).group(1)
     size = int(re.search(r"bytes: ([0-9_]+)", entry).group(1).replace("_", ""))
+    return fetch(url, sha, size, f"{SOUNDFONT}.sf3", "the SoundFont the app expects")
+
+
+def fetch(url, sha, size, name, what):
+    """A file downloaded once into target/packaging and checked by size and SHA-256."""
     cache = ROOT / "target" / "packaging"
     cache.mkdir(parents=True, exist_ok=True)
-    path = cache / f"{SOUNDFONT}.sf3"
+    path = cache / name
 
     def good():
         if not path.is_file() or path.stat().st_size != size:
@@ -111,7 +117,7 @@ def soundfont():
         part.replace(path)
         if not good():
             path.unlink()
-            sys.exit(f"{url} is not the SoundFont the app expects (size or SHA-256)")
+            sys.exit(f"{url} is not {what} (size or SHA-256)")
     return path
 
 
@@ -383,6 +389,8 @@ def linux(programs, sf, out, ver, targets):
     shutil.copytree(APP / "assets/icons/linux/hicolor", share / "icons/hicolor")
     (share / "mime/packages").mkdir(parents=True)
     shutil.copy(APP / f"assets/icons/linux/{ID}.xml", share / "mime/packages")
+    (share / "metainfo").mkdir()
+    shutil.copy(APP / f"assets/icons/linux/{ID}.metainfo.xml", share / "metainfo")
     data = share / "playford"
     data.mkdir()
     shutil.copy(sf, data / sf.name)
@@ -392,7 +400,61 @@ def linux(programs, sf, out, ver, targets):
     t = out / f"{name}.tar.gz"
     with tarfile.open(t, "w:gz") as f:
         f.add(folder, arcname=name)
-    return t
+    made = [t]
+    if system() == "linux":
+        made.append(appimage(folder, out, ver, arch(targets[0] if targets else None)))
+    return made
+
+
+# appimagetool and the AppImage runtime it puts in front, pinned and checked
+# (https://github.com/AppImage/appimagetool, .../type2-runtime): the runtime
+# is static, so the AppImage needs no FUSE 2 library on the computer.
+APPIMAGETOOL = {
+    "x86_64": ("https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
+               "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0", 15092216),
+    "aarch64": ("https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-aarch64.AppImage",
+                "f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158", 14678536),
+}
+RUNTIME = {
+    "x86_64": ("https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
+               "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d", 944632),
+    "aarch64": ("https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64",
+                "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444", 936456),
+}
+
+APPRUN = """#!/bin/sh
+# Runs Playford from inside the AppImage, passing on any file to open.
+here=$(dirname "$(readlink -f "$0")")
+exec "$here/usr/bin/playford-app" "$@"
+"""
+
+
+def appimage(folder, out, ver, machine):
+    """One file that runs on most Linux systems: the tarball's prefix as usr/."""
+    if machine not in APPIMAGETOOL:
+        sys.exit(f"no appimagetool is pinned for {machine}")
+    # The tool runs on the computer building, so it is for that machine.
+    here = arch(None)
+    tool = fetch(*APPIMAGETOOL[here], f"appimagetool-{here}.AppImage", "the appimagetool expected")
+    os.chmod(tool, 0o755)
+    runtime = fetch(*RUNTIME[machine], f"runtime-{machine}", "the AppImage runtime expected")
+    appdir = out / "Playford.AppDir"
+    if appdir.exists():
+        shutil.rmtree(appdir)
+    shutil.copytree(folder / "bin", appdir / "usr/bin")
+    shutil.copytree(folder / "share", appdir / "usr/share")
+    shutil.copy(folder / f"share/applications/{ID}.desktop", appdir / f"{ID}.desktop")
+    shutil.copy(folder / f"share/icons/hicolor/256x256/apps/{ID}.png", appdir / f"{ID}.png")
+    os.symlink(f"{ID}.png", appdir / ".DirIcon")
+    (appdir / "AppRun").write_text(APPRUN, encoding="utf-8")
+    os.chmod(appdir / "AppRun", 0o755)
+    image = out / f"Playford-{ver}-linux-{machine}.AppImage"
+    image.unlink(missing_ok=True)
+    # The tool is an AppImage too: unpacked to run, as a CI runner has no FUSE.
+    env = dict(os.environ, ARCH=machine, APPIMAGE_EXTRACT_AND_RUN="1")
+    run(tool, "--no-appstream", "--runtime-file", runtime, appdir, image, env=env)
+    shutil.rmtree(appdir)
+    return image
 
 
 def main():
