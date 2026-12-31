@@ -311,8 +311,17 @@ def macos(programs, sf, out, ver, targets):
 </plist>
 """, encoding="utf-8")
     # Signed ad hoc, as Apple silicon runs nothing unsigned; not notarized, so
-    # the first open needs System Settings' Open Anyway (see the README).
-    run("codesign", "--force", "--deep", "--sign", "-", app)
+    # the first open needs System Settings' Open Anyway (see the README). With
+    # a Developer ID in the keychain, PLAYFORD_MACOS_IDENTITY (its name) signs
+    # with it and the hardened runtime instead, and PLAYFORD_NOTARY_PROFILE (a
+    # profile saved with `xcrun notarytool store-credentials`) has the disk
+    # image notarized and the ticket stapled to it.
+    identity = os.environ.get("PLAYFORD_MACOS_IDENTITY", "-")
+    if identity == "-":
+        run("codesign", "--force", "--deep", "--sign", "-", app)
+    else:
+        run("codesign", "--force", "--deep", "--options", "runtime", "--timestamp",
+            "--sign", identity, app)
     name = f"Playford-{ver}-macos-{'universal' if len(programs) > 1 else arch(targets[0] if targets else None)}.dmg"
     stage = out / "dmg"
     if stage.exists():
@@ -325,6 +334,12 @@ def macos(programs, sf, out, ver, targets):
     run("hdiutil", "create", "-volname", "Playford", "-srcfolder", stage,
         "-ov", "-format", "UDZO", dmg)
     shutil.rmtree(stage)
+    if identity != "-":
+        run("codesign", "--force", "--timestamp", "--sign", identity, dmg)
+    profile = os.environ.get("PLAYFORD_NOTARY_PROFILE")
+    if profile:
+        run("xcrun", "notarytool", "submit", dmg, "--keychain-profile", profile, "--wait")
+        run("xcrun", "stapler", "staple", dmg)
     return dmg
 
 
