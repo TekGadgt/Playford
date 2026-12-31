@@ -17,6 +17,8 @@ gen=$root/target/packaging/flatpak-cargo-generator.py
 mkdir -p "$(dirname "$gen")"
 [ -f "$gen" ] || curl -fsSL -o "$gen" \
   "https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/$gen_commit/cargo/flatpak-cargo-generator.py"
+gen_sha=0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380
+echo "$gen_sha  $gen" | sha256sum -c - || { rm -f "$gen"; echo "the cargo generator is not the one expected"; exit 1; }
 python3 "$gen" "$root/Cargo.lock" -o cargo-sources.json
 
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo

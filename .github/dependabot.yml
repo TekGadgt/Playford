@@ -1,0 +1,15 @@
+# Dependabot keeps the workflows' pinned actions current: each update is a
+# pull request moving a pin to a newer release's commit, to read and merge by
+# hand. A release must be a week old before it is offered, so one pulled
+# soon after a hijack never reaches a pull request.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
