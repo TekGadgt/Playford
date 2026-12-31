@@ -73,6 +73,8 @@ pub struct App {
     ai: crate::ai::Panel,
     /// The logo, tessellated once.
     logo: crate::logo::Logo,
+    /// Help → Check for Updates, while its window is open.
+    updates: Option<crate::updates::Check>,
     /// Whether the About window is open.
     about: bool,
     /// The playback event last scrolled to, so the score scrolls once per move.
@@ -126,6 +128,7 @@ impl App {
             ai_ids: Vec::new(),
             logo: crate::logo::Logo::new(),
             about: false,
+            updates: None,
             shown_head: None,
             fit: None,
         }
@@ -1021,6 +1024,12 @@ impl App {
                     self.editor.say(said);
                 }
                 ui.separator();
+                if ui.button("Check for Updates").clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.updates =
+                        Some(crate::updates::Check::start(move || ctx.request_repaint()));
+                    self.editor.say("checking for updates".into());
+                }
                 if ui.button("About Playford").clicked() {
                     self.about = true;
                     self.editor.say(format!(
@@ -1381,14 +1390,26 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
             if !self.help.open
                 && !self.about
+                && self.updates.is_none()
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
             {
                 self.stop("stopped");
             }
         }
 
-        // Escape closes the About window, then the help window, whatever has the
+        if let Some(found) = self.updates.as_mut().and_then(|c| c.poll()) {
+            let said = found.say();
+            self.editor.say(said);
+        }
+        // Escape closes the updates window, then About, then the help window, whatever has the
         // keyboard, and the score gets it back; the key does nothing else.
+        if self.updates.is_some()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.updates = None;
+            self.focus = Focus::Score;
+            self.editor.say("updates closed".into());
+        }
         if self.about && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             self.about = false;
             self.focus = Focus::Score;
@@ -1602,6 +1623,9 @@ impl eframe::App for App {
         } else {
             String::new()
         };
+        if crate::updates::ui(&ctx, &mut self.updates) {
+            self.focus = Focus::Score;
+        }
         if crate::about::ui(&ctx, &mut self.about, &self.logo) {
             self.focus = Focus::Score;
         }

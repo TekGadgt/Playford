@@ -19,6 +19,7 @@ mod sidebar;
 mod sound;
 mod soundfonts;
 mod theme;
+mod updates;
 
 use std::path::PathBuf;
 
