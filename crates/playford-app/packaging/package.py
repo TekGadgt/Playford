@@ -13,7 +13,9 @@ and makes:
   targets (`--target aarch64-apple-darwin --target x86_64-apple-darwin`) are
   joined into one universal program.
 - Windows: a zip of a `Playford` folder: `Playford.exe`, the SoundFont beside
-  it, and the licenses.
+  it, and the licenses; and, when Inno Setup 6 is installed, an installer of
+  the same folder (`playford.iss`): per user, with a Start menu entry and the
+  `.ptf` and `.musicxml` file types.
 - Linux: a tarball laid out as a prefix (`bin`, `share/applications`,
   `share/icons`, `share/mime` with the `.ptf` file type, `share/playford`
   with the SoundFont and licenses), with an `install.sh` that copies it into
@@ -328,11 +330,25 @@ def windows(programs, sf, out, ver, targets):
     shutil.copy(programs[0], folder / "Playford.exe")
     shutil.copy(sf, folder / sf.name)
     licenses(folder / "licenses", folder / sf.name, targets[0] if targets else None)
-    z = out / f"Playford-{ver}-windows-{arch(targets[0] if targets else None)}.zip"
+    name = arch(targets[0] if targets else None)
+    z = out / f"Playford-{ver}-windows-{name}.zip"
     with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as f:
         for p in sorted(folder.rglob("*")):
             f.write(p, p.relative_to(out))
-    return z
+    made = [z]
+    # The installer, from the same folder, when Inno Setup is here.
+    iscc = shutil.which("iscc") or next(
+        (str(p) for p in [Path(os.environ.get(v, "")) / "Inno Setup 6/ISCC.exe"
+                          for v in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")]
+         if p.is_file()), None)
+    if iscc:
+        run(iscc, "/Q", f"/DVersion={ver}", f"/DArch={'arm64' if name == 'aarch64' else 'x64'}",
+            f"/DArchName={name}", f"/DSource={folder.resolve()}", f"/DOutput={out.resolve()}",
+            APP / "packaging/playford.iss")
+        made.append(out / f"Playford-{ver}-windows-{name}-setup.exe")
+    else:
+        print("no Inno Setup (iscc), so no installer: the zip only")
+    return made
 
 
 INSTALL = """#!/bin/sh
@@ -394,7 +410,8 @@ def main():
     ver = version()
     made = {"macos": macos, "windows": windows, "linux": linux}[system()](
         programs, sf, out, ver, args.target)
-    print(f"made {made}")
+    for m in made if isinstance(made, list) else [made]:
+        print(f"made {m}")
 
 
 if __name__ == "__main__":

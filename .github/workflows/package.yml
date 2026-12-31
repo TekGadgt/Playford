@@ -41,7 +41,7 @@ jobs:
             os: windows-latest
             targets: ""
             rust-targets: ""
-            pattern: "*.zip"
+            pattern: "Playford-*-windows-*"
           # The oldest Ubuntu GitHub keeps (22.04 is being retired in April
           # 2027), as the program needs the glibc it was built with or newer.
           - name: Linux
@@ -65,11 +65,22 @@ jobs:
       - name: NASM (for aws-lc-sys)
         if: runner.os == 'Windows'
         uses: ilammy/setup-nasm@v1
+      - name: Inno Setup (for the installer), unless the image has it
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Package
         run: python crates/playford-app/packaging/package.py ${{ matrix.targets }} --out dist
+      - name: The installer is there
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: if (-not (Test-Path dist/*-setup.exe)) { throw "no installer was made" }
       - uses: actions/upload-artifact@v4
         with:
           name: playford-${{ matrix.name }}
