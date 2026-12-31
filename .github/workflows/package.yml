@@ -12,10 +12,10 @@ on:
   workflow_dispatch:
     inputs:
       mac-runner:
-        description: Mac runner (both build the same universal app; try Intel when Apple silicon has no capacity)
+        description: Mac runner to try first (all build the same universal app; if it gets no runner, the other kind is tried)
         type: choice
-        options: [macos-15, macos-15-intel]
-        default: macos-15
+        options: [macos-26, macos-26-intel, macos-15, macos-15-intel]
+        default: macos-26
   push:
     tags: ["v*"]
 
@@ -29,93 +29,60 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  package:
-    name: package (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # One universal app, for Apple silicon and Intel Macs. (macOS 14's
-          # image was retired in November 2026; the Intel runners are due to
-          # go in 2027.)
-          - name: macOS
-            os: ${{ inputs.mac-runner || 'macos-15' }}
-            targets: --target aarch64-apple-darwin --target x86_64-apple-darwin
-            rust-targets: aarch64-apple-darwin x86_64-apple-darwin
-            pattern: "*.dmg"
-          - name: Windows
-            os: windows-latest
-            targets: ""
-            rust-targets: ""
-            pattern: "Playford-*-windows-*"
-          # The oldest Ubuntu GitHub keeps (22.04 is being retired in April
-          # 2027), as the program needs the glibc it was built with or newer.
-          - name: Linux
-            os: ubuntu-24.04
-            targets: ""
-            rust-targets: ""
-            pattern: "*-linux-*"
-    runs-on: ${{ matrix.os }}
-    # A stuck build fails instead of running for hours. (Time spent waiting
-    # for a runner doesn't count; GitHub gives up on that by itself.)
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      # The runners' own rustup, rather than an action for it.
-      - name: Rust (stable)
-        shell: bash
-        env:
-          RUST_TARGETS: ${{ matrix.rust-targets }}
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
-          read -ra targets <<< "$RUST_TARGETS"
-          if [ "${#targets[@]}" -gt 0 ]; then rustup target add "${targets[@]}"; fi
-      # A release is built from nothing cached: a cache saved by another run
-      # can't change what goes into it.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning] not on tags, the only builds released
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-      - name: Linux libraries (ALSA for sound and MIDI, D-Bus for the key store)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev pkg-config
-      - name: NASM (for aws-lc-sys)
-        if: runner.os == 'Windows'
-        uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1.5.2
-      - name: Inno Setup 6.7.4 (for the installer), pinned and checked
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe"
-          $sha = "a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c"
-          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\innosetup.exe"
-          if ((Get-FileHash "$env:RUNNER_TEMP\innosetup.exe" -Algorithm SHA256).Hash -ne $sha) { throw "Inno Setup's installer is not the one expected" }
-          Start-Process "$env:RUNNER_TEMP\innosetup.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/ALLUSERS" -Wait
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-      - name: Package
-        shell: bash
-        env:
-          TARGETS: ${{ matrix.targets }}
-        run: |
-          read -ra targets <<< "$TARGETS"
-          python crates/playford-app/packaging/package.py "${targets[@]}" --out dist
-      - name: The installer is there
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: if (-not (Test-Path dist/*-setup.exe)) { throw "no installer was made" }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: playford-${{ matrix.name }}
-          path: dist/${{ matrix.pattern }}
-          if-no-files-found: error
+  windows:
+    name: Windows
+    uses: ./.github/workflows/package-one.yml
+    with:
+      name: Windows
+      os: windows-latest
+      pattern: "Playford-*-windows-*"
+
+  # The oldest Ubuntu GitHub keeps (22.04 is being retired in April 2027), as
+  # the program needs the glibc it was built with or newer.
+  linux:
+    name: Linux
+    uses: ./.github/workflows/package-one.yml
+    with:
+      name: Linux
+      os: ubuntu-24.04
+      pattern: "*-linux-*"
+
+  # One universal app, for Apple silicon and Intel Macs, built on either kind.
+  # macos-26 is where GitHub's Mac capacity has moved (macos-latest since June
+  # 2026); the Intel runners are due to go in 2027.
+  mac:
+    name: macOS
+    uses: ./.github/workflows/package-one.yml
+    with:
+      name: macOS
+      os: ${{ inputs.mac-runner || 'macos-26' }}
+      targets: --target aarch64-apple-darwin --target x86_64-apple-darwin
+      rust-targets: aarch64-apple-darwin x86_64-apple-darwin
+      pattern: "*.dmg"
+
+  # The Mac again on the other kind of runner, when the first attempt failed,
+  # most often because GitHub had no Mac free and dropped the job. Not when
+  # the run itself was cancelled.
+  mac-again:
+    name: macOS, second try
+    needs: mac
+    if: ${{ !cancelled() && needs.mac.result != 'success' }}
+    uses: ./.github/workflows/package-one.yml
+    with:
+      name: macOS
+      os: ${{ contains(inputs.mac-runner, 'intel') && 'macos-26' || 'macos-26-intel' }}
+      targets: --target aarch64-apple-darwin --target x86_64-apple-darwin
+      rust-targets: aarch64-apple-darwin x86_64-apple-darwin
+      pattern: "*.dmg"
 
   draft-release:
     name: draft release
-    needs: package
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux, mac, mac-again]
+    # Every system packaged, the Mac on either try.
+    if: >-
+      ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v')
+      && needs.windows.result == 'success' && needs.linux.result == 'success'
+      && (needs.mac.result == 'success' || needs.mac-again.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write # to make the draft release and upload to it
