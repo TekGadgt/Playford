@@ -194,7 +194,7 @@ impl<'a> Session<'a> {
         let mut r = r;
         if let Some(limit) = self.budget {
             let input = serde_json::to_string(r).map_or(0, |s| s.len() as u64 / 4);
-            let need = used + input;
+            let need = used.saturating_add(input);
             if need >= limit {
                 return Err(AiError::Budget { used: need, limit });
             }
@@ -234,8 +234,8 @@ impl<'a> Session<'a> {
             Ok(resp) => {
                 let u = self.used.get();
                 self.used.set(Usage {
-                    input_tokens: u.input_tokens + resp.usage.input_tokens,
-                    output_tokens: u.output_tokens + resp.usage.output_tokens,
+                    input_tokens: u.input_tokens.saturating_add(resp.usage.input_tokens),
+                    output_tokens: u.output_tokens.saturating_add(resp.usage.output_tokens),
                 });
                 e.insert("response".into(), json!(resp));
             }

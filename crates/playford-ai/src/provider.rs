@@ -171,7 +171,7 @@ pub struct Usage {
 
 impl Usage {
     pub fn total(self) -> u64 {
-        self.input_tokens + self.output_tokens
+        self.input_tokens.saturating_add(self.output_tokens)
     }
 }
 

@@ -157,18 +157,23 @@ fn assistant(m: &Message) -> Value {
 }
 
 /// The Chat Completions request body. `official` is whether it goes to OpenAI itself,
-/// whose newer parameters local servers may not know.
-pub fn body(model: &str, r: &Request, official: bool) -> Value {
+/// whose newer parameters local servers may not know; `remote` is whether it goes to
+/// another machine (OpenAI, or a service such as OpenRouter or Azure), which bills
+/// by the token and so is asked for its usage, for the token budget.
+pub fn body(model: &str, r: &Request, official: bool, remote: bool) -> Value {
     let mut msgs = Vec::new();
     if !r.system.is_empty() {
         msgs.push(json!({"role": "system", "content": r.system}));
     }
     messages(r, &mut msgs);
     let mut b = json!({"model": model, "messages": msgs, "stream": true});
-    if official {
-        // Usage comes in a last chunk only when asked for; local servers may not
-        // know the option, and their usage is free anyway.
+    if remote {
+        // Usage comes in a last chunk only when asked for. Services that speak the
+        // API take the option; a server on this machine may not know it, and its
+        // usage is free anyway.
         b["stream_options"] = json!({"include_usage": true});
+    }
+    if official {
         b["max_completion_tokens"] = json!(r.max_tokens);
         if let Some(e) = r.effort {
             b["reasoning_effort"] = json!(e.name());
@@ -246,6 +251,21 @@ pub fn parse(v: &Value) -> Result<Response, AiError> {
     })
 }
 
+/// A reply that reports no usage is charged four bytes a token: of the request
+/// sent (`sent` bytes) and of the reply.
+fn charge_estimate(resp: &mut Response, sent: usize) {
+    let u = &mut resp.usage;
+    if u.input_tokens == 0 && u.output_tokens == 0 {
+        let reply: usize = resp
+            .content
+            .iter()
+            .map(|p| serde_json::to_string(p).map_or(0, |t| t.len()))
+            .sum();
+        u.input_tokens = (sent / 4) as u64;
+        u.output_tokens = (reply / 4).max(1) as u64;
+    }
+}
+
 fn retry_after(resp: &ureq::http::Response<ureq::Body>) -> Option<Duration> {
     let secs: f64 = resp
         .headers()
@@ -282,9 +302,28 @@ impl Provider for OpenAi {
 }
 
 impl OpenAi {
-    fn send(&self, r: &Request, mut watch: Option<&mut OnDelta<'_>>) -> Result<Response, AiError> {
+    /// Sends a request. A service on another machine that reports no usage (some
+    /// proxies leave it out) is charged an estimate instead, four bytes a token of
+    /// the request and of the reply, so the token budget still holds.
+    fn send(&self, r: &Request, watch: Option<&mut OnDelta<'_>>) -> Result<Response, AiError> {
+        let mut resp = self.send_raw(r, watch)?;
+        if !crate::config::loopback(&self.base_url) {
+            let sent = body(&self.model, r, self.official(), true)
+                .to_string()
+                .len();
+            charge_estimate(&mut resp, sent);
+        }
+        Ok(resp)
+    }
+
+    fn send_raw(
+        &self,
+        r: &Request,
+        mut watch: Option<&mut OnDelta<'_>>,
+    ) -> Result<Response, AiError> {
         let url = format!("{}/chat/completions", self.base_url);
-        let b = body(&self.model, r, self.official());
+        let remote = !crate::config::loopback(&self.base_url);
+        let b = body(&self.model, r, self.official(), remote);
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -519,7 +558,7 @@ mod tests {
 
     #[test]
     fn requests_are_built_for_chat_completions() {
-        let b = body(DEFAULT_MODEL, &request(), true);
+        let b = body(DEFAULT_MODEL, &request(), true, true);
         let m = b["messages"].as_array().unwrap();
         assert_eq!(m[0]["role"], "system");
         assert_eq!(m[1]["content"], "Look");
@@ -532,9 +571,38 @@ mod tests {
         assert_eq!(b["response_format"]["json_schema"]["strict"], false);
         assert_eq!(b["tools"][0]["function"]["name"], "t");
 
-        let local = body("llama", &request(), false);
+        assert_eq!(b["stream_options"]["include_usage"], true);
+
+        let local = body("llama", &request(), false, false);
         assert_eq!(local["max_tokens"], 16_000);
         assert!(local.get("reasoning_effort").is_none());
+        assert!(local.get("stream_options").is_none());
+        // A service on another machine (OpenRouter, say) is asked for its usage.
+        let proxy = body("some/model", &request(), false, true);
+        assert_eq!(proxy["stream_options"]["include_usage"], true);
+        assert!(proxy.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn a_reply_without_usage_is_charged_an_estimate() {
+        let mut r = parse(&json!({
+            "model": "m",
+            "choices": [{"finish_reason": "stop", "message": {"content": "a reply of some length"}}],
+        }))
+        .unwrap();
+        assert_eq!(r.usage.input_tokens + r.usage.output_tokens, 0);
+        charge_estimate(&mut r, 4000);
+        assert_eq!(r.usage.input_tokens, 1000);
+        assert!(r.usage.output_tokens > 0);
+        // Usage reported is kept.
+        let mut r = parse(&json!({
+            "model": "m",
+            "choices": [{"finish_reason": "stop", "message": {"content": "x"}}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+        }))
+        .unwrap();
+        charge_estimate(&mut r, 4000);
+        assert_eq!((r.usage.input_tokens, r.usage.output_tokens), (7, 3));
     }
 
     #[test]
