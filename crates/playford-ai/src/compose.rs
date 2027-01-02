@@ -211,10 +211,15 @@ struct Laid {
     shares: Vec<Range<usize>>,
 }
 
-/// Text for a PTF string: no quotes or line breaks.
+/// Text for a PTF string: no quotes, backslashes or line breaks, which would end
+/// the string or start an escape in it.
 fn clean(s: &str) -> String {
     s.chars()
-        .map(|c| if c == '"' { '\'' } else { c })
+        .map(|c| match c {
+            '"' => '\'',
+            '\\' => '/',
+            c => c,
+        })
         .filter(|c| !c.is_control())
         .collect::<String>()
         .trim()
@@ -1372,6 +1377,11 @@ common-practice voice-leading checks find, so follow them where the style does."
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names_are_made_safe_for_a_ptf_string() {
+        assert_eq!(super::clean(" Op. 1 \\ \"Night\"\n"), "Op. 1 / 'Night'");
+    }
+
     use super::*;
     use crate::log::Log;
     use crate::mock::Scripted;
