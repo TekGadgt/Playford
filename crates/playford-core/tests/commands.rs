@@ -862,3 +862,34 @@ fn transpositions_are_named_and_checked() {
     assert!(t(22, 38).check().is_err());
     assert_eq!(interval_words(2, 3), "minor third");
 }
+
+#[test]
+fn a_tie_made_or_taken_away_is_said() {
+    let mut doc = doc_with(&["Flute"], 2);
+    let a = run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 1, "3"), "value": h(), "pitches": ["C5"]}),
+    );
+    run(
+        &mut doc,
+        json!({"command": "write_event", "at": pos("Flute", 2, "1"), "value": q(), "pitches": ["C5"]}),
+    );
+    let full = DescribeOptions {
+        verbosity: Verbosity::Full,
+        ..DescribeOptions::default()
+    };
+    let before = doc.score().clone();
+    run(
+        &mut doc,
+        json!({"command": "tie", "note": {"event": created(&a)}}),
+    );
+    let said = describe_diff(&before, doc.score(), &diff(&before, doc.score()), full);
+    assert!(said.contains("C 5, half becomes C 5, half, tied"), "{said}");
+    let before = doc.score().clone();
+    run(
+        &mut doc,
+        json!({"command": "untie", "note": {"event": created(&a)}}),
+    );
+    let said = describe_diff(&before, doc.score(), &diff(&before, doc.score()), full);
+    assert!(said.contains("C 5, half, tied becomes C 5, half"), "{said}");
+}

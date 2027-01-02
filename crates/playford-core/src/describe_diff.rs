@@ -350,15 +350,26 @@ impl Speaker<'_> {
             .map(|tu| format!("{} ", tuplet_name(tu.actual, tu.normal)))
             .unwrap_or_default();
         let value = format!("{tuplet}{}", e.value.describe());
+        // Ties as the event's own description says them: "tied" after the value
+        // when every note is tied, else after each tied note.
+        let all_tied = !e.notes.is_empty() && e.notes.iter().all(|n| n.tie_to.is_some());
         let pitches: Vec<String> = e
             .notes
             .iter()
-            .map(|n| pitch_words(t.written(n.pitch)))
+            .map(|n| {
+                let w = pitch_words(t.written(n.pitch));
+                if n.tie_to.is_some() && !all_tied {
+                    format!("{w} tied")
+                } else {
+                    w
+                }
+            })
             .collect();
+        let tied = if all_tied { ", tied" } else { "" };
         match pitches.as_slice() {
             [] => format!("{value} rest"),
-            [one] => format!("{one}, {value}"),
-            many => format!("chord {}, {value}", many.join(", ")),
+            [one] => format!("{one}, {value}{tied}"),
+            many => format!("chord {}, {value}{tied}", many.join(", ")),
         }
     }
 
