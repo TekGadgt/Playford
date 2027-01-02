@@ -761,9 +761,9 @@ impl Session {
         }
         self.entry.dots = 0;
         Ok(format!(
-            "{} {}s in the time of {normal}",
+            "{} {} in the time of {normal}",
             actual,
-            unit.base.name()
+            playford_core::plural(unit.base.name())
         ))
     }
 

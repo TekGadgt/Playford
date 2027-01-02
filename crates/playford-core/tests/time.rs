@@ -192,7 +192,7 @@ fn time_inside_a_note_is_refused() {
         "voice",
     )
     .unwrap_err();
-    assert!(e.message.contains("the score ends before 3 halfs"), "{e}");
+    assert!(e.message.contains("the score ends before 3 halves"), "{e}");
     assert_eq!(doc.score(), &before);
 }
 

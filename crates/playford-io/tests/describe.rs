@@ -351,3 +351,40 @@ fn bar_pieces_say_where_each_bar_falls() {
     assert_eq!(starts[1], (Fraction::new(1, 4), 0.5));
     assert_eq!(starts[2], (Fraction::new(1, 1), 2.0));
 }
+
+#[test]
+fn one_transposing_part_is_read_in_its_written_key() {
+    let doc = load();
+    let s = doc.score();
+    let m = |i: usize| s.measure_id_at(i).unwrap();
+    let full = DescribeOptions {
+        verbosity: Verbosity::Full,
+        ..DescribeOptions::default()
+    };
+    let bars = |staves: Vec<StaffId>, opts| {
+        describe(
+            s,
+            &Target::Bars {
+                staves,
+                first: m(1),
+                last: m(1),
+            },
+            opts,
+        )
+        .unwrap()
+    };
+    // The clarinet alone: A major, as its player reads it, over its written notes.
+    let clarinet = bars(vec![staff(s, 1)], full);
+    assert!(clarinet.contains("key A major"), "{clarinet}");
+    // At concert pitch, or with the other parts, the score's key.
+    let concert = bars(
+        vec![staff(s, 1)],
+        DescribeOptions {
+            pitch: PitchSpelling::Concert,
+            ..full
+        },
+    );
+    assert!(concert.contains("key G major"), "{concert}");
+    let all = bars(vec![], full);
+    assert!(all.contains("key G major"), "{all}");
+}

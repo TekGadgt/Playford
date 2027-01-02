@@ -136,6 +136,20 @@ impl NoteValue {
         };
         format!("{dots}{}", self.base.name())
     }
+
+    /// The value in words, for more than one: "halves", "dotted quarters".
+    pub fn describe_plural(self) -> String {
+        plural(&self.describe())
+    }
+}
+
+/// A note value's name for more than one: "half" becomes "halves", "quarter"
+/// "quarters".
+pub fn plural(name: &str) -> String {
+    match name.strip_suffix("half") {
+        Some(rest) => format!("{rest}halves"),
+        None => format!("{name}s"),
+    }
 }
 
 /// A time signature. Only simple numerator/denominator meters for now.
@@ -467,6 +481,14 @@ pub enum MeasureKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_are_named_in_the_plural() {
+        assert_eq!(plural("half"), "halves");
+        assert_eq!(plural("dotted half"), "dotted halves");
+        assert_eq!(plural("quarter"), "quarters");
+        assert_eq!(plural("sixteenth"), "sixteenths");
+    }
 
     #[test]
     fn dotted_lengths() {

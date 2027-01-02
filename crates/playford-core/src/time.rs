@@ -389,7 +389,7 @@ fn describe_length(value: NoteValue, count: u32) -> String {
     if count == 1 {
         format!("a {}", value.describe())
     } else {
-        format!("{count} {}s", value.describe())
+        format!("{count} {}", value.describe_plural())
     }
 }
 

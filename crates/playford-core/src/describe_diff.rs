@@ -384,9 +384,9 @@ impl Speaker<'_> {
         unit: crate::values::NoteValue,
     ) -> String {
         let what = format!(
-            "{verb} a {} of {}s",
+            "{verb} a {} of {}",
             tuplet_name(actual, normal),
-            unit.describe()
+            unit.describe_plural()
         );
         match self.tuplet_at.get(&t) {
             Some(e) => format!("{}: {what}.", self.place(e)),

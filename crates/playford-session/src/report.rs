@@ -279,13 +279,19 @@ pub fn diff_lines(before: &Score, after: &Score, d: &ScoreDiff) -> Vec<String> {
                 normal,
                 unit,
                 ..
-            } => format!("added a {actual}:{normal} tuplet of {}s", value(*unit)),
+            } => format!(
+                "added a {actual}:{normal} tuplet of {}",
+                unit.describe_plural()
+            ),
             Change::TupletRemoved {
                 actual,
                 normal,
                 unit,
                 ..
-            } => format!("removed a {actual}:{normal} tuplet of {}s", value(*unit)),
+            } => format!(
+                "removed a {actual}:{normal} tuplet of {}",
+                unit.describe_plural()
+            ),
             Change::EventAdded { after: e, .. } => {
                 format!("{}: added {}", place(after, e), event(e))
             }

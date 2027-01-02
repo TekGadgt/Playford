@@ -1017,7 +1017,7 @@ fn create_tuplet(
     let mut created = vec![AnyId::Tuplet(tid)];
     created.extend(members.iter().map(|e| AnyId::Event(e.id)));
     score.tuplets.insert(tid, tuplet);
-    let what = format!("a {actual}:{normal} tuplet of {}s", unit.describe());
+    let what = format!("a {actual}:{normal} tuplet of {}", unit.describe_plural());
     place_block(score, ids, &at, members, len, &what, overwrite)?;
     Ok(created)
 }

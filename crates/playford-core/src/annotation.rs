@@ -136,7 +136,11 @@ impl Harmony {
 /// A chord symbol or numeral with its accidentals and slashes in words: "F#m7/A" is
 /// "F sharp minor 7 over A", "bVI" is "flat VI".
 pub fn symbol_words(s: &str) -> String {
+    if matches!(s.trim(), "N.C." | "N.C" | "NC") {
+        return "no chord".to_string();
+    }
     let chars: Vec<char> = s.chars().collect();
+    let digit_at = |j: usize| chars.get(j).is_some_and(|c| c.is_ascii_digit());
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
     let flush = |word: &mut String, words: &mut Vec<String>| {
@@ -149,12 +153,25 @@ pub fn symbol_words(s: &str) -> String {
         let accidental = match c {
             '#' | '♯' => Some("sharp"),
             '♭' => Some("flat"),
-            'b' if i == 0 || after_letter => Some("flat"),
+            // An altered extension too: the b of "7b9" or "m7b5".
+            // (But "m7b5" is the half-diminished seventh, named as a whole.)
+            'b' if i == 0
+                || after_letter
+                || (digit_at(i + 1)
+                    && !(i >= 2
+                        && chars[i - 2..i] == ['m', '7']
+                        && chars.get(i + 1) == Some(&'5'))) =>
+            {
+                Some("flat")
+            }
             _ => None,
         };
         if let Some(a) = accidental {
             flush(&mut word, &mut words);
             words.push(a.to_string());
+        } else if *c == '/' && i > 0 && digit_at(i - 1) && digit_at(i + 1) {
+            // "6/9" is one chord, a sixth with a ninth, not a slash chord.
+            flush(&mut word, &mut words);
         } else if *c == '/' {
             flush(&mut word, &mut words);
             words.push("over".to_string());
@@ -1249,6 +1266,12 @@ mod tests {
         assert_eq!(symbol_words("G7sus4"), "G 7 sus4");
         assert_eq!(symbol_words("Eaug"), "E augmented");
         assert_eq!(symbol_words("bVI"), "flat VI");
+        assert_eq!(symbol_words("G7b9"), "G 7 flat 9");
+        assert_eq!(symbol_words("C7#11"), "C 7 sharp 11");
+        assert_eq!(symbol_words("Dm7b5/Ab"), "D half-diminished 7 over A flat");
+        assert_eq!(symbol_words("C6/9"), "C 6 9");
+        assert_eq!(symbol_words("C6/9/E"), "C 6 9 over E");
+        assert_eq!(symbol_words("N.C."), "no chord");
         assert_eq!(numeral_words("V7/ii"), "five 7 of two minor");
         assert_eq!(numeral_words("vii°7/bVI"), "seven diminished 7 of flat six");
         // Case is heard: "minor" for lower case, nothing for upper.

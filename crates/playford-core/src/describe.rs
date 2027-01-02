@@ -773,6 +773,22 @@ pub fn describe_bar_chunks(
     let n0 = score.measure_number(i0);
     let n1 = score.measure_number(i1);
     let mut out = Vec::new();
+    // Bars of one part read at written pitch give its written key, as a player of
+    // that part reads it; with several parts the key is the concert key.
+    let key_t = {
+        let mut parts = staves
+            .iter()
+            .filter_map(|s| score.staff(*s))
+            .map(|st| st.part);
+        match parts.next() {
+            Some(first) if opts.pitch == PitchSpelling::Written && parts.all(|p| p == first) => {
+                score
+                    .part(first)
+                    .map_or_else(Transposition::default, |p| p.transposition)
+            }
+            _ => Transposition::default(),
+        }
+    };
 
     if i0 == i1 || opts.verbosity == Verbosity::Full {
         let mut listed = 0usize;
@@ -780,10 +796,13 @@ pub fn describe_bar_chunks(
             let mid = score.measure_id_at(i).expect("index in range");
             let mut bar = Vec::new();
             let mut head = format!("Bar {}", score.measure_number(i));
-            let mut changes = bar_changes(score, i, Transposition::default());
+            let mut changes = bar_changes(score, i, key_t);
             if opts.verbosity == Verbosity::Full && i == i0 {
                 let time = time_words(score.time_signature_at(i));
-                let key = format!("key {}", key_words(score.key_signature_at(i)));
+                let key = format!(
+                    "key {}",
+                    key_words(key_t.written_key(score.key_signature_at(i)))
+                );
                 for c in [key, time] {
                     if !changes.contains(&c) {
                         changes.insert(0, c);

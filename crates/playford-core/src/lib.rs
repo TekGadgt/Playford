@@ -98,7 +98,7 @@ pub use sound::{Sounding, Timeline};
 pub use validate::{Violation, validate};
 pub use values::{
     BaseValue, Clef, KeySignature, MAX_DOTS, MAX_PER_MINUTE, MeasureKind, Mode, NoteValue, Paper,
-    Tempo, TimeSignature, Transposition, interval_words,
+    Tempo, TimeSignature, Transposition, interval_words, plural,
 };
 
 /// The README's examples, compiled and run as doctests.
