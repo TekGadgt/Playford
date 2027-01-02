@@ -183,6 +183,9 @@ fn fetch(known: &Known, dir: &Path, done: &AtomicU64) -> Result<PathBuf, String>
     std::fs::create_dir_all(dir).map_err(|e| failed(&e))?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(std::time::Duration::from_secs(15)))
+        // A stalled download gives up rather than hang: each read may wait a
+        // minute, however long the whole file takes on a slow line.
+        .timeout_per_read(Some(std::time::Duration::from_secs(60)))
         .build()
         .into();
     let response = agent.get(known.url).call().map_err(|e| failed(&e))?;
