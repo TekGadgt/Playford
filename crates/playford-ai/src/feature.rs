@@ -137,9 +137,9 @@ pub fn score_context(score: &Score, bars: Option<Range<usize>>) -> String {
     .text(false);
     let scope = match &bars {
         Some(r) => format!(
-            "The music below is measures {} to {} (0-based indexes) of the score.\n",
-            r.start,
-            r.end.saturating_sub(1)
+            "The music below is bars {} to {} of the score.\n",
+            score.measure_number(r.start),
+            score.measure_number(r.end.saturating_sub(1).max(r.start))
         ),
         None => String::new(),
     };
@@ -190,5 +190,22 @@ impl Feature for Ask {
             text: cx.session.text(&r)?,
             ..Default::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_context_names_bars_as_people_number_them() {
+        let plain = "ptf 1\npart fl \"Flute\" clefs treble\n\
+                     global 1-4: | time 4/4 | | | |\nfl 1-4: | R | R | R | R |\n";
+        let doc = ptf::load(plain).unwrap();
+        assert!(score_context(doc.score(), Some(1..3)).contains("bars 2 to 3 of the score"));
+        let pickup = "ptf 1\npart fl \"Flute\" clefs treble\n\
+                      global 0-3: | pickup 1/4 time 4/4 | | | |\nfl 0-3: | r:4 | R | R | R |\n";
+        let doc = ptf::load(pickup).unwrap();
+        assert!(score_context(doc.score(), Some(1..3)).contains("bars 1 to 2 of the score"));
     }
 }
