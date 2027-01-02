@@ -438,28 +438,14 @@ fn feature_args(pairs: &[String], json_text: Option<&str>) -> Result<Value, Fail
 
 fn read_key() -> Result<String, Failure> {
     use std::io::{BufRead, IsTerminal};
-    let tty = std::io::stdin().is_terminal();
-    if tty {
-        eprint!("Paste the key and press Enter (it is not shown): ");
-        echo(false);
-    }
-    let mut line = String::new();
-    let read = std::io::stdin().lock().read_line(&mut line);
-    if tty {
-        echo(true);
-        eprintln!();
-    }
-    read.map_err(|e| Failure(format!("could not read the key: {e}")))?;
+    let line = if std::io::stdin().is_terminal() {
+        // From the terminal, not echoed (on Windows too), and echo comes back even
+        // if the prompt is interrupted.
+        rpassword::prompt_password("Paste the key and press Enter (it is not shown): ")
+    } else {
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line).map(|_| line)
+    };
+    let line = line.map_err(|e| Failure(format!("could not read the key: {e}")))?;
     Ok(line.trim().to_string())
 }
-
-#[cfg(unix)]
-fn echo(on: bool) {
-    let _ = std::process::Command::new("stty")
-        .arg(if on { "echo" } else { "-echo" })
-        .stdin(std::process::Stdio::inherit())
-        .status();
-}
-
-#[cfg(not(unix))]
-fn echo(_on: bool) {}
