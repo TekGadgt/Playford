@@ -426,7 +426,7 @@ impl Editor {
             })
             .map_err(|e| Failure(playford_session::report::command_error(&e)));
         self.drop_offer();
-        self.answer(said);
+        self.answer_change(&before, said);
         self.refresh();
     }
 
@@ -854,8 +854,9 @@ impl Editor {
             return;
         };
         let tx = playford_core::Transaction::single(change.command(&props));
+        let before = self.work.doc().score().clone();
         let said = self.work.apply(&tx);
-        self.answer(said);
+        self.answer_change(&before, said);
         self.refresh();
         self.follow = true;
     }
@@ -1221,6 +1222,7 @@ impl Editor {
 
     /// A shell command, its answer said and kept in the output.
     fn run(&mut self, line: &str) {
+        let before = self.work.doc().score().clone();
         let said = match self.work.command(line) {
             Some(said) => said,
             None => Err(Failure(format!(
@@ -1229,7 +1231,7 @@ impl Editor {
             ))),
         };
         let moved = said.is_ok();
-        self.answer(said);
+        self.answer_change(&before, said);
         if moved {
             // A command that takes the caret out of the part shown shows the full
             // score, so the caret is always on screen.
@@ -1256,6 +1258,53 @@ impl Editor {
     fn part_name(&self) -> Option<String> {
         let p = self.part?;
         Some(self.work.doc().score().part(p)?.name.clone())
+    }
+
+    /// Answers a command that may have changed the score since `before`. The
+    /// output keeps the answer as written; when the change has notes, rests,
+    /// tuplets or chord symbols in it, which the answer writes as PTF does ("C#5
+    /// half", "F#m7"), what is said is the change in words instead, as the screen
+    /// reader should hear it ("C sharp 5, half"), after the answer's first line
+    /// when that heads the change ("undo: add note"). Other changes (a key, a
+    /// part's name) already read well as written.
+    fn answer_change(&mut self, before: &playford_core::Score, said: Result<String, Failure>) {
+        use playford_core::Change as C;
+        let after = self.work.doc().score();
+        let d = playford_core::diff(before, after);
+        let Ok(text) = &said else {
+            return self.answer(said);
+        };
+        let musical = d.changes.iter().any(|c| {
+            matches!(
+                c,
+                C::EventAdded { .. }
+                    | C::EventRemoved { .. }
+                    | C::EventChanged { .. }
+                    | C::TupletAdded { .. }
+                    | C::TupletRemoved { .. }
+                    | C::HarmonyAdded { .. }
+                    | C::HarmonyRemoved { .. }
+                    | C::HarmonyChanged { .. }
+            )
+        });
+        if !musical {
+            return self.answer(said);
+        }
+        let words = playford_session::report::safe(&playford_core::describe_diff(
+            before,
+            after,
+            &d,
+            playford_core::DescribeOptions {
+                verbosity: playford_core::Verbosity::Full,
+                ..Default::default()
+            },
+        ));
+        let spoken = match text.split_once('\n') {
+            Some((head, _)) => format!("{head}. {words}"),
+            None => words,
+        };
+        self.output.push(text.clone());
+        self.say(spoken);
     }
 
     fn answer(&mut self, said: Result<String, Failure>) {
@@ -1772,6 +1821,23 @@ mod tests {
         e.act(Action::Undo);
         assert!(e.said.starts_with("undo: "), "{}", e.said);
         assert_eq!(e.display, before);
+        // A change of notes is said in words; the output keeps it as written.
+        use playford_session::entry::Key as E;
+        e.act(Action::ToggleEntry);
+        e.act(Action::Entry(E::Letter(playford_core::Step::C)));
+        e.act(Action::Entry(E::Sharp));
+        e.act(Action::Undo);
+        assert!(e.said.starts_with("undo: "), "{}", e.said);
+        assert!(
+            e.said.contains("C sharp 5") && !e.said.contains("C#5"),
+            "{}",
+            e.said
+        );
+        assert!(
+            e.output.last().unwrap().contains("C#5"),
+            "{:?}",
+            e.output.last()
+        );
         assert_eq!(e.command("save"), Ask::Save(None));
         assert_eq!(e.command("open x.ptf"), Ask::Open(Some("x.ptf".into())));
         e.command("bogus");

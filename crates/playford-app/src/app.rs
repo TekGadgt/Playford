@@ -2108,7 +2108,7 @@ mod tests {
         h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
         h.run_ok();
         assert!(
-            said(&h).starts_with("undo: Start a 3:2 tuplet"),
+            said(&h).starts_with("undo: Start a triplet"),
             "{}",
             said(&h)
         );

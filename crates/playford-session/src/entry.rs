@@ -589,20 +589,15 @@ impl Session {
                 scope: TimeScope::Voice,
             });
         }
+        // Undo labels are said and shown as the musician wrote: written pitch, in
+        // words.
         let concert: Vec<SpelledPitch> =
             pitches.iter().flatten().map(|p| self.concert(*p)).collect();
-        let label = if concert.is_empty() {
+        let written: Vec<String> = pitches.iter().flatten().map(|p| pitch_words(*p)).collect();
+        let label = if written.is_empty() {
             format!("Write a {} rest", value_words(value))
         } else {
-            format!(
-                "Write {} {}",
-                concert
-                    .iter()
-                    .map(|p| p.to_string())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                value_words(value)
-            )
+            format!("Write {}, {}", written.join(", "), value_words(value))
         };
         commands.push(Command::WriteEvent {
             at,
@@ -663,7 +658,7 @@ impl Session {
             .ok_or_else(|| Failure("write a note to add to first".into()))?;
         let pitch = self.concert(written);
         let tx = Transaction::new(
-            format!("Add {pitch}"),
+            format!("Add {}", pitch_words(written)),
             vec![Command::AddNote {
                 event: EventRef::Event { event: e },
                 pitch,
@@ -708,7 +703,7 @@ impl Session {
         commands.extend(chain[..chain.len() - 1].iter().map(|&note| Command::Tie {
             note: NoteRef::Note { note },
         }));
-        let tx = Transaction::new(format!("Change to {pitch}"), commands);
+        let tx = Transaction::new(format!("Change to {}", pitch_words(written)), commands);
         self.apply_quiet(&tx)?;
         self.entry.last = Some((e, n));
         Ok(pitch_words(written))
@@ -753,7 +748,7 @@ impl Session {
         let at_end = c.is_at_end(self.doc().score());
         let index = c.measure_index(self.doc().score()).expect("valid caret");
         self.apply_quiet(&Transaction::new(
-            format!("Start a {actual}:{normal} tuplet"),
+            format!("Start a {}", playford_core::tuplet_name(actual, normal)),
             commands,
         ))?;
         if at_end {

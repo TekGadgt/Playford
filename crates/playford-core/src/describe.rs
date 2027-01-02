@@ -499,7 +499,8 @@ pub fn pitch_words(p: SpelledPitch) -> String {
     format!("{}{acc} {}", p.step.letter(), p.octave)
 }
 
-pub(crate) fn tuplet_name(actual: u8, normal: u8) -> String {
+/// A tuplet's name in words: "triplet", or "5 in the time of 3".
+pub fn tuplet_name(actual: u8, normal: u8) -> String {
     let name = match (actual, normal) {
         (2, 3) => "duplet",
         (3, 2) => "triplet",
