@@ -332,7 +332,15 @@ impl Sheet {
         let first = head.split_whitespace().next().unwrap_or("");
         if matches!(
             first,
-            "ptf" | "title" | "composer" | "next-id" | "part" | "global" | "harmony" | "groups"
+            "ptf"
+                | "title"
+                | "composer"
+                | "next-id"
+                | "paper"
+                | "part"
+                | "global"
+                | "harmony"
+                | "groups"
         ) {
             return Some(format!(
                 "music holds only music lines, not {first} lines; Playford writes the part and global lines around them"

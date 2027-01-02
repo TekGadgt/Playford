@@ -823,7 +823,7 @@ impl Feature for Harmonize {
             args_schema: json!({
                 "type": "object",
                 "properties": {
-                    "into": {"type": "string", "description": "The part to voice into: one part with two staves (\"Piano\"), or four one-staff parts, soprano first (\"S,A,T,B\"). By default the one two-staff part with nothing in these bars."},
+                    "into": {"type": "string", "description": "The parts to voice into, by name and comma-separated: one part with two staves (\"Piano\"), or any one-staff parts, up to eight voices in all (\"Flute,Oboe,Clarinet,Bassoon\"; each plays in its instrument's range). By default the one two-staff part with nothing in these bars, or else every part with nothing in them."},
                     "texture": {"type": "string", "enum": ["keyboard", "chorale"], "description": "For a two-staff part: \"keyboard\" (three voices above the bass, the default) or \"chorale\" (two voices a staff)."},
                     "voice": {"type": "boolean", "description": "Write the voiced notes (the default) or, when false, only the chord symbols."},
                     "realize": {"type": "string", "enum": ["voicer", "model"], "description": "Who writes the voiced notes: Playford's voicer (the default: held chords or a chosen pattern, always within the rules), or the model, in any texture it likes (figures, counter-lines, a walking bass), checked by the same voice-leading rules and sent back to fix what they find once."},

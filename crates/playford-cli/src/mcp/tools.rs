@@ -80,7 +80,8 @@ half rest, `<C4 E4 G4>:2` a chord). The `ptf` topic is the full format.
 - Bars are numbered as people number them; a pickup is bar 0.
 
 ## Other files
-- `export` writes MusicXML (for other notation programs) or MIDI next to the score.
+- `export` writes MusicXML (for other notation programs), MIDI, or SVG or PDF pages
+  next to the score.
 - `import_musicxml` reads a MusicXML file into a new PTF score and lists what could
   not be kept.
 ";
@@ -781,7 +782,8 @@ impl Playford {
             Topic::Workflow if self.ai_left.is_some() => format!("{WORKFLOW}{AI_WORKFLOW}"),
             Topic::Workflow => WORKFLOW.to_string(),
             Topic::Ptf => PTF_GUIDE.to_string(),
-            Topic::Commands => serde_json::to_string_pretty(&playford_core::transaction_schema())
+            // Compact: the schema is for the agent, and indenting it added some 40%.
+            Topic::Commands => serde_json::to_string(&playford_core::transaction_schema())
                 .expect("schema serializes"),
             Topic::Rules => ops::rules_text(),
             Topic::Instruments => ops::instruments_text(),
@@ -1232,7 +1234,8 @@ macro_rules! tool {
                 input_schema: schema::<$args>(),
                 read_only: $ro,
                 destructive: $de,
-                open_world: $name == "ai_run",
+                // A model, or (for a PDF) Playford's font mirror.
+                open_world: matches!($name, "ai_run" | "export"),
             },
             run: |p, v| p.$method(args::<$args>(v)?),
         }
@@ -1266,11 +1269,11 @@ fn tools() -> Vec<Tool> {
         tool!("voice", "Voice harmony", VoiceArgs, voice, read_only: false, destructive: true,
             "Realize the score's harmony spans as notes in any parts, up to eight voices: a two-staff part takes four (chords over a bass, or chorale style), others one in their instrument's range, under and around a melody in other parts. Replaces what those staves held in those bars."),
         tool!("export", "Export", ExportArgs, export, read_only: false, destructive: true,
-            "Write the score as MusicXML (for other notation programs), as a MIDI file, or as an SVG picture (Playford's plain engraving, one long line of music)."),
+            "Write the score as MusicXML (for other notation programs), as a MIDI file, or engraved on Letter pages as SVG or PDF. For text in a script the computer has no font for, a PDF may download the Noto font for it from Playford's font mirror (fonts.playford.app) once; PLAYFORD_FONT_DOWNLOADS=0 turns that off."),
         tool!("ai_features", "AI features", NoArgs, ai_features, read_only: true, destructive: false,
             "List the AI features ai_run can run, and their arguments."),
         tool!("ai_run", "Run AI feature", AiRunArgs, ai_run, read_only: false, destructive: true,
-            "Run an AI feature on a score: it asks a language model, with the score and Playford's analysis as context. `ask` answers a question (args: {question}). Changes are previews unless apply: true."),
+            "Run an AI feature on a score (ai_features lists them and their arguments): it asks a language model, with the score and Playford's analysis as context. `ask` answers a question (args: {question}); others analyze, harmonize, suggest bars or compose. Changes are previews unless apply: true."),
         tool!("import_musicxml", "Import MusicXML", ImportArgs, import, read_only: false, destructive: true,
             "Read a MusicXML file into a new PTF score, listing what could not be kept."),
     ]

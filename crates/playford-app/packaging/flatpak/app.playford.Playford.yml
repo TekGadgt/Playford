@@ -18,8 +18,9 @@ finish-args:
   - --socket=pulseaudio
   # MIDI keyboards: ALSA's sequencer, /dev/snd/seq, needs every device.
   - --device=all
-  # Only when asked: SoundFont and font downloads, AI features, Check for
-  # Updates.
+  # SoundFont downloads, AI features and Check for Updates, when asked; and
+  # once, a Noto font for text in a script the computer has no font for
+  # (PLAYFORD_FONT_DOWNLOADS=0 turns that off).
   - --share=network
   # Scores are opened and saved anywhere in the home folder, and the recent
   # list reopens them by path.
