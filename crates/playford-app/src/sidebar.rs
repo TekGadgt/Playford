@@ -444,7 +444,7 @@ fn properties(
             }
             ui.end_row();
 
-            let label = ui.label("Tempo");
+            ui.label("Tempo");
             ui.horizontal(|ui| {
                 let before = f.beat;
                 let r = egui::ComboBox::from_id_salt("beat")
@@ -454,17 +454,19 @@ fn properties(
                             ui.selectable_value(&mut f.beat, i, props::beat(*b).describe());
                         }
                     })
-                    .response
-                    .labelled_by(label.id);
+                    .response;
+                // Two fields under one "Tempo": each says which half it is.
+                ui.ctx()
+                    .accesskit_node_builder(r.id, |n| n.set_label("Tempo beat"));
                 ids.push(r.id);
                 ui.label("=");
-                let r = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut f.per_minute)
-                            .hint_text("none")
-                            .desired_width(56.0),
-                    )
-                    .labelled_by(label.id);
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut f.per_minute)
+                        .hint_text("none")
+                        .desired_width(56.0),
+                );
+                ui.ctx()
+                    .accesskit_node_builder(r.id, |n| n.set_label("Tempo, beats a minute"));
                 ids.push(r.id);
                 // A new beat with a number already there changes at once.
                 let beat_changed = f.beat != before && !f.per_minute.trim().is_empty();

@@ -49,10 +49,10 @@ impl Help {
                 "Keyboard shortcuts, {} of them. Type to filter; Escape closes.",
                 self.count()
             ),
-            HelpPage::Commands => {
-                "Commands of the command line. Escape closes; Cmd+L goes to the command line."
-                    .into()
-            }
+            HelpPage::Commands => format!(
+                "Commands of the command line. Escape closes; {} goes to the command line.",
+                command_line_key()
+            ),
         }
     }
 
@@ -172,16 +172,26 @@ impl Help {
 }
 
 fn commands_page(ui: &mut egui::Ui, commands: &str) {
-    ui.label("Type these on the command line (Cmd+L; Escape comes back to the score).");
+    ui.label(format!(
+        "Type these on the command line ({}; Escape comes back to the score).",
+        command_line_key()
+    ));
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
-            ui.add(
+            let r = ui.add(
                 egui::TextEdit::multiline(&mut { commands })
                     .desired_width(f32::INFINITY)
                     .font(egui::TextStyle::Monospace),
             );
+            ui.ctx()
+                .accesskit_node_builder(r.id, |n| n.set_label("Commands"));
         });
+}
+
+/// The key that goes to the command line, as this platform writes it.
+fn command_line_key() -> String {
+    keys::shortcut_for(keys::Action::CommandLine).unwrap_or_else(|| "the command line key".into())
 }
 
 /// The groups and rows a filter leaves: a row stays if every word of the filter is

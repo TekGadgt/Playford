@@ -1525,11 +1525,13 @@ impl eframe::App for App {
                         .auto_shrink(false)
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
-                            ui.add(
+                            let r = ui.add(
                                 egui::TextEdit::multiline(&mut shown.as_str())
                                     .desired_width(f32::INFINITY)
                                     .font(egui::TextStyle::Monospace),
                             );
+                            ui.ctx()
+                                .accesskit_node_builder(r.id, |n| n.set_label("Output"));
                         });
                 });
         }
