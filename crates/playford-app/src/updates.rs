@@ -82,6 +82,7 @@ fn latest() -> Result<(String, String), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(20)))
         .user_agent(concat!("Playford/", env!("CARGO_PKG_VERSION")))
+        .https_only(true)
         .build()
         .into();
     let mut response = agent
@@ -93,8 +94,26 @@ fn latest() -> Result<(String, String), String> {
     let tag = body["tag_name"]
         .as_str()
         .ok_or("GitHub's answer has no version")?;
-    let page = body["html_url"].as_str().unwrap_or(RELEASES);
-    Ok((tag.to_string(), page.to_string()))
+    Ok((tag.to_string(), release_page(body["html_url"].as_str())))
+}
+
+/// The release page to link to: the one GitHub gives, if it is one of Playford's
+/// release pages, else the list of releases. The link is opened by the system, so
+/// a reply that pointed it elsewhere (another site, or a `file:` URL) is not
+/// passed on.
+fn release_page(given: Option<&str>) -> String {
+    const PAGES: &str = "https://github.com/TekGadgt/Playford/releases/";
+    given
+        .filter(|p| {
+            p.strip_prefix(PAGES).is_some_and(|rest| {
+                !rest.is_empty()
+                    && !rest.contains("..")
+                    && rest
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._~/%+".contains(&b))
+            })
+        })
+        .map_or_else(|| RELEASES.to_string(), str::to_string)
 }
 
 /// What a release tagged `tag` is to version `here`.
@@ -216,6 +235,24 @@ mod tests {
             found("0.2.0", "nightly", page()),
             Found::Failed(_)
         ));
+    }
+
+    #[test]
+    fn only_playfords_release_pages_are_linked() {
+        let ok = "https://github.com/TekGadgt/Playford/releases/tag/v0.2.1";
+        assert_eq!(release_page(Some(ok)), ok);
+        for bad in [
+            None,
+            Some("https://evil.example/TekGadgt/Playford/releases/tag/v1"),
+            Some("https://github.com/TekGadgt/Playford/releases/"),
+            Some("https://github.com/TekGadgt/Playford/releases/../../other"),
+            Some("https://github.com/TekGadgt/Playford/releases/tag/v1 x"),
+            Some("https://github.com/TekGadgt/Playford/releases/tag/v1@evil.example"),
+            Some("http://github.com/TekGadgt/Playford/releases/tag/v1"),
+            Some("file:///etc/passwd"),
+        ] {
+            assert_eq!(release_page(bad), RELEASES, "{bad:?}");
+        }
     }
 
     #[test]
