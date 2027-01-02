@@ -93,7 +93,7 @@ Commands that change a score print what changed and save in place, or to `-o FIL
 
 ## Using Playford from an AI agent (MCP)
 
-`playford mcp` is a Model Context Protocol server over standard input and output, so any MCP client (Claude Code, Claude Desktop, Codex, Cursor and others) can read, edit, analyze and voice scores through the same validated commands.
+`playford mcp` is a Model Context Protocol server over standard input and output, so any MCP client (Claude Code, Claude Desktop, Codex, Antigravity, Cursor and others) can read, edit, analyze and voice scores through the same validated commands.
 
 Install the `playford` binary (it goes into `~/.cargo/bin`):
 
@@ -120,6 +120,14 @@ or, in `~/.codex/config.toml`:
 command = "/Users/you/.cargo/bin/playford"
 args = ["mcp", "--root", "/Users/you/scores"]
 ```
+
+For the Antigravity CLI (the `--` keeps `agy` from reading `--root` as its own option; `agy mcp list` or `/mcp` shows whether it connected):
+
+```sh
+agy mcp add playford -- ~/.cargo/bin/playford mcp --root ~/scores
+```
+
+This goes in `~/.gemini/config/mcp_config.json`, for every project; for one project only, put the JSON below in its `.agents/mcp_config.json`.
 
 For clients configured with JSON (Claude Desktop's `claude_desktop_config.json`, Cursor's `mcp.json` and similar), use the full path to the binary:
 
