@@ -100,6 +100,8 @@ pub struct Editor {
     fonts_asked: std::collections::BTreeSet<&'static str>,
     /// The part shown on its own, or none for the full score.
     pub part: Option<PartId>,
+    /// Say All, while it reads: the bars still to say.
+    reading: Option<Reading>,
     /// The other end of the selection, when there is one.
     anchor: Option<EventId>,
     /// The last thing said, for the live region.
@@ -151,6 +153,7 @@ impl Editor {
             font_download: None,
             fonts_asked: std::collections::BTreeSet::new(),
             part: None,
+            reading: None,
             anchor: None,
             said: String::new(),
             said_count: 0,
@@ -1050,20 +1053,87 @@ impl Editor {
         self.run(&line);
     }
 
+    /// Say All: reads on from the caret's bar a bar at a time, in full, moving the
+    /// caret (and the view) to each bar as it is said, in Part View only the part
+    /// shown. [`Editor::tick_reading`] says each bar when the last has had time to
+    /// be heard; any key stops it ([`Editor::stop_reading`]).
     fn say_all(&mut self) {
         let caret = self.caret();
         let score = self.work.doc().score();
-        let Some(here) = caret
-            .and_then(|e| score.event_loc(e))
-            .and_then(|l| score.measure_index(l.measure))
+        let Some(loc) = caret.and_then(|e| score.event_loc(e)) else {
+            return;
+        };
+        let Some(here) = score.measure_index(loc.measure) else {
+            return;
+        };
+        let staves: Vec<StaffId> = self
+            .part
+            .and_then(|p| score.part(p))
+            .map(|p| p.staves.iter().copied().collect())
+            .unwrap_or_default();
+        let last = score.measure_count() - 1;
+        let (Some(first), Some(last_id)) = (score.measure_id_at(here), score.measure_id_at(last))
         else {
             return;
         };
-        let (from, to) = (
-            score.measure_number(here),
-            score.measure_number(score.measure_count() - 1),
-        );
-        self.run(&format!("describe full {from}-{to}"));
+        let opts = playford_core::DescribeOptions {
+            verbosity: playford_core::Verbosity::Full,
+            ..Default::default()
+        };
+        let pieces = match playford_core::describe_bar_chunks(score, &staves, first, last_id, opts)
+        {
+            Ok(p) => p,
+            Err(e) => {
+                self.say(e.to_string());
+                return;
+            }
+        };
+        let bars = (here..=last).filter_map(|i| score.measure_id_at(i));
+        self.reading = Some(Reading {
+            bars: bars.zip(pieces).collect(),
+            staff: loc.staff,
+            voice: loc.voice,
+            due: None,
+        });
+    }
+
+    /// Whether Say All is reading.
+    pub fn reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    /// Says the next bar of Say All if the last has had time to be heard (`now`
+    /// in seconds, from any steady clock), moving the caret to it quietly. Gives
+    /// when to call again, or `None` once it has read to the end.
+    pub fn tick_reading(&mut self, now: f64) -> Option<f64> {
+        let r = self.reading.as_mut()?;
+        if r.due.is_some_and(|due| now < due) {
+            return r.due;
+        }
+        let Some((measure, text)) = r.bars.pop_front() else {
+            self.reading = None;
+            return None;
+        };
+        r.due = Some(now + Reading::seconds(&text));
+        let (staff, voice, due) = (r.staff, r.voice, r.due);
+        let score = self.work.doc().score();
+        let event = score
+            .voice(staff, measure, voice)
+            .or_else(|| score.voice(staff, measure, 1))
+            .and_then(|v| v.front().copied());
+        if let Some(text) = event.and_then(|e| self.work.focus_on(e)) {
+            self.here = text;
+            self.follow = true;
+        }
+        self.say(text);
+        due
+    }
+
+    /// Stops Say All, leaving the caret on the bar being read, and says where.
+    pub fn stop_reading(&mut self) {
+        if self.reading.take().is_some() {
+            self.say(format!("stopped reading, {}", self.here));
+        }
     }
 
     /// A command line: the shell's commands, and `open`, `save`, `export`, `new`,
@@ -1297,6 +1367,27 @@ fn find_text_fonts(
     let found = playford_fonts::find(searched, folder.as_deref());
     *fonts = found.fonts;
     Some(found.wanted)
+}
+
+/// Say All as it reads: each bar still to say, with its words, and the staff and
+/// voice the caret moves in.
+struct Reading {
+    bars: std::collections::VecDeque<(playford_core::MeasureId, String)>,
+    staff: StaffId,
+    voice: u8,
+    /// When the bar said last will have been heard, or `None` before the first.
+    due: Option<f64>,
+}
+
+impl Reading {
+    /// Words a minute a screen reader says at its usual rate. A live region cannot
+    /// tell the app when speech ends, so each bar is given the time its words
+    /// take at this rate, and a pause.
+    const WORDS_A_MINUTE: f64 = 200.0;
+
+    fn seconds(text: &str) -> f64 {
+        text.split_whitespace().count() as f64 * 60.0 / Self::WORDS_A_MINUTE + 0.6
+    }
 }
 
 #[cfg(test)]
@@ -1702,11 +1793,53 @@ mod tests {
         assert_eq!(e.said, "no bars on screen");
         e.act(Action::Move("next", "bar"));
         e.act(Action::SayAll);
+        e.tick_reading(0.0);
         assert!(
             e.said.contains("Bar 2") && !e.said.contains("Bar 1"),
             "{}",
             e.said
         );
+    }
+
+    #[test]
+    fn say_all_reads_a_bar_at_a_time_moving_the_caret_and_any_key_stops_it() {
+        let doc = playford_io::ptf::load(
+            "ptf 1\npart fl \"Flute\" clefs treble\npart vc \"Cello\" clefs bass\nglobal 1-3: | time 2/4 | | |\nfl 1-3: | C5:2 | D5:2 | E5:2 |\nvc 1-3: | C3:2 | G2:2 | C3:2 |\n",
+        )
+        .unwrap();
+        let mut e = Editor::new(doc, None, "test".into());
+        e.act(Action::Move("next", "bar"));
+        e.act(Action::SayAll);
+        assert!(e.reading());
+        let due = e.tick_reading(0.0).expect("more to read");
+        assert!(
+            e.said.starts_with("Bar 2") && !e.said.contains("Bar 3"),
+            "{}",
+            e.said
+        );
+        assert!(e.said.contains("D 5"), "{}", e.said);
+        // Not yet heard: nothing new is said.
+        let count = e.said_count;
+        assert_eq!(e.tick_reading(due - 0.1), Some(due));
+        assert_eq!(e.said_count, count);
+        e.tick_reading(due);
+        assert!(e.said.starts_with("Bar 3"), "{}", e.said);
+        assert!(e.here.contains("bar 3"), "{}", e.here);
+        e.stop_reading();
+        assert!(!e.reading());
+        assert!(e.said.starts_with("stopped reading"), "{}", e.said);
+        // In Part View only the part shown is read.
+        let cello = e.doc().score().parts().nth(1).unwrap().id;
+        e.set_part_view(Some(cello));
+        e.act(Action::SayAll);
+        e.tick_reading(0.0);
+        assert!(!e.said.contains("Flute"), "{}", e.said);
+        // Read to the end, it stops by itself.
+        let mut now = 0.0;
+        while let Some(next) = e.tick_reading(now) {
+            now = next;
+        }
+        assert!(!e.reading());
     }
 
     #[test]

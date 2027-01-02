@@ -1429,6 +1429,25 @@ impl eframe::App for App {
         let window_open = self.help.open || self.about || self.updates.is_some();
         let score_focused =
             !window_open && ctx.memory(|m| m.focused().is_none_or(|f| f == score_id()));
+        // Say All reads a bar at a time; any key stops it and does nothing else.
+        if self.editor.reading() {
+            let pressed = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, Event::Key { pressed: true, .. }))
+            });
+            if pressed {
+                self.editor.stop_reading();
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { .. })));
+            } else {
+                let now = ctx.input(|i| i.time);
+                if let Some(next) = self.editor.tick_reading(now) {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                        (next - now).max(0.0),
+                    ));
+                }
+            }
+        }
         actions.extend(self.keys(ui, score_focused));
 
         // The status bar, always at the bottom: what is said, which is where the
@@ -1642,6 +1661,9 @@ impl eframe::App for App {
 
         for a in actions {
             let ask = self.editor.act(a);
+            if self.editor.reading() {
+                ctx.request_repaint();
+            }
             self.handle(ask, &ctx);
             if let Action::Entry(
                 EntryKey::Letter(_)
@@ -1855,6 +1877,26 @@ mod tests {
         h.run_ok();
         assert_eq!(said(&h), "About closed");
         assert!(h.query_by_label("About Playford").is_none());
+    }
+
+    #[test]
+    fn any_key_stops_say_all_and_does_nothing_else() {
+        let mut h = harness();
+        h.state_mut().editor.act(crate::keys::Action::SayAll);
+        h.run_ok();
+        h.run_ok();
+        assert!(h.state().editor.reading());
+        assert!(said(&h).starts_with("Bar 1"), "{}", said(&h));
+        let here = h.state().editor.here.clone();
+        h.key_press(Key::ArrowRight);
+        h.run_ok();
+        assert!(!h.state().editor.reading());
+        assert!(said(&h).starts_with("stopped reading"), "{}", said(&h));
+        assert_eq!(
+            h.state().editor.here,
+            here,
+            "the key only stopped the reading"
+        );
     }
 
     #[test]

@@ -344,7 +344,7 @@ The concrete AI-assisted features are still being worked out with people who wou
 - **The GUI reads by focus, not by what is in view.** As far as we know (still to be checked with blind musicians), screen reader users move a cursor and the view follows it; speaking whatever scrolls into view would be noise. The GUI will build on the core's descriptions and navigation:
   - moving the cursor says briefly where it lands, as the shell does now;
   - a "read what is on screen" command describes the visible bars (a range, so no new core work);
-  - **say all** reads on from the cursor a bar at a time, scrolling the view along; any key stops it and leaves the cursor where reading stopped. It uses the per-bar pieces above.
+  - **say all** reads on from the cursor a bar at a time, scrolling the view along; any key stops it and leaves the cursor where reading stopped. It uses the per-bar pieces above. (Done 2027-01-02; it had said the rest of the score as one announcement. A live region cannot tell the app when speech ends, so each bar is given the time its words take at 200 words a minute, and a pause; a setting for the rate, or the screen reader's own speech events where there are any, could come later. In Part View it reads the part shown.)
 - **The GUI toolkit must support AccessKit**, Rust's cross-platform accessibility layer. This is a hard requirement.
 
 Candidate AI-assisted features to discuss with users:
