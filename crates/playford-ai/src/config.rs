@@ -126,11 +126,19 @@ fn official(kind: Kind, url: &str) -> bool {
     }
 }
 
-/// Whether a URL's host is this machine.
+/// Whether a URL's host is this machine. A URL with a user name (`user@host`) or a
+/// backslash is never taken to be: URL parsers disagree on where such a host
+/// ends (the WHATWG rules read `\\` as `/`, so `http://a.example\\@127.0.0.1/`
+/// goes to `a.example`), and a base URL has no need of either.
 pub fn loopback(url: &str) -> bool {
+    if url.contains('\\') {
+        return false;
+    }
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if authority.contains('@') {
+        return false;
+    }
     let host = if let Some(v6) = authority.strip_prefix('[') {
         v6.split(']').next().unwrap_or_default()
     } else {
@@ -168,6 +176,13 @@ pub fn endpoint(
     if !lower.starts_with("https://") && !lower.starts_with("http://") {
         return Err(AiError::Invalid(format!(
             "{url} is not an http:// or https:// URL"
+        )));
+    }
+    let authority = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
+    if url.contains('\\') || authority.contains('@') || url.chars().any(char::is_control) {
+        return Err(AiError::Invalid(format!(
+            "{url:?} is not a base URL Playford will use: it may not hold a backslash, a user name (user@host) or control characters"
         )));
     }
     if endpoint_key.is_some() && lower.starts_with("http://") && !loopback(url) {
@@ -267,5 +282,16 @@ mod tests {
         );
         assert!(loopback("http://[::1]:8080/v1"));
         assert!(!loopback("http://127.0.0.1.evil.example/"));
+        // Parsers disagree on where these hosts end, so neither counts.
+        assert!(!loopback("http://attacker.example\\@127.0.0.1/v1"));
+        assert!(!loopback("http://user@127.0.0.1/v1"));
+        for url in [
+            "http://attacker.example\\@127.0.0.1/v1",
+            "https://user:pass@example.com/v1",
+            "https://exa\tmple.com/v1",
+        ] {
+            let e = endpoint(k, true, Some(url), None, provider_key).unwrap_err();
+            assert!(e.to_string().contains("not a base URL"), "{url}: {e}");
+        }
     }
 }
