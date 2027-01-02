@@ -83,6 +83,9 @@ pub struct Editor {
     /// Where the change on show takes events away: a band at each, in staff
     /// spaces (x0, x1, y0, y1).
     pub removed: Vec<Rect>,
+    /// What the change on show adds or changes, each with its edges in staff
+    /// spaces: underlined, so the change is seen without its colour.
+    pub marked: Vec<(Rect, Mark)>,
     /// Bar number to its left and right edges.
     bars: BTreeMap<i64, Rect>,
     /// Whether the score is laid out on pages, rather than as one long line.
@@ -145,6 +148,7 @@ impl Editor {
             laid_out: None,
             offer: None,
             removed: Vec::new(),
+            marked: Vec::new(),
             bars: BTreeMap::new(),
             pages: false,
             text_fonts: Vec::new(),
@@ -250,9 +254,20 @@ impl Editor {
             self.text_fonts_changed += 1;
         }
         self.removed.clear();
+        self.marked.clear();
         match shown.and_then(|id| doc.diff_preview(id)) {
             Some(diff) => {
                 let marks = marks(&diff);
+                let mut edges: HashMap<Key, Rect> = HashMap::new();
+                for item in &self.display.items {
+                    if let Some(k) = owner_key(item.owner).filter(|k| marks.contains_key(k)) {
+                        edges
+                            .entry(k)
+                            .and_modify(|b| *b = b.union(item.bounds))
+                            .or_insert(item.bounds);
+                    }
+                }
+                self.marked = edges.into_iter().map(|(k, r)| (r, marks[&k])).collect();
                 self.mesh = ScoreMesh::marked(&self.display, &self.font, &self.text_fonts, &|o| {
                     owner_key(o)
                         .and_then(|k| marks.get(&k).copied())
@@ -1539,6 +1554,9 @@ mod tests {
         // The score is as it was; what is drawn is the change, marked.
         assert_eq!(e.score().event_count(), editor().score().event_count());
         assert!(colours(&e).contains(&Mark::Changed), "{:?}", colours(&e));
+        // Underlined too, for whoever cannot tell the colour.
+        assert_eq!(e.marked.len(), 1, "{:?}", e.marked);
+        assert_eq!(e.marked[0].1, Mark::Changed);
         assert!(e.doc().previews().count() == 2);
 
         e.act(Action::NextChoice);
@@ -1554,6 +1572,7 @@ mod tests {
         assert_eq!(e.doc().previews().count(), 0);
         assert_eq!(e.doc().undo_labels().count(), undo_before + 1);
         assert_eq!(colours(&e), vec![Mark::Ink]);
+        assert!(e.marked.is_empty());
         let s = e.score();
         let pitch_now = s
             .event(first)

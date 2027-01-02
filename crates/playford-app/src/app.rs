@@ -1266,10 +1266,25 @@ impl App {
             for r in &self.editor.removed {
                 painter.rect_filled(to_screen(*r), 3.0, theme::score::REMOVED_BAND);
             }
+            // Under what it adds, a line; under what it changes, a dashed one: the
+            // change shows without its colour too.
+            for (r, m) in &self.editor.marked {
+                let r = to_screen(*r);
+                let y = r.bottom() + 0.5 * sp;
+                let stroke = Stroke::new((0.15 * sp).max(1.5), mark_colour(*m));
+                let (a, b) = (egui::pos2(r.left(), y), egui::pos2(r.right(), y));
+                match m {
+                    Mark::Changed => {
+                        painter.extend(Shape::dashed_line(&[a, b], stroke, 0.6 * sp, 0.4 * sp));
+                    }
+                    _ => {
+                        painter.line_segment([a, b], stroke);
+                    }
+                }
+            }
             let mark = |m: Mark| match m {
                 Mark::Ink => ink,
-                Mark::Added => theme::score::ADDED,
-                Mark::Changed => theme::score::CHANGED,
+                m => mark_colour(m),
             };
             let mut mesh = Mesh::default();
             for strip in self.editor.mesh.visible(self.seen.grow(1.0)) {
@@ -1795,6 +1810,14 @@ fn new_window(path: Option<&Path>) {
         cmd.arg(p);
     }
     let _ = cmd.spawn();
+}
+
+/// The colour of what a change on show adds or changes.
+fn mark_colour(m: Mark) -> egui::Color32 {
+    match m {
+        Mark::Changed => theme::score::CHANGED,
+        _ => theme::score::ADDED,
+    }
 }
 
 #[cfg(test)]

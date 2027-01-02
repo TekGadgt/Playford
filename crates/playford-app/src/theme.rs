@@ -75,9 +75,10 @@ pub mod score {
     /// The selection's band.
     pub const SELECTION: Color32 = Color32::from_rgb(0xDD, 0xE8, 0xFB);
     /// The inks of a change on offer: what it adds and what it changes. Green
-    /// and purple stay apart for most colour blindness; each change is also said.
-    pub const ADDED: Color32 = Color32::from_rgb(26, 127, 55);
-    pub const CHANGED: Color32 = Color32::from_rgb(130, 80, 223);
+    /// and purple stay apart for most colour blindness; each change is also
+    /// underlined (dashed for a change) and said.
+    pub const ADDED: Color32 = Color32::from_rgb(20, 100, 44);
+    pub const CHANGED: Color32 = Color32::from_rgb(105, 55, 190);
     /// Where a change on offer takes events away.
     pub const REMOVED_BAND: Color32 = Color32::from_rgb(0xF6, 0xC9, 0xCB);
 }
@@ -373,6 +374,14 @@ mod tests {
             ("the caret's edge on its band", CARET_EDGE, CARET, edge),
             ("added notes", ADDED, PAPER, text),
             ("changed notes", CHANGED, PAPER, text),
+            ("added notes on the caret", ADDED, CARET, text),
+            ("changed notes on the caret", CHANGED, CARET, text),
+            ("added notes on the idle caret", ADDED, CARET_IDLE, text),
+            ("changed notes on the idle caret", CHANGED, CARET_IDLE, text),
+            ("added notes on the selection", ADDED, SELECTION, text),
+            ("changed notes on the selection", CHANGED, SELECTION, text),
+            ("added notes on a removal", ADDED, REMOVED_BAND, text),
+            ("changed notes on a removal", CHANGED, REMOVED_BAND, text),
         ] {
             let c = contrast(fg, bg);
             assert!(c >= need, "{what} is {c:.2}:1, under {need}:1");
