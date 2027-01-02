@@ -22,10 +22,10 @@ use playford_core::Paper;
 use playford_core::{
     Annotation, AnnotationKind, BaseValue, Clef, DEFAULT_KEY, DEFAULT_TIME, Event, EventId,
     EventKind, EventLoc, Fraction, Harmony, HarmonySpan, IdAllocator, KeySignature, MAX_EVENTS,
-    MAX_MEASURES, MAX_STAFF_MEASURES, MAX_TEXT_LEN, MAX_VOICES, Measure, MeasureId, MeasureKind,
-    Metadata, Mode, Note, NoteId, NoteValue, Part, ScoreBuilder, Slur, SlurEnd, SpelledPitch,
-    Staff, StaffId, Step, Tempo, TimePoint, TimeSignature, Transposition, Tuplet, TupletId,
-    filler_rests, on_harmony_grid,
+    MAX_MEASURES, MAX_PARTS, MAX_STAFF_MEASURES, MAX_TEXT_LEN, MAX_VOICES, Measure, MeasureId,
+    MeasureKind, Metadata, Mode, Note, NoteId, NoteValue, Part, ScoreBuilder, Slur, SlurEnd,
+    SpelledPitch, Staff, StaffId, Step, Tempo, TimePoint, TimeSignature, Transposition, Tuplet,
+    TupletId, filler_rests, on_harmony_grid,
 };
 use roxmltree::Node;
 
@@ -450,6 +450,17 @@ impl Reader {
             return Err(ImportError {
                 message: "the score has no parts".into(),
                 line: None,
+            });
+        }
+        // Refused before any part is read: reading them (and numbering repeated
+        // names) takes time that grows with their count.
+        if part_nodes.len() > MAX_PARTS {
+            return Err(ImportError {
+                message: format!(
+                    "the score has {} parts; Playford takes at most {MAX_PARTS}",
+                    part_nodes.len()
+                ),
+                line: Some(self.line(part_nodes[MAX_PARTS])),
             });
         }
         let mut parts = Vec::new();
@@ -1304,6 +1315,8 @@ impl Reader {
         }
         let total = t;
         let mut marks: Vec<(i64, Option<playford_theory::ChordSymbol>, At)> = Vec::new();
+        // The first chord symbol at a time is kept, whichever part it is in.
+        let mut taken: HashSet<i64> = HashSet::new();
         for p in parts {
             let model_t = p
                 .transpose
@@ -1316,7 +1329,7 @@ impl Reader {
                     continue;
                 };
                 let time = (start + ticks.min(&shapes[*mi].len)).min(total);
-                if marks.iter().any(|(t, _, _)| *t == time) {
+                if !taken.insert(time) {
                     continue;
                 }
                 let chord = chord.map(|c| playford_theory::ChordSymbol {

@@ -677,6 +677,16 @@ fn scores_with_too_many_bars_are_refused_early() {
 }
 
 #[test]
+fn scores_with_too_many_parts_are_refused_before_they_are_read() {
+    let parts: Vec<(String, String)> = (0..=MAX_PARTS)
+        .map(|i| (format!("Part {i}"), "<measure/>\n".to_string()))
+        .collect();
+    let refs: Vec<(&str, &str)> = parts.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let e = musicxml::import(&xml(&refs)).err().expect("refused");
+    assert!(e.message.contains("at most 256"), "{e}");
+}
+
+#[test]
 fn files_may_be_utf16_or_carry_a_byte_order_mark() {
     let text = xml(&[("Flute", &measure(&(ATTRS.to_string() + &n("C5", 16, ""))))]);
     let mut utf8 = vec![0xEF, 0xBB, 0xBF];
