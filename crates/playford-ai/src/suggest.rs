@@ -329,8 +329,8 @@ texture. Make the alternatives differ in a real way (a sequence, a contrasting i
 to another key, a cadence), not in details.\n\n\
 Write each one's `music` as PTF music lines without IDs, one line per staff and voice used, \
 starting {heads}. {}. Every bar adds up to its length; a staff or voice you leave out rests. \
-Keep each part in its range, and write as the score's own lines do (a transposing part's \
-pitches as PTF writes them). Playford checks each one and sends back what does not fit; it \
+Keep each part in its range, and write pitches as they sound, as the score's own lines do (PTF holds \
+concert pitch, transposing parts too). Playford checks each one and sends back what does not fit; it \
 also reports what the common-practice voice-leading checks find, so follow them where the \
 style does.",
             if wanted == 1 { "" } else { "s" },

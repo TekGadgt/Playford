@@ -1153,8 +1153,9 @@ chord's span, in any part). Make it follow on from the music before it (and lead
 music its player would enjoy and can play.\n\n\
 Write `music` as PTF music lines without IDs, one line per staff and voice used, starting \
 {heads}. {}. Every bar adds up to its length; a staff or voice you leave out rests, and \
-whatever these bars hold now is replaced. Write a \
-transposing part's pitches as PTF writes them (the part lines say how it transposes). \
+whatever these bars hold now is replaced. Write every \
+part's pitches as they sound, transposing parts too: PTF holds concert pitch, and a part \
+line's `transpose` only says how the part is printed. \
 PTF has no dynamics, articulations or ornaments yet: leave them out, and \
 mention any that matter in the description. Playford checks the section and sends back what does not fit: bars that do not add up, notes \
 outside a part's range, planned chords that do not sound. It also reports what the \

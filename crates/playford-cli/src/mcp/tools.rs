@@ -72,7 +72,9 @@ half rest, `<C4 E4 G4>:2` a chord). The `ptf` topic is the full format.
 ## Things that are easy to get wrong
 - Every bar must add up to its time signature exactly; tuplets are written
   `[3:2/8 C5:8 D5:8 E5:8]` with written values inside.
-- Pitches are concert pitch in commands but written pitch in PTF for transposing parts.
+- Pitches are concert pitch (as they sound) everywhere, in commands and in PTF,
+  transposing parts too: a part line's `transpose` only says how the part is printed.
+  `describe` says written pitch for transposing parts unless `concert` is set.
 - A tempo's beat is a note value, independent of the meter: in 6/8, a dotted quarter
   at 60 is `4.=60`, not `4=60`.
 - Bars are numbered as people number them; a pickup is bar 0.
