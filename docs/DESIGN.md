@@ -249,7 +249,7 @@ In the code a feature is a type with `info()` and `run()` (the `Feature` trait):
 - **checks:** which validators run on the output (parser and bar totals, ranges, plan conformance, voice leading)
 - **repair policy:** how many repair rounds, and what to do when they run out
 
-The shared stages are: gather context → call the provider → parse → validate → repair → preview. Features are listed in a registry, so the CLI, the MCP server and later the GUI can list them and run them without code specific to each one. User-defined features, such as a custom prompt over an existing pipeline, can come later through the same registry.
+The shared stages are: gather context → call the provider → parse → validate → repair → preview. Features are listed in a registry, so the CLI, the MCP server and later the GUI can list them and run them without code specific to each one. User-defined features, such as a custom prompt over an existing pipeline, can come later through the same registry. Planned next (§10): `arrange`, which re-orchestrates a score for other instruments, and `audit`, which proofreads one and leaves its findings as review comments; and an eval harness that measures every feature on a fixed set of scores, so a change to a prompt or a model is judged by numbers.
 
 ### 7.2 Harmony layer (shared by analysis and harmonic generation)
 
@@ -347,6 +347,22 @@ The concrete AI-assisted features are still being worked out with people who wou
   - **say all** reads on from the cursor a bar at a time, scrolling the view along; any key stops it and leaves the cursor where reading stopped. It uses the per-bar pieces above. (Done 2027-01-02; it had said the rest of the score as one announcement. A live region cannot tell the app when speech ends, so each bar is given the time its words take at 200 words a minute, and a pause; a setting for the rate, or the screen reader's own speech events where there are any, could come later. In Part View it reads the part shown.)
 - **The GUI toolkit must support AccessKit**, Rust's cross-platform accessibility layer. This is a hard requirement.
 
+Planned (from the review of 2027-01-02; the chord-note keys and accessible SVG are in §10's plans):
+
+- **Speech profiles**, as options on `DescribeOptions` so the CLI, MCP and the app share them:
+  - terminology: US ("quarter", "half"), British ("crotchet", "minim") or solfège (do, re, mi, fixed or movable);
+  - beats said safely: "beat 2 and a half", not "beat 2 1/2", which speech engines can read as a date or "two one-half";
+  - harmony said on moving, on or off (the chord symbol in force, as the caret enters a new span);
+  - earcons: short, quiet sounds, each one switched on or off, for crossing a bar line, switching modes (entry, chord mode, selection) and reaching the start or end of the score, so the words can stay shorter.
+- **Seeing the score, and exported pages:**
+  - the score's paper selectable: white (as now), dark, sepia, and high contrast, each with its caret, selection and diff colours checked for contrast by the theme test;
+  - a UI scale set in the app (80% to 200%), on top of the system's, for the panels and menus as well as the score;
+  - diffs that do not rely on colour (WCAG 1.4.1): what a change adds is underlined and what it changes has a dashed line (done 2027-01-02); still to consider: +, ~ and − marks beside them, or dashed bounds around each change;
+  - reduced motion: following the system's setting, the view jumps instead of scrolling smoothly when the caret, Say All or playback moves it;
+  - semantic SVG (§10's plans): `<title>`, `<desc>` and a `<g aria-label="Bar 3: …">` for each bar;
+  - tagged PDF (PDF/UA): each bar or system with its `describe_bar_chunks` text as `/Alt`, so an exported PDF reads aloud like the app.
+- **A screen reader test matrix:** a written checklist, run by hand before each release, on VoiceOver (macOS), NVDA and JAWS (Windows) and Orca (Linux). It covers moving and entering notes, the live region (what it says, and that it never says too much at once), the menus, panels, dialogs and the native file dialogs, and the score's role: it is `Role::Document` now, and screen readers' browse mode may take the letter keys that note entry needs, so `Role::Application` is tried against it on NVDA and JAWS and the choice written down. The macOS pass is ours; Windows and Linux passes come from testers on those systems.
+
 Candidate AI-assisted features to discuss with users:
 
 - asking questions about the score in plain language ("what's the cello doing around bar 40?")
@@ -354,7 +370,7 @@ Candidate AI-assisted features to discuss with users:
 - talking-score style audio descriptions
 - summaries of dense passages
 - braille music export
-- adjustable verbosity and custom terminology for descriptions: octaves said only after a leap (as braille music marks them), harmony on or off, reading one part at a time or every part a bar at a time
+- adjustable verbosity (the terminology is planned above): octaves said only after a leap (as braille music marks them), harmony on or off, reading one part at a time or every part a bar at a time
 - how Roman numerals should be spoken. Their case (major or minor) is lost in speech, so "vi" and "VI" would sound alike. For now the number is said in words and the quality after it, as a chord symbol says it: "vi" is "six minor", "VI" is "six", "vii°7" is "seven diminished 7", "ii65" is "two minor 6 5", "V7/V" is "five 7 of five". Whether this suits blind musicians, or they would rather hear "minor six" or the letters, is to be checked with them; it is one function (`numeral_words`) to change.
 
 ---
@@ -447,7 +463,7 @@ M5's features can come in between these steps when an engraving or playback step
 
 - **Moving through a chord's notes, and "what sounds here?"** (accessibility). Keys that step up and down the notes of the chord under the caret, so one note can be heard, described and changed without retyping the chord; and a key that says everything sounding at the caret across every part: the notes from the bottom up, the harmony span there, and the theory engine's reading of the chord. Then jumps to the next note, harmony span, warning from the checks, or rehearsal mark.
 - **Transforms over a range** (commands, §4): `transpose_range` (by an interval or into a key, with spelling chosen by the key), `shift_octave`, `respell_range` (enharmonics), and `copy_range` or `duplicate_bars`. Each is one command over bars and staves, with its spoken diff, so a person or an agent can make a large, regular change in a few words instead of rewriting the bars in PTF, which costs tokens and can drop slurs or miscount bars.
-- **Accessible SVG** (with export, §8): each page's SVG carries a `<title>` and `<desc>`, and each bar a group labelled with its description from `describe_bar_chunks`, so a screen reader can read an exported page bar by bar. Later, a tagged PDF (PDF/UA) with the same descriptions as alternative text.
+- **Accessible SVG** (with export, §8): each page's SVG carries a `<title>` and `<desc>`, and each bar a group labelled with its description from `describe_bar_chunks`, so a screen reader can read an exported page bar by bar. Later, a tagged PDF (PDF/UA) with the same descriptions as alternative text. The rest of the accessibility plans from this review (speech profiles, score paper and UI scale, reduced motion, the screen reader test matrix) are in §8.
 - **`arrange`, the orchestrator** (a feature, §7.1): re-orchestrate an existing score as its own workflow, for instance a piano reduction into a string quartet or a wind quintet. A plan first (which line goes to which instrument, where the texture thins or doubles, within each instrument's range from the instrument table), then the parts written section by section through compose's code, checked for ranges and voice leading, and offered as a preview.
 - **`audit`, the score proofreader** (a feature, §7.1): the deterministic facts (the theory engine's voice-leading and range checks, playability from the instrument table, bar totals, odd spellings) gathered first, then a model ranks them, adds what it notices as a musician, and writes them as review comments on the annotation layer, most important first, each tied to the events it is about. Comments are a new kind of annotation, with commands, PTF, descriptions and a way to step through them.
 - **An eval harness for the AI features.** A reproducible benchmark, run offline from recorded answers and, when asked, live: 10 to 20 varied scores (chorales, lead sheets, piano pieces, an ensemble), each with tasks for every feature, measuring the share of answers that are valid PTF the first time, repair rounds, voice-leading warnings, range compliance, and token cost, so a change to a prompt, a model or a pipeline stage is measured before it ships. The live runs cost money, so they are started by hand.
