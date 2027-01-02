@@ -3,7 +3,7 @@
 
     python3 crates/playford-app/packaging/package.py [--target TRIPLE ...] [--out DIR]
 
-Builds the app in release, downloads MuseScore General (the default SoundFont)
+Builds the app in release, downloads GeneralUser GS (the default SoundFont)
 from Playford's mirror and checks it against the size and SHA-256 the app
 itself knows (`src/soundfonts.rs`), gathers the licenses (Playford's, the
 bundled fonts', the SoundFont's and every Rust crate built into the program),
@@ -43,7 +43,9 @@ from pathlib import Path
 APP = Path(__file__).resolve().parent.parent
 ROOT = APP.parent.parent
 ID = "app.playford.Playford"
-SOUNDFONT = "MuseScore_General"
+# The SoundFont shipped, as `src/soundfonts.rs` names it, and its license there.
+SOUNDFONT = "GeneralUser-GS.sf2"
+SOUNDFONT_LICENSE = "GeneralUser-GS.txt"
 
 
 def run(*cmd, **kw):
@@ -83,14 +85,14 @@ def build(targets):
 
 
 def soundfont():
-    """MuseScore General, downloaded once and checked as the app checks it."""
+    """The default SoundFont, downloaded once and checked as the app checks it."""
     src = (APP / "src" / "soundfonts.rs").read_text(encoding="utf-8")
-    entry = src[src.index(f'file: "{SOUNDFONT}.sf3"'):]
+    entry = src[src.index(f'file: "{SOUNDFONT}"'):]
     url = re.search(r'url: mirror!\("([^"]+)"\)', entry).group(1)
     url = "https://sounds.playford.app/" + url
     sha = re.search(r'sha256: "([0-9a-f]{64})"', entry).group(1)
     size = int(re.search(r"bytes: ([0-9_]+)", entry).group(1).replace("_", ""))
-    return fetch(url, sha, size, f"{SOUNDFONT}.sf3", "the SoundFont the app expects")
+    return fetch(url, sha, size, SOUNDFONT, "the SoundFont the app expects")
 
 
 def fetch(url, sha, size, name, what):
@@ -214,7 +216,7 @@ def licenses(dest, sf, target):
             continue
         name = f.name if f.suffix == ".txt" else f.stem + ".txt"
         shutil.copy(f, dest / name)
-    shutil.copy(APP / "licenses" / f"{SOUNDFONT}.md", dest.parent / f"{sf.name}.license.txt")
+    shutil.copy(APP / "licenses" / SOUNDFONT_LICENSE, dest.parent / f"{sf.name}.license.txt")
     (dest / "Third-party-Rust-crates.txt").write_text(third_party(target), encoding="utf-8")
 
 
@@ -483,7 +485,7 @@ def main():
     args = a.parse_args()
     if args.licenses:
         d = Path(args.licenses)
-        licenses(d, d.parent / f"{SOUNDFONT}.sf3", None)
+        licenses(d, d.parent / SOUNDFONT, None)
         return
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

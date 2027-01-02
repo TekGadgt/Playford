@@ -15,7 +15,10 @@ Playback for [Playford](https://playford.app), a scorewriter.
   MuseScore General ships). A SoundFont 3 is unpacked as it loads, decoding its
   samples on every core with [lewton](https://crates.io/crates/lewton): MuseScore
   General's 40 MB file loads in about 0.4 s in a release build and takes about
-  200 MB of memory, as its SoundFont 2 would.
+  200 MB of memory, as its SoundFont 2 would. The synth follows only the
+  standard modulators, not a SoundFont's own, so a set that relies on its own
+  (MuseScore General's pianos, whose filter they open) sounds duller and quieter
+  than in FluidSynth; GeneralUser GS relies on them far less.
 - With the default `midi` feature, `Player::midi` sends them to a MIDI output
   port instead ([midir](https://crates.io/crates/midir)); `midi_outputs` lists
   the ports.

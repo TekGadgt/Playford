@@ -46,9 +46,23 @@ macro_rules! mirror {
 /// The SoundFonts Playford knows, the default first.
 pub const KNOWN: [Known; 3] = [
     Known {
+        name: "GeneralUser GS",
+        file: "GeneralUser-GS.sf2",
+        about: "S. Christian Collins's General MIDI and Roland GS set, version 2.0.3: \
+                small, with a sound of its own. The default.",
+        license_name: "GeneralUser GS License 2.0 (free to use, also commercially)",
+        license: include_str!("../licenses/GeneralUser-GS.txt"),
+        url: mirror!("GeneralUser-GS.sf2"),
+        sha256: "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe",
+        bytes: 32_319_396,
+        memory_mb: 31,
+    },
+    Known {
         name: "MuseScore General",
         file: "MuseScore_General.sf3",
-        about: "MuseScore's General MIDI set, version 0.2, built on FluidR3. The default.",
+        about: "MuseScore's General MIDI set, version 0.2, built on FluidR3. Its pianos \
+                sound muffled here for now: they need the SoundFont's own modulators, \
+                which Playford's synth does not follow yet.",
         license_name: "MIT",
         license: include_str!("../licenses/MuseScore_General.md"),
         url: mirror!("MuseScore_General.sf3"),
@@ -67,18 +81,6 @@ pub const KNOWN: [Known; 3] = [
         sha256: "f9a37b36655f23e167c66ec91bef6097c8e99be29286219a54062919eb41aeae",
         bytes: 85_967_114,
         memory_mb: 466,
-    },
-    Known {
-        name: "GeneralUser GS",
-        file: "GeneralUser-GS.sf2",
-        about: "S. Christian Collins's General MIDI and Roland GS set, version 2.0.3: \
-                small, with a sound of its own.",
-        license_name: "GeneralUser GS License 2.0 (free to use, also commercially)",
-        license: include_str!("../licenses/GeneralUser-GS.txt"),
-        url: mirror!("GeneralUser-GS.sf2"),
-        sha256: "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe",
-        bytes: 32_319_396,
-        memory_mb: 31,
     },
 ];
 
@@ -335,13 +337,13 @@ pub(crate) mod tests {
 
     #[test]
     fn the_known_soundfonts_are_listed_default_first_and_found_in_that_order() {
-        assert_eq!(KNOWN[0].name, "MuseScore General");
+        assert_eq!(KNOWN[0].name, "GeneralUser GS");
         for k in &KNOWN {
             assert!(k.url.ends_with(k.file), "{}", k.url);
             assert_eq!(k.sha256.len(), 64);
             assert!(k.license.len() > 1000, "{}: the whole license", k.name);
         }
-        assert_eq!(KNOWN[0].megabytes(), 38);
+        assert_eq!(KNOWN[0].megabytes(), 31);
         assert_eq!(KNOWN[0].host(), "sounds.playford.app");
         let mut found = [
             PathBuf::from("a/Zebra.sf2"),
@@ -354,8 +356,8 @@ pub(crate) mod tests {
         assert_eq!(
             names,
             [
-                "MuseScore_General.sf3",
                 "GeneralUser-GS.sf2",
+                "MuseScore_General.sf3",
                 "Alpha.sf2",
                 "Zebra.sf2"
             ]
