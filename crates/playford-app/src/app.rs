@@ -1422,8 +1422,13 @@ impl eframe::App for App {
         }
 
         let cmd_id = command_line_id();
-        // The score has the keys when it has focus, or when nothing has.
-        let score_focused = ctx.memory(|m| m.focused().is_none_or(|f| f == score_id()));
+        // The score has the keys when it has focus, or when nothing has, but not
+        // while a window is open over it (About, Check for Updates, Help): keys
+        // there would otherwise edit or play a score the musician cannot see.
+        // Shortcuts that work from anywhere (save, open) still do.
+        let window_open = self.help.open || self.about || self.updates.is_some();
+        let score_focused =
+            !window_open && ctx.memory(|m| m.focused().is_none_or(|f| f == score_id()));
         actions.extend(self.keys(ui, score_focused));
 
         // The status bar, always at the bottom: what is said, which is where the
@@ -1839,6 +1844,13 @@ mod tests {
                     .unwrap();
             }
         }
+        // Keys for the score do nothing while About is over it.
+        for key in [Key::ArrowRight, Key::N, Key::Space] {
+            h.key_press(key);
+            h.run_ok();
+            assert!(said(&h).starts_with("About Playford, version "), "{key:?}");
+        }
+        assert!(!h.state().editor.entry_on);
         h.key_press(Key::Escape);
         h.run_ok();
         assert_eq!(said(&h), "About closed");
