@@ -554,6 +554,9 @@ fn chord_problem(
 /// The harmony and the voiced notes for an answer, or what is wrong with it. With
 /// `written`, the model's own voicing replaces the voicer's; then `strict` sends
 /// what the voice-leading checks find back as well.
+/// How a model's voicing sent back for the voice-leading checks says so.
+const VOICE_LEADING: &str = "the voice-leading checks found: ";
+
 fn build(
     score: &Score,
     range: Range<usize>,
@@ -730,7 +733,7 @@ fn build_written(
     let warnings: Vec<String> = warnings.iter().map(|i| line(i)).collect();
     if strict && !warnings.is_empty() {
         problems.push(format!(
-            "the voice-leading checks found: {} Rewrite the voicing so they pass; if one is deliberate, keep it and say why in the summary",
+            "{VOICE_LEADING}{} Rewrite the voicing so they pass; if one is deliberate, keep it and say why in the summary",
             warnings.join(" ")
         ));
     }
@@ -999,7 +1002,14 @@ impl Feature for Harmonize {
                     written(&sheet, a),
                     strict,
                 );
-                if sheet.is_some() && result.is_err() {
+                // Only the voice-leading findings go back just once; a voicing
+                // sent back for other reasons (PTF, ranges, rests) is still held to
+                // them on the next try.
+                if sheet.is_some()
+                    && result
+                        .as_ref()
+                        .is_err_and(|why| why.contains(VOICE_LEADING))
+                {
                     warned.set(true);
                 }
                 result.map(|_| ())
@@ -1571,6 +1581,23 @@ pno.2 1-2: | R | R |
             &[&written(FIFTHS), &written(CLEAN)],
         );
         assert_eq!(requests.len(), 2);
+        assert!(out.unwrap().text.contains("found nothing"));
+    }
+
+    #[test]
+    fn a_voicing_sent_back_for_another_reason_is_still_held_to_the_checks() {
+        // A line for another part first, then parallel fifths: the fifths still go
+        // back.
+        let doc = playford_io::ptf::load(SCORE).unwrap();
+        let wrong_part = "violin 1-4: | C5:1 | C5:1 | C5:1 | C5:1 |";
+        let (out, requests) = run(
+            doc.score(),
+            json!({"realize": "model"}),
+            &[&written(wrong_part), &written(FIFTHS), &written(CLEAN)],
+        );
+        assert_eq!(requests.len(), 3);
+        let last = serde_json::to_string(&requests[2].messages).unwrap();
+        assert!(last.contains("Parallel fifths"), "{last}");
         assert!(out.unwrap().text.contains("found nothing"));
     }
 
